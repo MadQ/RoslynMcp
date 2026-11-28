@@ -56,7 +56,7 @@ static class HarnessGroups
 		Group("Worktree Boundaries",                       g => WorktreeBoundaryTests.Build(g.Ctx)),
 		Group("Multi Edit",                                g => MultiEditTests.Build(g.Ctx)),
 		AsyncGroup("Reload Flagging",                      g => ReloadFlaggingTests.BuildAsync(g.Ctx)),
-		AsyncGroup("Load Health",                          g => LoadHealthTests.BuildAsync(g.Ctx)),
+		AsyncGroup("Load Health",                          g => LoadHealthTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		AsyncGroup("Unrestored Projects",                  g => UnrestoredProjectTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Partial References",                    g => PartialReferenceTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		AsyncGroup("Project Evaluation",                    g => ProjectEvaluationTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),

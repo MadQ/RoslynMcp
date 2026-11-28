@@ -35,13 +35,28 @@ static class LoadHealthTests
 	// what a test changes to make the design-time build rewrite the blocked cache.
 	const string ProjectXml = "<PropertyGroup><Nullable>enable</Nullable><Version>1.0.0</Version></PropertyGroup>";
 	
-	internal static async Task<TestGroup> BuildAsync(TestContext ctx)
+	// A warning raised during the design-time build, as the SDK raises a NuGet warning (NU1608, NU1510) again
+	// from the assets file at every build. Roslyn reports it as a WorkspaceFailed failure in the words of an
+	// error (#547); a <Warning> task takes the same way through the build host, without a feed or a package.
+	const string WarningXml =
+		"<Target Name=\"WarnLikeNuGet\" BeforeTargets=\"ResolveAssemblyReferences\">"
+		+ "<Warning Text=\"Detected package version outside of dependency constraint: a stand-in for NU1608.\" />"
+		+ "</Target>";
+	
+	/// <param name="ctx">The harness server.</param>
+	/// <param name="serverLogDir">Directory the harness pointed ROSLYNMCP_LOG_PATH at.</param>
+	/// <param name="serverLogGlob">File pattern of the server's log in that directory.</param>
+	internal static async Task<TestGroup> BuildAsync(TestContext ctx, string serverLogDir, string serverLogGlob)
 	{
 		var a = TestFixtures.NewMsBuildProject("LoadHealthA", extraProjectXml: ProjectXml);
 		var b = TestFixtures.NewMsBuildProject("LoadHealthB", extraProjectXml: ProjectXml);
+		var w = TestFixtures.NewMsBuildProject("LoadHealthW", extraProjectXml: ProjectXml + WarningXml);
+		var v = TestFixtures.NewMsBuildProject("LoadHealthV", extraProjectXml: ProjectXml.Replace("<Nullable>enable</Nullable>", "<Nullable>disable</Nullable>") + WarningXml);
 		
 		a.Write("Probe.cs", Source);
 		b.Write("Probe.cs", Source);
+		w.Write("Probe.cs", Source);
+		v.Write("Probe.cs", Source);
 		
 		// Fixture S: a solution of projects that do not reference each other. Bad is blocked from its first
 		// load, Good is fine; Client/Common and Server/Common share a name, and Server/Common is blocked too.
@@ -102,6 +117,8 @@ static class LoadHealthTests
 		
 		await a.WarmAsync(ctx);
 		await b.WarmAsync(ctx);
+		await w.WarmAsync(ctx);
+		await v.WarmAsync(ctx);
 		await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = good });
 		
 		Task<JsonNode?> Drift(FixtureProject fx) => ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = fx.Csproj });
@@ -160,6 +177,35 @@ static class LoadHealthTests
 			}
 			
 			return null;
+		}
+		
+		// What both warning fixtures must show. The warning itself is still in load_warnings, where it was
+		// seen before; without it, the fixture did not reproduce the case and the test proves nothing. The
+		// name is matched with the Fixture suffix, so that W's check does not find V's log lines.
+		async Task<(bool, string)> WarnedLoadIsHealthyAsync(FixtureProject fx, string name, string nullable)
+		{
+			var drift = await Drift(fx);
+			var info  = await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = fx.Csproj });
+			
+			if(!Names(info?["load_warnings"]).Any(warning => warning.Contains("a stand-in for NU1608")))
+				
+				return (false, $"FAIL  (the warning is not in load_warnings, so the fixture did not reproduce the case: {info?.ToJsonString()})");
+			
+			if(drift?["workspace_healthy"]?.GetValue<bool>() != true)
+				
+				return (false, $"FAIL  (a load that only warned is unhealthy: {drift?.ToJsonString()})");
+			
+			if(info?["nullable"]?.GetValue<string>() != nullable)
+				
+				return (false, $"FAIL  (nullable is not the project's {nullable}: {info?.ToJsonString()})");
+			
+			if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var log, out var logFailure))
+				
+				return (false, logFailure);
+			
+			return log.FirstOrDefault(line => line.Contains("Unhealthy load") && line.Contains(name)) is { } reloaded
+				? (false, $"FAIL  (the load was made a second time for the warning: {reloaded})")
+				: (true, $"PASS  (warning in load_warnings; healthy, nullable {nullable}, one load)");
 		}
 		
 		var tests = new List<TestCase> {
@@ -260,6 +306,19 @@ static class LoadHealthTests
 					? (true, "PASS  (unknown for the projects MSBuild failed on, known for those that loaded well, in both answers)")
 					: (false, $"FAIL  (failing: {failing?.ToJsonString()}; sound: {sound?.ToJsonString()}; solution: {whole?.ToJsonString()})");
 			}),
+			
+			// #547: a design-time build that only warned is reported by Roslyn as a failure naming the project
+			// file, in the same words as fixture A's. Its compiler step ran, so the options are the project's
+			// own: the workspace is healthy, nullable is answered, and no second load was made for it. Fixture W
+			// enables nullable, so either half of the check clears it.
+			new("load health: a warning of the design-time build is not a load failure", () =>
+				WarnedLoadIsHealthyAsync(w, "LoadHealthWFixture", "Enable")),
+			
+			// The same with nullable off, where only Deterministic (the SDK's default) shows that the compiler
+			// step ran: the case of a project that never enabled nullable, and the half of the check fixture W
+			// cannot tell from the other. A known "Disable", not "Unknown", is the answer then.
+			new("load health: a warning is not a load failure with nullable off either", () =>
+				WarnedLoadIsHealthyAsync(v, "LoadHealthVFixture", "Disable")),
 			
 			// The issue's acceptance: a Roslyn check of this compilation would be a check of the wrong
 			// options, so the tool goes straight to dotnet build and says why. The build itself may well
@@ -594,6 +653,8 @@ static class LoadHealthTests
 			
 			a.Dispose();
 			b.Dispose();
+			w.Dispose();
+			v.Dispose();
 			s.Dispose();
 		});
 	}
