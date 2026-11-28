@@ -318,7 +318,7 @@ internal sealed class BuildTool : RoslynMcpTool
 				? $"The Roslyn fast-path was skipped: the workspace {health!.Problem}, so its diagnostics may be phantom. "
 					+ "This result comes from a real dotnet build. If it fails the same way, the project file itself "
 					+ "may be broken (see load_warnings from roslyn_get_project_info); if it succeeds, call "
-					+ "roslyn_respawn to reload the workspace."
+					+ "roslyn_reload to load the workspace afresh."
 				: null
 		});
 	}

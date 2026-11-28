@@ -55,6 +55,14 @@ internal sealed partial class WorkspaceManager
 		private volatile bool disposed
 		;
 		
+		// Set when the instance leaves the cache on request (Retire), a grace period before it is
+		// disposed (#554). Whatever the instance would start by itself from then on is for nobody:
+		// a reload, a retry, a flush of changes. The calls still holding it read it as it is.
+		private volatile bool retired;
+		
+		bool Gone => disposed || retired;
+		
+
 		// The path used to load this workspace (solution or csproj), for reloading.
 		private readonly string     loadPath
 		;
@@ -95,7 +103,8 @@ internal sealed partial class WorkspaceManager
 		// running their own full load and throwing all but one result away.
 		private readonly SemaphoreSlim reloadGate = new(1, 1);
 
-		// Cancelled when disposal starts. A reload holds reloadGate while it queues on MSBuildGate, which can
+		// Cancelled when disposal starts, or earlier when the instance is retired (#554), where the
+		// same reload is one nobody will read. A reload holds reloadGate while it queues on MSBuildGate, which can
 		// take as long as another workspace's load or a whole dotnet build (#379) — far past the bounded wait
 		// in Dispose, which would then skip teardown. Cancelling ends that wait, and the reload is abandoned.
 		private readonly CancellationTokenSource disposing = new();
@@ -660,6 +669,58 @@ internal sealed partial class WorkspaceManager
 			}
 		}
 		
+		/// <summary>
+		///     Ends what an instance does by itself once it has left the cache on request and is kept
+		///     only for the calls still holding it (#554): its file watching, and its reloads. Nothing
+		///     computed from it is current any more, as at its disposal, which comes after the grace
+		///     period and disposes the watch set a second time without effect.
+		///     <para>
+		///         The reloads matter most. A workspace is unloaded on request because it is
+		///         unhealthy or has a reload that does not finish, which is when it has a retry armed
+		///         or a load queued: each a design-time build that holds the MSBuild gate ahead of the
+		///         load of the workspace that replaces it, for a result nobody reads. So the retry
+		///         timer is stopped, no new attempt starts (<see cref="Gone"/>), and a reload queued
+		///         on the gate gives up as it does at disposal: the token is the reload's alone, and
+		///         a call that waited for it reads the workspace it had. A load already running is
+		///         not interrupted.
+		///     </para>
+		/// </summary>
+		public void Retire()
+		{
+			retired = true;
+			
+			Changes.Retire();
+			
+			// The cancel first: a reload queued on the MSBuild gate must not win it while the
+			// watchers are being disposed, which takes a moment per watch root. The rest is in
+			// a finally, each step in its own, so that none of the three depends on the one
+			// before it having gone well: the watchers are what the next workspace needs from
+			// the system, and the timer is what would start the next reload.
+			try {
+				disposing.Cancel();
+			}
+			finally {
+				
+				try {
+					
+					// Stopped, not disposed: Dispose waits on this timer's callback through the same field.
+					lock(deferLock) {
+						
+						try {
+							deferredRetryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+						}
+						catch(ObjectDisposedException) {
+							// A timer that is gone fires no more, which is all that was wanted.
+						}
+					}
+				}
+				finally {
+					watchSet?.Dispose();
+				}
+			}
+		}
+		
+
 		public void Dispose()
 		{
 			var started = Stopwatch.GetTimestamp();

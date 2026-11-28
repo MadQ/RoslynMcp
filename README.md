@@ -229,7 +229,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 |------|--------------|
 | `roslyn_check_drift` | Workspace health probe on three axes: source drift (files changed without the workspace noticing), load health (projects that loaded with no metadata references, or with an MSBuild failure on their project file), and pending reload (a change not yet applied — the only signal that can account for a brand-new file) |
 | `roslyn_info` | Server version, PID, uptime, MSBuild discovery, log markers |
-| `roslyn_respawn` | Ends the server gracefully (exit code 0) so the client starts a fresh one — the remedy for a workspace that loaded badly and no reload repaired, and the way to load a new server build. The restart is the client's: Claude Code, Copilot CLI and VS Code restart a stdio server that exits |
+| `roslyn_reload` | Unloads every workspace the server holds, so the next call loads from disk as a freshly started server would — the remedy for a workspace that loaded badly and no reload repaired. The server keeps running, so it works in every client. Settings and the configuration file are not read again: for those, restart the server from the client |
 
 ---
 

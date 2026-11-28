@@ -72,7 +72,7 @@ src/RoslynMcp/ (core server):
 - RoslynMcpJson.cs, Exceptions.cs, LogEntry.cs
 - Tools/RoslynMcpTool.cs, Tools/RoslynMcpTool.ToolScope.cs, Tools/RoslynMcpTool.Discovery.cs
 - Tools/ToolResults.cs, Tools/ErrorResult.cs, Tools/InfoTool.cs
-- Tools/RespawnTool.cs, Tools/DebugAttachTool.cs
+- Tools/ReloadTool.cs, Tools/DebugAttachTool.cs
 - Tools/Analysis/ (all files: DiagnosticsTool, FileOutlineTool, FindImplementationsTool, FindReferencesTool, GetLineCountTool, GetMemberBodyTool, GetSymbolDefinitionTool, GetSymbolDocumentationTool, GetSymbolsInScopeTool, GetTriviaTool, GetUsingsTool, ListTypesTool, ProjectInfoTool, ReadFileTool, SymbolInfoTool, TypeHierarchyTool, TypeMembersTool)
 - Tools/Build/ (BuildTool, CleanSolutionTool, RestorePackagesTool)
 - Tools/Editing/ (InsertLinesTool, LocalHistoryTool, ReplaceInCodeTool, ReplaceInFileTool, WriteFileTool)
@@ -97,7 +97,7 @@ Before auditing any docs, run this search to get the real tool count from the so
 
 Count the distinct matches. That is the authoritative total. Cross-reference:
 - '[McpServerTool(... ReadOnly = false)]' → public tools
-- 'roslyn_debug_attach' → the 1 debug-only tool (roslyn_respawn ships in every build since #406)
+- 'roslyn_debug_attach' → the 1 debug-only tool (roslyn_reload ships in every build)
 
 Use only this computed count when fixing doc files. Do NOT trust any hardcoded number, including this prompt.
 

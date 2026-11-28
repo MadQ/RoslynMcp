@@ -64,7 +64,8 @@ internal sealed partial class WorkspaceManager
 			var gen = reloadVersion
 			;
 
-			if(gen == 0)
+			// A retired instance is read as it is: its replacement is the one that loads.
+			if(gen == 0 || retired)
 
 				return;
 
@@ -91,7 +92,7 @@ internal sealed partial class WorkspaceManager
 
 				// Re-read under the gate: another caller may have completed the reload while we
 				// waited, or scheduled a deferral.
-				if(reloadVersion == 0 || Volatile.Read(ref deferredRetryScheduled) != 0 || disposed)
+				if(reloadVersion == 0 || Volatile.Read(ref deferredRetryScheduled) != 0 || Gone)
 
 					return;
 
@@ -119,7 +120,7 @@ internal sealed partial class WorkspaceManager
 		/// </summary>
 		void DeferredRetryCallback()
 		{
-			if(disposed)
+			if(Gone)
 
 				return;
 
@@ -136,7 +137,7 @@ internal sealed partial class WorkspaceManager
 				// Cleared before the attempt so a fresh discard can schedule the next retry.
 				Volatile.Write(ref deferredRetryScheduled, 0);
 
-				if(disposed || reloadVersion == 0)
+				if(Gone || reloadVersion == 0)
 
 					return;
 
@@ -153,7 +154,7 @@ internal sealed partial class WorkspaceManager
 				// A healing retry that failed outright — it waited out the load timeout behind a long build,
 				// say — still has its budget: nothing else retries an unhealthy workspace while no call needs a
 				// compilation, so it is re-armed rather than dropped (#300 review). Still under reloadGate.
-				if(!disposed && healingRetriesLeft > 0 && reloadVersion != 0) {
+				if(!Gone && healingRetriesLeft > 0 && reloadVersion != 0) {
 					
 					healingRetriesLeft--;
 					
@@ -177,7 +178,7 @@ internal sealed partial class WorkspaceManager
 		{
 			lock(deferLock) {
 
-				if(disposed)
+				if(Gone)
 
 					return;
 
@@ -290,7 +291,8 @@ internal sealed partial class WorkspaceManager
 				RecordUnhealthyLoad(
 					$"Reload discarded — the reloaded workspace had {reason}. "
 					+ "Keeping the previous workspace, whose text may now be one edit stale. "
-					+ "Call roslyn_respawn if symbol results look outdated."
+					+ "Once nothing else is building, call roslyn_reload if symbol results still look outdated: "
+					+ "it takes the next load as it comes, where this reload kept the workspace that had its references."
 				);
 
 				logger.LogInfo("Reload", $"Discarded reload — still {reason}; keeping previous workspace, retry attempt={consecutiveDiscards} delay_ms={deferMs}");
@@ -308,7 +310,7 @@ internal sealed partial class WorkspaceManager
 				RecordUnhealthyLoad(
 					$"Reload promoted although it had {UnhealthyReason(newWorkspace, newFindings)}: {discardedBefore} reloads in a row "
 					+ "were discarded for it, so it is taken to be the project's own state rather than contention. "
-					+ $"Retrying every {MaxDeferMs / 1000} s up to {MaxHealingRetries} more times; call roslyn_respawn once the cause is "
+					+ $"Retrying every {MaxDeferMs / 1000} s up to {MaxHealingRetries} more times; call roslyn_reload once the cause is "
 					+ "fixed if the workspace does not recover by then."
 				);
 

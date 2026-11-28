@@ -85,7 +85,7 @@ static class HarnessGroups
 		AsyncGroup("Ignore Paths",                         g => IgnorePathTests.BuildAsync(g.Ctx)),
 		Group("Parallel Load",                             g => ParallelLoadTests.Build(g.Ctx)),
 		Group("Dotnet Runner",                             g => DotnetRunnerTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
-		Group("Respawn",                                   g => RespawnTests.Build(g.Ctx)),
+		Group("Reload",                                    g => ReloadTests.Build(g.Ctx)),
 		Group("Dev Host",                                  g => DevHostTests.Build(g.Ctx)),
 		
 		// Last on purpose: it reads the server log written by everything above.

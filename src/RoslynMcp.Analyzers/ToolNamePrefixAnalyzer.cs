@@ -19,7 +19,7 @@ namespace RoslynMcp.Analyzers;
 ///     error (#326). The tool names are the compilation's own <c>[McpServerTool(Name = "roslyn_…")]</c> values, so a
 ///     new tool is covered the moment it exists and a project without tools (the TestHarness, whose test labels
 ///     use short names) is never checked. Only names with an underscore after the prefix are matched: one-word
-///     names (<c>info</c>, <c>respawn</c>) are ordinary words in a message. Comments are not string literals, so
+///     names (<c>info</c>, <c>reload</c>) are ordinary words in a message. Comments are not string literals, so
 ///     they are never checked.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]

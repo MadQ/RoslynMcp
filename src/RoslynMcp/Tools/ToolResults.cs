@@ -1035,10 +1035,9 @@ internal sealed record ReplaceInCodeSyntaxError(
 	object[]? ChangedNodes = null
 ) : ToolResult, IToolError;
 
-internal sealed record RespawnResult(
-	[property: JsonPropertyName("message")] string Message,
-	[property: JsonPropertyName("pid")]     int    Pid,
-	[property: JsonPropertyName("tip")]     string Tip
+internal sealed record ReloadResult(
+	[property: JsonPropertyName("message")]  string   Message,
+	[property: JsonPropertyName("unloaded")] string[] Unloaded
 ) : ToolResult;
 
 internal sealed record DebugAttachResult(

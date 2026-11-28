@@ -259,20 +259,26 @@ static class DevHostTests
 		
 		Task<(bool pass, string msg)> RunServerExit() => WithHostAsync(NewHome("server-exit", serverDir), async (process, client) =>
 		{
-			var respawn = Content(await CallAsync(client, "roslyn_respawn", new { }, []));
+			// No tool ends the server any more (#554), so the exit is a kill from outside: the crash
+			// the rule is for. The exit code of a process that is not the test's child cannot be
+			// read, so the host's is only checked to be a failure, which a killed process always is.
+			var pid = Pid(await CallAsync(client, "roslyn_info", new { }, []));
 			
-			if(respawn?["pid"] is null)
+			if(pid is null)
 				
-				return $"roslyn_respawn through the host answered {respawn?.ToJsonString() ?? "nothing"}";
+				return "the session got no server";
+			
+			using(var server = Process.GetProcessById(pid.Value))
+				server.Kill();
 			
 			try {
 				await process.WaitForExitAsync(new CancellationTokenSource(30_000).Token);
 			}
 			catch(OperationCanceledException) {
-				return "the host still runs 30 s after its server exited";
+				return "the host still runs 30 s after its server was killed";
 			}
 			
-			return process.ExitCode == 0 ? null : $"the host exited with code {process.ExitCode}, its server with 0";
+			return process.ExitCode != 0 ? null : "the host exited with code 0 although its server was killed";
 		});
 		
 		Task<(bool pass, string msg)> RunLastGood()
@@ -295,8 +301,8 @@ static class DevHostTests
 			});
 		}
 		
-		// Code 0 is also what the host returns when the client closes the session, so the respawn test
-		// alone would pass for a host that drops the server's code. Here the server is one that fails:
+		// The test above cannot read the code its killed server exited with, so it would pass for a host
+		// that answers any failure with one code of its own. Here the server is one that fails by itself:
 		// dotnet, given a file that is no assembly, and no last good build to take its place.
 		async Task<(bool pass, string msg)> RunFailingServerExit()
 		{
@@ -353,7 +359,7 @@ static class DevHostTests
 			new("writing the pointer swaps the server: another pid, tools/list_changed, the old process gone, last-good recorded", RunSwap),
 			new("a call waiting when the pointer changes is answered, and the swap follows it", RunCallInFlight),
 			new("a pointer to no build, and to one that exits at start-up, is refused and the session keeps its server", RunRefusedBuilds),
-			new("the server's own exit (roslyn_respawn) ends the host with the same exit code", RunServerExit),
+			new("a server killed in mid-session ends the host, with a failure code", RunServerExit),
 			new("a server that exits with a failure code ends the host with that code", RunFailingServerExit),
 			new("a build that exits before answering initialize is replaced by the last good build", RunLastGood),
 		];

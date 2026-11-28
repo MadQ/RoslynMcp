@@ -40,8 +40,8 @@ internal sealed record WatchStatus(int Live, WatchRootProblem[] Unwatched, Watch
 			if(Unwatched.Length > 0) {
 				
 				var remedy = OperatingSystem.IsLinux()
-					? "On Linux this is usually the limit on inotify instances: raise fs.inotify.max_user_instances (sysctl), then call roslyn_respawn."
-					: "Call roslyn_respawn once the cause is gone.";
+					? "On Linux this is usually the limit on inotify instances: raise fs.inotify.max_user_instances (sysctl), then call roslyn_reload."
+					: "Call roslyn_reload once the cause is gone.";
 				
 				parts.Add($"{Unwatched.Length} of {Live + Unwatched.Length} watch root(s) are not watched ({Unwatched[0].Reason}). "
 					+ "Files created or changed there outside the server are not noticed; a new file is not seen at all until the workspace reloads. "
@@ -51,8 +51,8 @@ internal sealed record WatchStatus(int Live, WatchRootProblem[] Unwatched, Watch
 			if(Degraded.Length > 0) {
 				
 				var remedy = OperatingSystem.IsLinux()
-					? "On Linux this is usually the limit on inotify watches: raise fs.inotify.max_user_watches (sysctl), then call roslyn_respawn."
-					: "Call roslyn_respawn once the cause is gone.";
+					? "On Linux this is usually the limit on inotify watches: raise fs.inotify.max_user_watches (sysctl), then call roslyn_reload."
+					: "Call roslyn_reload once the cause is gone.";
 				
 				parts.Add($"{Degraded.Length} watch root(s) are watched only in part ({Degraded[0].Reason}). "
 					+ "In some directories under them, files created or changed outside the server are not noticed. "
@@ -90,4 +90,7 @@ internal static class WatchNews
 	}
 	
 	internal static bool TryTake(out string news) => pending.TryDequeue(out news!);
+	
+	// The news is about workspaces that were unloaded: the ones loaded next post their own.
+	internal static void Clear() => pending.Clear();
 }

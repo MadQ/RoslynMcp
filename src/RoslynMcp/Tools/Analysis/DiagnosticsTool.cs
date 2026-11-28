@@ -265,10 +265,10 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			// A project that was never restored is not contention, and no reload repairs it (#399).
 			hint = health.OnlyNeedsRestore
 				? $"These diagnostics are not the code's: the workspace {health.Problem}. Until the projects are restored, "
-					+ "no reload or respawn gives them references."
+					+ "no reload gives them references."
 				: $"These diagnostics may be phantom. The workspace {health.Problem}. Usually that is a contended "
-					+ "MSBuild design-time build — something else writing the same obj\\ files — and roslyn_respawn "
-					+ "reloads it. If load_warnings show a failure of the project file itself, fix that instead: no "
+					+ "MSBuild design-time build — something else writing the same obj\\ files — and roslyn_reload "
+					+ "loads it afresh. If load_warnings show a failure of the project file itself, fix that instead: no "
 					+ "reload will. roslyn_build_project tells the two apart — it detects this state and runs a real "
 					+ "dotnet build rather than trusting this compilation.";
 		}
@@ -288,7 +288,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				possibleLoadIssue = true;
 
 				hint = "High volume of CS0246/CS0103/CS0234/CS0012 across many files. If the project really "
-					+ "does build, the workspace may have loaded badly — call roslyn_respawn to reload, or "
+					+ "does build, the workspace may have loaded badly — call roslyn_reload, or "
 					+ "roslyn_check_drift to inspect workspace health. Note that roslyn_build_project "
 					+ "short-circuits on this same compilation, so pass forceBuild: true to run a real build.";
 			}
