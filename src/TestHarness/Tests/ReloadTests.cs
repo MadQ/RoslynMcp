@@ -47,9 +47,11 @@ static class ReloadTests
 		
 		// How often the server's log says it started a load. A load of an unrestored fixture may be
 		// tried twice, so the tests compare counts and never expect a number.
-		int Loads(string logStem)
+		int Loads(string logStem) => Logged(logStem, "Loading project: ") + Logged(logStem, "Loading solution: ");
+		
+		int Logged(string logStem, string text)
 			=> ServerLog.TryRead(logDir, $"{logStem}.*.log*", 1, out var lines, out _)
-				? lines.Count(line => line.Contains("Loading project: ", StringComparison.Ordinal) || line.Contains("Loading solution: ", StringComparison.Ordinal))
+				? lines.Count(line => line.Contains(text, StringComparison.Ordinal))
 				: 0
 		;
 		
@@ -60,13 +62,17 @@ static class ReloadTests
 		{
 			var firstPid = (await server.CallToolJsonAsync("roslyn_info", new { }))?["pid"]?.GetValue<int>();
 			
-			await server.CallToolJsonAsync("roslyn_get_file_outline", new { projectPath = fx.Csproj, filePath = "Probe.cs" });
+			// Without a projectPath: the server's root is the fixture, so its default workspace is
+			// looked up here, and has to be looked up again after the reload.
+			await server.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = "Probe.cs" });
 			
-			var loadsBefore = Loads(logStem);
+			var loadsBefore    = Loads(logStem);
+			var defaultsBefore = Logged(logStem, "Default workspace: ");
+			var heldBefore     = (await server.CallToolJsonAsync("roslyn_info", new { }))?["workspaces"]?.AsArray().Count ?? 0;
 			
-			if(loadsBefore == 0)
+			if(loadsBefore == 0 || defaultsBefore == 0 || heldBefore != 1)
 				
-				return "the log shows no load before the reload";
+				return $"before the reload the log shows {loadsBefore} load(s) and {defaultsBefore} default workspace(s), and roslyn_info lists {heldBefore} workspace(s): expected one of each";
 			
 			var reload   = await server.CallToolJsonAsync("roslyn_reload", new { });
 			var unloaded = reload?["unloaded"]?.AsArray();
@@ -77,19 +83,29 @@ static class ReloadTests
 			
 			fx.Write("Extra.cs", "class Extra { }\n");
 			
-			var secondPid = (await server.CallToolJsonAsync("roslyn_info", new { }))?["pid"]?.GetValue<int>();
+			var after     = await server.CallToolJsonAsync("roslyn_info", new { });
+			var secondPid = after?["pid"]?.GetValue<int>();
 			
 			if(firstPid is null || secondPid != firstPid)
 				
 				return $"pid {firstPid?.ToString() ?? "unknown"} before the reload, {secondPid?.ToString() ?? "no answer"} after: the process must stay";
 			
-			var outline = await server.CallToolJsonAsync("roslyn_get_file_outline", new { projectPath = fx.Csproj, filePath = "Extra.cs" });
+			if((after?["workspaces"]?.AsArray().Count ?? 0) != 0)
+				
+				return $"roslyn_info still lists a workspace right after the reload: {after?["workspaces"]?.ToJsonString()}";
+			
+			var outline = await server.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = "Extra.cs" });
 			
 			if(outline?["error"] is not null || outline?.ToJsonString().Contains("Extra", StringComparison.Ordinal) != true)
 				
 				return $"a file written while nothing was loaded is not in the workspace loaded next: {outline?.ToJsonString() ?? "nothing"}";
 			
-			var loadsAfter = Loads(logStem);
+			var loadsAfter    = Loads(logStem);
+			var defaultsAfter = Logged(logStem, "Default workspace: ");
+			
+			if(defaultsAfter <= defaultsBefore)
+				
+				return $"the default workspace was looked up {defaultsBefore} time(s) before the reload and {defaultsAfter} after the next call: it was not looked up again";
 			
 			return loadsAfter > loadsBefore
 				? null
@@ -97,8 +113,10 @@ static class ReloadTests
 		});
 		
 		// A page token from before the reload names a result that is gone. It carries its position,
-		// so the query runs again from there: the second page, and no error.
-		Task<(bool pass, string msg)> RunPageToken() => WithServerAsync("reload-page", async (server, _) =>
+		// so the query runs again from there: the second page, and no error. The second page alone
+		// would also come from a result that was kept, so the log has to say it was not: MISS is
+		// the tag of a token whose result was gone, and the only call that can have it here.
+		Task<(bool pass, string msg)> RunPageToken() => WithServerAsync("reload-page", async (server, logStem) =>
 		{
 			var search = new { projectPath = fx.Csproj, pattern = "int probe", take = 1 };
 			var first  = await server.CallToolJsonAsync("roslyn_search_files", search);
@@ -112,9 +130,13 @@ static class ReloadTests
 			
 			var second = await server.CallToolJsonAsync("roslyn_search_files", new { projectPath = fx.Csproj, pattern = "int probe", page_token = token });
 			
-			return second?["error"] is null && FirstLine(second) is { } line && line != FirstLine(first)
+			if(second?["error"] is not null || FirstLine(second) is not { } line || line == FirstLine(first))
+				
+				return $"the page token of before the reload answered {second?.ToJsonString() ?? "nothing"}, expected the second hit";
+			
+			return Logged(logStem, "\"cache_tag\":\"MISS\"") == 1
 				? null
-				: $"the page token of before the reload answered {second?.ToJsonString() ?? "nothing"}, expected the second hit";
+				: "the second page was not logged as a MISS: it was cut from a result the reload should have dropped";
 		});
 		
 		Task<(bool pass, string msg)> RunNothingLoaded() => WithServerAsync("reload-empty", async (server, _) =>

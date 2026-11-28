@@ -603,20 +603,24 @@ internal sealed partial class WorkspaceManager : IDisposable
 				return direct.Boundary;
 		}
 		
-		// Not cached yet — load the workspace (which creates and caches the boundary).
-		GetOrLoadInstance(resolvedProjectPath)
-		;
-		
-		lock(cacheLock) {
+		// Not cached yet — load the workspace (which creates and caches the boundary). Twice at
+		// most: a reload on request can empty the cache between the load and the lookup (#554),
+		// which only an eviction could before, and the workspace is then simply loaded again.
+		for(var attempt = 0; attempt < 2; attempt++) {
 			
-			if(TryMapped(normalizedPath, out var mappedKey2)
-				&& cache.TryGetValue(mappedKey2, out var mapped2))
-				
-				return mapped2.Boundary;
+			GetOrLoadInstance(resolvedProjectPath);
 			
-			if(cache.TryGetValue(normalizedPath, out var direct2))
+			lock(cacheLock) {
 				
-				return direct2.Boundary;
+				if(TryMapped(normalizedPath, out var mappedKey2)
+					&& cache.TryGetValue(mappedKey2, out var mapped2))
+					
+					return mapped2.Boundary;
+				
+				if(cache.TryGetValue(normalizedPath, out var direct2))
+					
+					return direct2.Boundary;
+			}
 		}
 		
 		throw new InvalidOperationException($"Workspace loaded but no boundary found for '{normalizedPath}'.");
@@ -913,9 +917,10 @@ internal sealed partial class WorkspaceManager : IDisposable
 	///     again left the agent without any tool.
 	///     <para>
 	///         The instances are retired as an evicted one is, since calls in flight still hold
-	///         them, but they stop watching at once: a new workspace over the same tree would
-	///         otherwise share the system's watchers with them for the grace period, and a server
-	///         short of watchers is one of the states this is the remedy for. Nothing else sweeps
+	///         them, but they stop watching and reloading at once (<c>WorkspaceInstance.Retire</c>):
+	///         a new workspace over the same tree would otherwise share the system's watchers and
+	///         the MSBuild gate with them for the grace period, and a server short of watchers or
+	///         stuck in a reload is what this is the remedy for. Nothing else sweeps
 	///         the retired list until the next eviction, which may never come, so the sweep is
 	///         scheduled here. A load in progress is left alone and stores a fresh instance itself.
 	///     </para>
@@ -940,16 +945,20 @@ internal sealed partial class WorkspaceManager : IDisposable
 				retired.Add((instance, now));
 			
 			doomed = SweepRetired();
+			
+			// Watch problems not yet told are about the workspaces that just left. Inside the lock:
+			// a workspace loaded from here on posts its own, which must not be cleared with them.
+			WatchNews.Clear();
 		}
 		
 		foreach(var instance in unloaded) {
 			
 			try {
-				instance.StopWatching();
+				instance.Retire();
 			}
 			catch(Exception ex) {
 				// The workspace is out of the cache either way; its teardown disposes the watchers again.
-				logger.LogError("Dispose", $"An unloaded workspace did not stop watching: {ex.GetType().Name}: {ex.Message}");
+				logger.LogError("Dispose", $"An unloaded workspace was not retired cleanly: {ex.GetType().Name}: {ex.Message}");
 			}
 		}
 		

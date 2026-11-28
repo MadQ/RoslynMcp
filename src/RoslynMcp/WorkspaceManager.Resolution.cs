@@ -317,12 +317,16 @@ internal sealed partial class WorkspaceManager
 			
 			var found = FindDefaultWorkspace(root, source, logger);
 			
-			if(Interlocked.CompareExchange(ref defaultWorkspacePath, found, null) is null)
+			// What the exchange found there, never a second read of the field: it is no longer
+			// written once, and a reload on request between the two would hand back null (#554).
+			var earlier = Interlocked.CompareExchange(ref defaultWorkspacePath, found, null);
+			
+			if(earlier is null)
 				logger.LogInfo("Workspace", IsSolutionSetPath(found)
 					? $"Default workspace: none, {found} is a root of several solutions; each call lands in the solution above the file it names (from {source} '{root}')"
 					: $"Default workspace: {found} (from {source} '{root}')");
 			
-			path = defaultWorkspacePath!;
+			path = earlier ?? found;
 		}
 		
 		return path;

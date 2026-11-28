@@ -82,7 +82,7 @@ internal sealed partial class WorkspaceManager
 			// Dispose tears down.
 			try {
 				
-				if(disposed)
+				if(Gone)
 					
 					return;
 				
@@ -389,7 +389,7 @@ internal sealed partial class WorkspaceManager
 				
 				// Guard against late-arriving FSW callbacks after Dispose has quiesced the timer.
 				// Without this, a queued callback could create a new timer that never gets disposed.
-				if(disposed)
+				if(Gone)
 					
 					return;
 				
@@ -511,7 +511,7 @@ internal sealed partial class WorkspaceManager
 			// Timer callbacks must never throw — unhandled exceptions crash the process.
 			try {
 				
-				if(disposed)
+				if(Gone)
 					
 					return;
 				
