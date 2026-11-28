@@ -218,7 +218,7 @@ internal sealed partial class WorkspaceManager
 
 			// The projects the live workspace is already unhealthy on. Stable for this attempt: only a
 			// reload replaces the workspace, and this one holds reloadGate.
-			ProjectKey[] liveUnhealthy = [..ProjectsWithoutReferences(PeekSolution()).Union(projectsWithLoadFailures).Union(projectsShortOfReferences.Select(partial => partial.Project))];
+			ProjectKey[] liveUnhealthy = [..ProjectsWithoutReferences(PeekSolution()).Union(projectsNotRestored).Union(projectsWithLoadFailures).Union(projectsShortOfReferences.Select(partial => partial.Project))];
 
 			// Contended design-time builds can silently drop a project's references, or fail on a
 			// project file and leave its options at defaults (#300) — results would be wrong, not
@@ -352,6 +352,11 @@ internal sealed partial class WorkspaceManager
 				// Swapped in with the solution it was built from, under the same lock.
 				physicalIndex            = newPhysicalIndex;
 				projectsWithLoadFailures = newFindings.Failed;
+				
+				// Told once per project, as it becomes one: a reload of a solution still waiting for its
+				// restore does not say it again at every edit.
+				AnnounceNotRestored([..newFindings.NotRestored.Except(projectsNotRestored)]);
+				
 				projectsNotRestored      = newFindings.NotRestored;
 				projectsShortOfReferences = newFindings.Partial;
 

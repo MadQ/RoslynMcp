@@ -160,16 +160,21 @@ this state is usually transient — it most often appears on the *first* load of
 `last_unhealthy_load` on `roslyn_check_drift` is retained after recovery, so you can still tell
 whether an episode happened earlier in the session.
 
-### A project that was never restored has no references
+### A project that was never restored
 
 **Symptom:** the same flood of `CS0246` / `CS0234` as above, in a project that has never been
 restored (a fresh clone, say), and `roslyn_check_drift` reports
-`"projects_not_restored": ["YourProject"]`.
+`"projects_not_restored": ["YourProject"]`. The first answer after the load says so too, and
+`roslyn_info` lists the project under `workspaces[].projects_not_restored`.
 
 **Cause:** design-time builds run in Roslyn's BuildHost, on the MSBuild of whatever SDK the
 project's directory resolves: the nearest `global.json`, else the newest SDK installed. Not the
-server's. A newer SDK's design-time build (11.0.100-rc.3 was seen) resolves no references at all
-for a project without `obj\project.assets.json`, and reports no failure.
+server's. Without `obj\project.assets.json`, a newer SDK's design-time build (11.0.100-rc.3 was
+seen) resolves no references at all, and a 10.0 SDK's the framework's but none of the packages'.
+Neither reports a failure. A project counts as not restored when it has no assets file and either
+no references or a `PackageReference` (in the project file, the `Directory.Build.props` /
+`.targets` / `Directory.Packages.props` above it, or what those import). A project with only the
+framework's references loads the same restored or not, and is not reported.
 
 **Fix:** `roslyn_restore_packages`. It restores the projects and reloads the workspace. A reload
 or `roslyn_reload` alone repeats the same load. A `global.json` that pins an older SDK also avoids

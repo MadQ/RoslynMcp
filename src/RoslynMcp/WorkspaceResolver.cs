@@ -37,8 +37,8 @@ internal sealed class WorkspaceResolver
 	public Tools.DefaultWorkspaceInfo DescribeDefaultWorkspace()
 		=> manager.DescribeDefaultWorkspace();
 	
-	/// <summary>The file watching of every workspace the server holds, without loading one (#495).</summary>
-	public (string Root, WatchStatus? Status)[] DescribeWatching()
+	/// <summary>The file watching of every workspace the server holds (#495), and its projects never restored (#549), without loading one.</summary>
+	public (string Root, WatchStatus? Status, ProjectKey[] NotRestored)[] DescribeWatching()
 		=> manager.DescribeWatching();
 	
 	/// <summary>

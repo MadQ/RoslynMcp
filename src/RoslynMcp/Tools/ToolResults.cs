@@ -1250,12 +1250,16 @@ internal sealed record InfoResult(
 	public WorkspaceWatchInfo[]? Workspaces { get; init; }
 }
 
-/// <summary>One loaded workspace in <c>roslyn_info</c>: its root and its file watching.</summary>
+/// <summary>
+///     One loaded workspace in <c>roslyn_info</c>: its root, its file watching, and the projects in it that were
+///     never restored (#549), which otherwise showed first as errors for every type of their packages.
+/// </summary>
 internal sealed record WorkspaceWatchInfo(
 	[property: JsonPropertyName("root")]            string           Root,
 	[property: JsonPropertyName("watch_roots")]     int              WatchRoots,
 	[property: JsonPropertyName("unwatched_roots")] WatchRootProblemInfo[]? UnwatchedRoots,
-	[property: JsonPropertyName("degraded_roots")]  WatchRootProblemInfo[]? DegradedRoots
+	[property: JsonPropertyName("degraded_roots")]  WatchRootProblemInfo[]? DegradedRoots,
+	[property: JsonPropertyName("projects_not_restored")] string[]? ProjectsNotRestored = null
 );
 
 /// <summary>A directory that is not watched, or only in part, with the watcher's own words, as an answer names it.</summary>

@@ -334,6 +334,7 @@ internal sealed partial class WorkspaceManager
 					WarnIfUnhealthy(workspace, slnFindings);
 					projectsWithLoadFailures = slnFindings.Failed;
 					projectsNotRestored      = slnFindings.NotRestored;
+					AnnounceNotRestored(slnFindings.NotRestored);
 					projectsShortOfReferences = slnFindings.Partial;
 					isMSBuild = true;
 					
@@ -379,6 +380,7 @@ internal sealed partial class WorkspaceManager
 					WarnIfUnhealthy(msbuildWs, projFindings);
 					projectsWithLoadFailures = projFindings.Failed;
 					projectsNotRestored      = projFindings.NotRestored;
+					AnnounceNotRestored(projFindings.NotRestored);
 					projectsShortOfReferences = projFindings.Partial;
 					workspace        = msbuildWs;
 					defaultProjectId = projectId;

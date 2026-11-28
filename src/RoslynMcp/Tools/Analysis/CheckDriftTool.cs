@@ -27,8 +27,9 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 		"metadata references (projects_without_references), which happens when a contended MSBuild design-time " +
 		"build silently drops them, or when MSBuild failed on a project's own file (projects_with_load_failures), " +
 		"which can leave its compilation options at defaults — Nullable off in a project that enables it. " +
-		"A project without references that has no project.assets.json is listed in projects_not_restored as " +
-		"well: it was never restored, and roslyn_restore_packages (not a reload) fixes it. " +
+		"A project that has no project.assets.json and either no references or a PackageReference is listed in " +
+		"projects_not_restored: it was never restored, its packages' types are not found, and roslyn_restore_packages " +
+		"(not a reload) fixes it. " +
 		"A project that has references but not every compile-time assembly its restored packages list is in " +
 		"projects_with_missing_references, with the count and the first file names: a load that came up short, " +
 		"where a type of a missing assembly reads as 'not found'. " +
