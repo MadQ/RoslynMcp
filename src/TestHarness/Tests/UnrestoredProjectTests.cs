@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 ///     Covers a project that was never restored (#399). Design-time builds run in Roslyn's BuildHost on the
 ///     MSBuild of whatever SDK the project's directory resolves, and a newer SDK's (11.0.100-rc.3 was seen)
 ///     resolves no references at all for a project with no <c>project.assets.json</c> — and reports no
-///     failure. The server called that contention and recommended a respawn, which repeats the same load;
+///     failure. The server called that contention and recommended a restart of the server, which repeats the same load;
 ///     and <c>roslyn_restore_packages</c>, the actual fix, left the broken load in place, because the assets
 ///     file it writes is under obj\, which the watcher ignores.
 ///     <para>
@@ -47,7 +47,7 @@ static class UnrestoredProjectTests
 		var tests = new List<TestCase> {
 			
 			// Detection, and the advice that follows from it: no references and no assets file is "not
-			// restored", and the remedy named is a restore — not a respawn, which repeats the same load.
+			// restored", and the remedy named is a restore — not a reload, which repeats the same load.
 			new("unrestored project: a project with no references and no assets file is reported as not restored", async () =>
 			{
 				if(File.Exists(fx.PathOf("obj/project.assets.json")))
@@ -66,8 +66,8 @@ static class UnrestoredProjectTests
 				
 				var hint = drift?["hint"]?.GetValue<string>() ?? "";
 				
-				return hint.Contains("roslyn_restore_packages") && !hint.Contains("roslyn_respawn")
-					? (true, "PASS  (not restored; the hint names roslyn_restore_packages, not a respawn)")
+				return hint.Contains("roslyn_restore_packages") && !hint.Contains("roslyn_reload")
+					? (true, "PASS  (not restored; the hint names roslyn_restore_packages, not roslyn_reload)")
 					: (false, $"FAIL  (the hint does not send the caller to a restore: '{hint}')");
 			}),
 			

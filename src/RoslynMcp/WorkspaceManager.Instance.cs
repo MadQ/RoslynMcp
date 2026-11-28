@@ -660,6 +660,19 @@ internal sealed partial class WorkspaceManager
 			}
 		}
 		
+		/// <summary>
+		///     Ends the file watching of an instance that has left the cache on request and is kept
+		///     only for the calls still holding it (#554). Nothing computed from it is current any
+		///     more, as at its disposal, which comes after the grace period and disposes the watch
+		///     set a second time without effect.
+		/// </summary>
+		public void StopWatching()
+		{
+			Changes.Retire();
+			watchSet?.Dispose();
+		}
+		
+
 		public void Dispose()
 		{
 			var started = Stopwatch.GetTimestamp();

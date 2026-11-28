@@ -40,10 +40,10 @@ using System.Text.Json.Nodes;
 /// </summary>
 static class HookHintTests
 {
-	// Never to be suggested by any hint: a build is not how compilation is checked (#306), a respawn
-	// is a remedy for a broken workspace and never a way to edit a file (it ships in every build since
-	// #406), and the debugger attach exists only in DEBUG builds.
-	static readonly string[] neverSuggested = ["roslyn_build_project", "roslyn_respawn", "roslyn_debug_attach"];
+	// Never to be suggested by any hint: a build is not how compilation is checked (#306), a reload
+	// is a remedy for a broken workspace and never a way to edit a file, and the debugger attach
+	// exists only in DEBUG builds.
+	static readonly string[] neverSuggested = ["roslyn_build_project", "roslyn_reload", "roslyn_debug_attach"];
 	
 	/// <summary>
 	///     The name of a heartbeat the harness puts into its heartbeat directory before its first

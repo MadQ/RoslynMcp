@@ -275,6 +275,21 @@ internal sealed class WorkspaceResolver
 	}
 	
 
+	/// <summary>
+	///     Unloads every workspace (#554) and what was kept from them: pages, and watch problems
+	///     not yet told. Returns the paths the workspaces were loaded from.
+	/// </summary>
+	public string[] UnloadAll()
+	{
+		var unloaded = manager.UnloadAll();
+		
+		paginationCache.InvalidateAll();
+		WatchNews.Clear();
+		
+		return unloaded;
+	}
+	
+
 	public void InvalidateFile(string projectPath, string fullPath)
 	{
 		var (resolved, _) = ResolveWithKind(projectPath);

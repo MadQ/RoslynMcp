@@ -1007,7 +1007,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				error = new TransientWorkspaceError("ApplyChanges returned false")
 				{
 					Error = "Workspace rejected the solution change — likely reloading after a prior edit.",
-					Hint  = "Transient: retry the call in a moment. If it persists, the workspace may need roslyn_respawn."
+					Hint  = "Transient: retry the call in a moment. If it persists, the workspace may need roslyn_reload."
 				};
 				
 				return false;
@@ -1084,7 +1084,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				return new TransientWorkspaceError($"{ex.GetType().Name}: {ex.Message}")
 				{
 					Error = $"Workspace temporarily unavailable ({ex.GetType().Name}) — likely reloading after a prior edit.",
-					Hint  = "Transient: retry the call in a moment. If it persists, the workspace may need roslyn_respawn."
+					Hint  = "Transient: retry the call in a moment. If it persists, the workspace may need roslyn_reload."
 				};
 		}
 	}
@@ -2680,7 +2680,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				+ "reason, whether or not it is spelled right: restore, then ask again."
 			: $"The workspace {health.Problem}. A name from a referenced assembly or project may be missing for that "
 				+ "reason, and not because it is wrong. roslyn_check_drift shows the state of the load; "
-				+ "roslyn_respawn reloads the workspace when it does not recover by itself, and a failure of the "
+				+ "roslyn_reload loads the workspace afresh when it does not recover by itself, and a failure of the "
 				+ "project file itself has to be fixed there: no reload repairs it.";
 	}
 	

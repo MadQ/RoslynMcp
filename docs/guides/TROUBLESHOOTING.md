@@ -148,7 +148,7 @@ roslyn_check_drift  →  "workspace_healthy": false,
 `roslyn_get_diagnostics` also sets `possible_workspace_load_issue: true` and returns
 `load_warnings` explaining the failed load.
 
-**Fix:** `roslyn_respawn` to reload the workspace. The server retries a dropped-reference load
+**Fix:** `roslyn_reload` to load the workspace afresh. The server retries a dropped-reference load
 once automatically and will refuse to replace a healthy workspace with a reference-less one, so
 this state is usually transient — it most often appears on the *first* load of a session.
 
@@ -172,7 +172,7 @@ server's. A newer SDK's design-time build (11.0.100-rc.3 was seen) resolves no r
 for a project without `obj\project.assets.json`, and reports no failure.
 
 **Fix:** `roslyn_restore_packages`. It restores the projects and reloads the workspace. A reload
-or `roslyn_respawn` alone repeats the same load. A `global.json` that pins an older SDK also avoids
+or `roslyn_reload` alone repeats the same load. A `global.json` that pins an older SDK also avoids
 it, but a restore is the fix.
 
 ### A type from a package is "not found", but the project builds fine
@@ -196,8 +196,8 @@ roslyn_check_drift  →  "workspace_healthy": false,
 ```
 
 **Fix:** usually none is needed: the server loads such a project once more by itself, and does not
-replace a workspace that had all its references with one that does not. `roslyn_respawn` reloads
-it when it does not recover. When the hint says the packages are no longer in the package cache,
+replace a workspace that had all its references with one that does not. `roslyn_reload` loads
+it afresh when it does not recover. When the hint says the packages are no longer in the package cache,
 `roslyn_restore_packages` is the fix.
 
 A project is also reported when its own build takes a package's assembly out of the references on
@@ -570,7 +570,7 @@ chmod +x /path/to/RoslynMcp/publish/net10.0/RoslynMcp.exe
 
 A second limit, `fs.inotify.max_user_watches`, counts the watched directories. When that one runs out the watcher starts and goes on, without the directories it got no watch for. Such a root is listed under `degraded_roots` with what the watcher said, and the same caution is given: changes in some directories under it are not noticed.
 
-**A server that runs for a long time can use the instances up by itself.** In .NET 10 a watcher whose directory was deleted before the watcher was stopped never gives its inotify instance back (the runtime ends a watcher by removing its watches, and a deleted directory has none left to remove). Each workspace root that is deleted while a server holds it, such as a removed worktree, costs one instance until that server exits. `roslyn_respawn` frees them. The runtime's next version shares one instance among all watchers of a process, which ends this.
+**A server that runs for a long time can use the instances up by itself.** In .NET 10 a watcher whose directory was deleted before the watcher was stopped never gives its inotify instance back (the runtime ends a watcher by removing its watches, and a deleted directory has none left to remove). Each workspace root that is deleted while a server holds it, such as a removed worktree, costs one instance until that server exits. Restarting the server from the client frees them; `roslyn_reload` does not, since the process stays. The runtime's next version shares one instance among all watchers of a process, which ends this.
 
 **Check:**
 ```bash
@@ -578,7 +578,7 @@ cat /proc/sys/fs/inotify/max_user_instances /proc/sys/fs/inotify/max_user_watche
 ```
 `roslyn_info` lists the workspaces the server holds with `watch_roots` each: their sum is the instances this server's live watchers take. Instances lost as described above are not in that sum; count them with `ls -l /proc/<pid>/fd | grep -c inotify`.
 
-**Solution:** Raise the limits, then call `roslyn_respawn` (or reload the workspace) so the watchers start:
+**Solution:** Raise the limits, then call `roslyn_reload` so the watchers start:
 ```bash
 sudo sysctl -w fs.inotify.max_user_instances=1024
 sudo sysctl -w fs.inotify.max_user_watches=524288

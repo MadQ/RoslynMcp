@@ -267,7 +267,7 @@ sealed class HostSession(DevHome home, HostLog log, IReadOnlyList<string> argume
 	}
 	
 	/// <summary>
-	///     The current server exited by itself: <c>roslyn_respawn</c>, or a crash. The host exits with the
+	///     The current server exited by itself: a crash, or a kill from outside. The host exits with the
 	///     same code, so the client restarts what it started, as it does without a host. The one exception
 	///     is a server that never answered <c>initialize</c>: a build that does not run would fail every
 	///     new session, so the last good build takes its place once.

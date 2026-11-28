@@ -290,7 +290,7 @@ internal sealed partial class WorkspaceManager
 				RecordUnhealthyLoad(
 					$"Reload discarded — the reloaded workspace had {reason}. "
 					+ "Keeping the previous workspace, whose text may now be one edit stale. "
-					+ "Call roslyn_respawn if symbol results look outdated."
+					+ "Call roslyn_reload if symbol results look outdated."
 				);
 
 				logger.LogInfo("Reload", $"Discarded reload — still {reason}; keeping previous workspace, retry attempt={consecutiveDiscards} delay_ms={deferMs}");
@@ -308,7 +308,7 @@ internal sealed partial class WorkspaceManager
 				RecordUnhealthyLoad(
 					$"Reload promoted although it had {UnhealthyReason(newWorkspace, newFindings)}: {discardedBefore} reloads in a row "
 					+ "were discarded for it, so it is taken to be the project's own state rather than contention. "
-					+ $"Retrying every {MaxDeferMs / 1000} s up to {MaxHealingRetries} more times; call roslyn_respawn once the cause is "
+					+ $"Retrying every {MaxDeferMs / 1000} s up to {MaxHealingRetries} more times; call roslyn_reload once the cause is "
 					+ "fixed if the workspace does not recover by then."
 				);
 

@@ -296,8 +296,9 @@ internal sealed partial class WorkspaceManager
 	
 	// ── Default workspace ────────────────────────────────────────────────────
 	
-	// Resolved once, on the first call that omits projectPath. Its inputs — the configured root and
-	// the process CWD — are fixed for the process lifetime, so a cached answer never goes stale.
+	// Resolved once, on the first call that omits projectPath, and again after the workspaces were
+	// unloaded on request (ForgetDefaultWorkspace). Its inputs — the configured root and the process
+	// CWD — are fixed for the process lifetime; what is on disk below them is looked at again then.
 	// Failures are not cached: they are cheap to recompute and carry the reason back to the caller.
 	string? defaultWorkspacePath;
 	
@@ -326,6 +327,22 @@ internal sealed partial class WorkspaceManager
 		
 		return path;
 	}
+	
+	/// <summary>
+	///     Forgets the default workspace and what the search for it kept, so that the next call looks
+	///     again as the first call of a new server would (#554): a solution made since, or another
+	///     set of solutions below the root.
+	/// </summary>
+	void ForgetDefaultWorkspace()
+	{
+		Volatile.Write(ref defaultWorkspacePath, null);
+		Volatile.Write(ref noDefaultSince, -NoDefaultRetryMs);
+		Volatile.Write(ref lookupFailureLogged, 0);
+		
+		nothingBelow = null;
+		members      = null;
+	}
+
 	
 	/// <summary>
 	///     The directory or file the default workspace is looked for in, and what named it. Both are

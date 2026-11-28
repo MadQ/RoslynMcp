@@ -905,6 +905,80 @@ internal sealed partial class WorkspaceManager : IDisposable
 		return [..held.Select(instance => instance.Watching)];
 	}
 	
+	/// <summary>
+	///     Unloads every workspace the server holds, so that the next call for each loads it from disk
+	///     as a server that has just started would (#554): a first load, where a reload weighs its
+	///     result against the live workspace and may keep the old one. This is what ending the
+	///     process was for, without the process ending: a client that does not start a stdio server
+	///     again left the agent without any tool.
+	///     <para>
+	///         The instances are retired as an evicted one is, since calls in flight still hold
+	///         them, but they stop watching at once: a new workspace over the same tree would
+	///         otherwise share the system's watchers with them for the grace period, and a server
+	///         short of watchers is one of the states this is the remedy for. Nothing else sweeps
+	///         the retired list until the next eviction, which may never come, so the sweep is
+	///         scheduled here. A load in progress is left alone and stores a fresh instance itself.
+	///     </para>
+	/// </summary>
+	public string[] UnloadAll()
+	{
+		string[]                keys;
+		WorkspaceInstance[]     unloaded;
+		List<WorkspaceInstance> doomed;
+		
+		lock(cacheLock) {
+			
+			keys     = [..cache.Keys];
+			unloaded = [..cache.Values.Select(entry => entry.Instance)];
+			
+			cache.Clear();
+			projectToCacheKey.Clear();
+			
+			var now = DateTime.UtcNow;
+			
+			foreach(var instance in unloaded)
+				retired.Add((instance, now));
+			
+			doomed = SweepRetired();
+		}
+		
+		foreach(var instance in unloaded) {
+			
+			try {
+				instance.StopWatching();
+			}
+			catch(Exception ex) {
+				// The workspace is out of the cache either way; its teardown disposes the watchers again.
+				logger.LogError("Dispose", $"An unloaded workspace did not stop watching: {ex.GetType().Name}: {ex.Message}");
+			}
+		}
+		
+		if(doomed.Count > 0)
+			DisposeDetached(doomed);
+		
+		if(unloaded.Length > 0)
+			_ = Task.Run(async () => {
+				
+				await Task.Delay(TimeSpan.FromSeconds(RetiredGraceSeconds + 1));
+				
+				List<WorkspaceInstance> expired;
+				
+				lock(cacheLock)
+					expired = SweepRetired();
+				
+				if(expired.Count > 0)
+					DisposeDetached(expired);
+			});
+		
+		ForgetDefaultWorkspace();
+		
+		foreach(var key in keys)
+			logger.LogInfo("Load", $"Unloaded {key} on request. It loads again at its next use.");
+		
+		return keys;
+	}
+	
+
 	public void Dispose()
 	{
 		// Snapshot under the lock, tear down outside it — the same rule as eviction (#277).

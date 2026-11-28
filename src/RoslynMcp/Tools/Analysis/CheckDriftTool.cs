@@ -39,14 +39,14 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 		"reload servicing it has not finished — the workspace is behind disk. This is the only axis that can " +
 		"account for a newly added file, because drifted_files is built from documents the workspace already " +
 		"has and a brand-new file is not one of them. " +
-		"Any of these is fixed by roslyn_respawn; drift alone can also be cleared by re-saving the files " +
+		"Any of these is fixed by roslyn_reload, which unloads the workspace so that the next call loads it afresh; drift alone can also be cleared by re-saving the files " +
 		"through roslyn editing tools. last_unhealthy_load is present when an unhealthy load happened " +
 		"at any point, even if the workspace has since recovered. " +
 		"Beside the three axes, unwatched_roots lists the directories whose file watcher could not start or has stopped, with the reason " +
 		"(on Linux, usually the limit on inotify instances): changes made there outside the server are not noticed, and a new " +
 		"file is not seen until a reload. degraded_roots lists the directories whose watcher runs and reported that it cannot " +
 		"watch everything under them (on Linux, usually the limit on inotify watches): changes in some of their subdirectories " +
-		"are not noticed. A respawn helps with either only once the cause is gone: the hint says what that is.")]
+		"are not noticed. A reload helps with either only once the cause is gone: the hint says what that is.")]
 	public async Task<object> CheckDrift(CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null)
 	{
@@ -164,17 +164,17 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 				? "A file change is waiting on a workspace reload that has not completed, so the workspace is "
 					+ "behind disk — a newly added file may not appear in symbol results at all. This usually "
 					+ "clears on its own within seconds; if it persists, something is holding a file the MSBuild "
-					+ "design-time build needs. Call roslyn_respawn to force it."
+					+ "design-time build needs. Call roslyn_reload to load the workspace afresh."
 				: (driftedFiles.Length > 0, unhealthy) switch {
 
 				// Never restored: a restore, not a reload, is the remedy (#399).
 				(var anyDrift, true) when health!.OnlyNeedsRestore =>
-					$"The workspace {health.Problem}. No reload or respawn helps until then."
+					$"The workspace {health.Problem}. No reload helps until then."
 					+ (anyDrift ? " Files also changed on disk without the workspace noticing; the reload after the restore picks them up." : ""),
 
 				(true, true) =>
 					"Two separate problems. Files changed on disk without the workspace noticing, AND the workspace "
-					+ $"{health!.Problem}. Call roslyn_respawn — it fixes both, unless the load failure is the project "
+					+ $"{health!.Problem}. Call roslyn_reload — it fixes both, unless the load failure is the project "
 					+ "file's own (see load_warnings from roslyn_get_project_info), which only fixing the file does.",
 
 				// No promise that a real build succeeds: a failure of the project file itself (an import that
@@ -182,13 +182,13 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 				(false, true) =>
 					$"Source is in sync, but the workspace {health!.Problem}. Symbol results are unreliable and "
 					+ "roslyn_get_diagnostics may report phantom errors or warnings. Usually that is contention — "
-					+ "something else writing the same obj\\ files — and roslyn_respawn reloads it; if load_warnings "
+					+ "something else writing the same obj\\ files — and roslyn_reload loads it afresh; if load_warnings "
 					+ "(roslyn_get_project_info) show a failure of the project file itself, fix that instead. "
 					+ "roslyn_build_project runs a real build and tells the two apart.",
 
 				(true, false) =>
 					"Files changed on disk without the workspace noticing. Symbol results may be stale — call "
-					+ "roslyn_respawn to reload, or re-save the files through roslyn editing tools.",
+					+ "roslyn_reload, or re-save the files through roslyn editing tools.",
 
 				_ => null,
 			}
