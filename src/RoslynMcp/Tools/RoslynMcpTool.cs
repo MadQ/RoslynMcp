@@ -2463,7 +2463,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		ISymbol[] Named() => named ??= QualifiedMatches(compilation, name);
 		
 		var typeSymbol = GetTypeByMetadataNameOrBest(compilation, name)
-			?? ExactFirst([..Named().OfType<INamedTypeSymbol>()], name, symbol => symbol).FirstOrDefault()
+			?? QualifiedType(Named(), name)
 			?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(name));
 		
 		return typeSymbol is not null
@@ -2490,7 +2490,11 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     <c>Lib.Options</c>) must not push out the type it is not (#552 review).
 	/// </summary>
 	protected static INamedTypeSymbol? FindQualifiedType(Compilation compilation, string name) =>
-		ExactFirst([..QualifiedMatches(compilation, name).OfType<INamedTypeSymbol>()], name, symbol => symbol).FirstOrDefault();
+		QualifiedType(QualifiedMatches(compilation, name), name);
+	
+	/// <summary>The type among <paramref name="matches"/> a qualified type name means: types only, then the exact one first.</summary>
+	static INamedTypeSymbol? QualifiedType(ISymbol[] matches, string name) =>
+		ExactFirst([..matches.OfType<INamedTypeSymbol>()], name, symbol => symbol).FirstOrDefault();
 	
 	/// <summary>The source symbols <see cref="IsNamed"/> accepts for a qualified name, exact or not; empty for a name without a qualifier.</summary>
 	static ISymbol[] QualifiedMatches(Compilation compilation, string name)
