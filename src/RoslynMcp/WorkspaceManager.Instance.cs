@@ -691,22 +691,33 @@ internal sealed partial class WorkspaceManager
 			
 			Changes.Retire();
 			
-			// The watchers first: they are what the next workspace needs from the system, and
-			// nothing below may keep them from being given back should it ever throw.
-			watchSet?.Dispose();
-			
-			// Stopped, not disposed: Dispose waits on this timer's callback through the same field.
-			lock(deferLock) {
+			// The cancel first: a reload queued on the MSBuild gate must not win it while the
+			// watchers are being disposed, which takes a moment per watch root. The rest is in
+			// a finally, each step in its own, so that none of the three depends on the one
+			// before it having gone well: the watchers are what the next workspace needs from
+			// the system, and the timer is what would start the next reload.
+			try {
+				disposing.Cancel();
+			}
+			finally {
 				
 				try {
-					deferredRetryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+					
+					// Stopped, not disposed: Dispose waits on this timer's callback through the same field.
+					lock(deferLock) {
+						
+						try {
+							deferredRetryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+						}
+						catch(ObjectDisposedException) {
+							// A timer that is gone fires no more, which is all that was wanted.
+						}
+					}
 				}
-				catch(ObjectDisposedException) {
-					// A timer that is gone fires no more, which is all that was wanted.
+				finally {
+					watchSet?.Dispose();
 				}
 			}
-			
-			disposing.Cancel();
 		}
 		
 
