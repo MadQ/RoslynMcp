@@ -265,7 +265,13 @@ internal sealed partial class WorkspaceManager
 			// an assets file (obj\ deleted, say) must not replace it any more than one that dropped them
 			// (#399 review). Past the cap it is promoted and reported like any other.
 			var stillUnhealthy  = RetryableUnhealthy(newWorkspace, newFindings);
-			var newIsWorse      = UnhealthyProjects(newWorkspace, newFindings).Except(liveUnhealthy).Any();
+			// A project the live workspace does not hold cannot have lost a restore (#549 review): a pull, or an
+			// agent's new project file, brings one in unrestored, and discarding the reload for it kept the whole
+			// workspace on its old text for four rounds of backoff, under a message that blamed contention.
+			var liveProjects    = PeekSolution().Projects.Select(ProjectKey.Of).ToHashSet();
+			var newIsWorse      = UnhealthyProjects(newWorkspace, newFindings)
+				.Except(liveUnhealthy)
+				.Any(project => !newFindings.NotRestored.Contains(project) || liveProjects.Contains(project));
 			var promotedPastCap = newIsWorse && consecutiveDiscards >= MaxConsecutiveDiscards;
 			var discardedBefore = consecutiveDiscards;
 

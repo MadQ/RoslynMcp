@@ -185,11 +185,22 @@ internal sealed partial class WorkspaceManager
 		///     seen. The first errs towards "not restored", whose remedy is a restore and costs nothing else.
 		///     Runs inside a load, so a file system that refuses to answer is taken as no package declared:
 		///     the project is then judged by its references, as before.
+		///     <para>
+		///         A legacy (non-SDK) project counts by its own file only. A shared <c>Directory.Build.props</c>
+		///         often adds packages under <c>'$(UsingMicrosoftNETSdk)' == 'true'</c>, which a text reading cannot
+		///         see, and a <c>packages.config</c> project that imports it never gets an assets file: it would be
+		///         "not restored" for good, under a hint no restore can satisfy. A legacy project with a
+		///         <c>PackageReference</c> of its own does get one, so that case is still seen.
+		///     </para>
 		/// </summary>
 		static bool DeclaresPackages(string projectFile, SecurityBoundary boundary)
 		{
 			try {
-				return Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary)
+				var files = Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary);
+				var own   = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs;
+				
+				return files
+					.Where(file => !own || SecurityBoundary.PathComparer.Equals(file.Path, projectFile))
 					.Any(file => file.Document.Descendants().Any(element => element.Name.LocalName is "PackageReference" or "GlobalPackageReference"));
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException) {

@@ -174,7 +174,11 @@ seen) resolves no references at all, and a 10.0 SDK's the framework's but none o
 Neither reports a failure. A project counts as not restored when it has no assets file and either
 no references or a `PackageReference` (in the project file, the `Directory.Build.props` /
 `.targets` / `Directory.Packages.props` above it, or what those import). A project with only the
-framework's references loads the same restored or not, and is not reported.
+framework's references loads the same restored or not, and is not reported. The files are read
+as text and only inside the workspace's root: a `Directory.Build.props` above a workspace loaded
+from a single `.csproj`, or a project file outside the root, is not read, and such a project is
+reported only when it has no references at all. A legacy (non-SDK) project counts by its own file
+only, since a shared props file often adds packages for SDK projects alone.
 
 **Fix:** `roslyn_restore_packages`. It restores the projects and reloads the workspace. A reload
 or `roslyn_reload` alone repeats the same load. A `global.json` that pins an older SDK also avoids
