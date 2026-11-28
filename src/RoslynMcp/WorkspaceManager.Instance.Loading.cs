@@ -196,14 +196,14 @@ internal sealed partial class WorkspaceManager
 		static bool DeclaresPackages(string projectFile, SecurityBoundary boundary)
 		{
 			try {
-				var files = Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary);
-				var own   = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs;
+				IEnumerable<System.Xml.Linq.XDocument> documents = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs
+					? boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : []
+					: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary).Select(file => file.Document)
+				;
 				
-				return files
-					.Where(file => !own || SecurityBoundary.PathComparer.Equals(file.Path, projectFile))
-					.Any(file => file.Document.Descendants().Any(element => element.Name.LocalName is "PackageReference" or "GlobalPackageReference"));
+				return documents.Any(document => document.Descendants().Any(element => element.Name.LocalName is "PackageReference" or "GlobalPackageReference"));
 			}
-			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException) {
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or System.Xml.XmlException) {
 				return false;
 			}
 		}
