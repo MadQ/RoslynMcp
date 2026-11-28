@@ -260,7 +260,8 @@ internal sealed partial class WorkspaceManager
 		///     project. A message can quote other projects too — a reference that cannot be resolved, an
 		///     import — so only the project whose path comes first is blamed: the one MSBuild was processing
 		///     (<c>Msbuild failed when processing the file '…' with message: …</c>). Every project of that file
-		///     is, one per target framework.
+		///     is, one per target framework, unless its options show that the compiler step ran
+		///     (<see cref="HasCompilerCommandLine"/>), and so are the project's own whatever the message was: as a rule a warning, which Roslyn words as a failure (#547).
 		///     <para>
 		///         Text search cannot ask the file system how it compares names, so a match is found ignoring case
 		///         where the platform usually does (<see cref="SecurityBoundary.PathInTextComparison"/>) and then
@@ -301,11 +302,32 @@ internal sealed partial class WorkspaceManager
 				}
 				
 				foreach(var project in subject)
-					blamed.Add(ProjectKey.Of(project));
+					if(!HasCompilerCommandLine(project))
+						blamed.Add(ProjectKey.Of(project));
 			}
 			
 			return [..blamed];
 		}
+		
+		/// <summary>
+		///     Whether the options of <paramref name="project"/> came from the compiler's own command line, so that
+		///     a failure naming its file did not leave them at defaults (#547). Roslyn reports every error <b>and
+		///     warning</b> of the design-time build as a <c>WorkspaceFailed</c> failure, in the same words and with
+		///     neither severity nor code: a NuGet warning such as NU1608 or NU1510, which the SDK raises again from
+		///     the assets file at every build, read as a failure and cost every load a second one. What #300 is
+		///     about is a build that stopped before the compiler step: Roslyn then rebuilds a command line from the
+		///     project's properties (<c>CSharpCommandLineArgumentReader</c>), which passes neither <c>/nullable</c>
+		///     nor <c>/deterministic</c>. A build that only warned runs the compiler step, and its options are the
+		///     project's own whatever the message says.
+		///     <para>
+		///         So either option set is proof: <c>Deterministic</c>, which the SDK turns on by default, or a
+		///         nullable context. A project with neither (deterministic builds off, nullable off, or a legacy
+		///         project that never set <c>Deterministic</c>) cannot be told apart from a defaulted one and stays
+		///         blamed, as it was before.
+		///     </para>
+		/// </summary>
+		static bool HasCompilerCommandLine(Project project) =>
+			project.CompilationOptions is { Deterministic: true } or { NullableContextOptions: not NullableContextOptions.Disable };
 		
 		/// <summary>
 		///     Whether <paramref name="path"/>, found at <paramref name="index"/> of <paramref name="text"/>, is

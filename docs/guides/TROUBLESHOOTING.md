@@ -238,6 +238,13 @@ itself unhealthy until the project is fixed (it retries every 30 s for about thr
 in case the cause was contention after all). Only the projects built from the failing one are
 affected: the diagnostics of an unrelated project in the same solution are not called phantom.
 
+A **warning** of the design-time build reads the same in `load_warnings` (`Msbuild failed when
+processing the file '…' with message: Detected package version outside of dependency constraint: …`
+for NuGet's NU1608, say): Roslyn reports warnings in the words of a failure. Such a project is not
+in `projects_with_load_failures` when its options show that the compiler step ran (`Deterministic`
+on, the SDK's default, or a nullable context), and the message is only information. A project with
+neither is counted as failed, since its options cannot be told from defaults.
+
 ### "MSBuild not found"
 
 **Symptom:** Error message about MSBuild not being available.
