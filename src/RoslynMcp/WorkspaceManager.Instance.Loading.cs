@@ -261,7 +261,8 @@ internal sealed partial class WorkspaceManager
 		///     import — so only the project whose path comes first is blamed: the one MSBuild was processing
 		///     (<c>Msbuild failed when processing the file '…' with message: …</c>). Every project of that file
 		///     is, one per target framework, unless its options show that the compiler step ran
-		///     (<see cref="HasCompilerCommandLine"/>), and so are the project's own whatever the message was: as a rule a warning, which Roslyn words as a failure (#547).
+		///     (<see cref="HasCompilerCommandLine"/>): those options are the project's own whatever the message
+		///     said, which is then as a rule a warning that Roslyn words as a failure (#547).
 		///     <para>
 		///         Text search cannot ask the file system how it compares names, so a match is found ignoring case
 		///         where the platform usually does (<see cref="SecurityBoundary.PathInTextComparison"/>) and then
