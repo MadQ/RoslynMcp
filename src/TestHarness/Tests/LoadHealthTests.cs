@@ -51,7 +51,7 @@ static class LoadHealthTests
 		var a = TestFixtures.NewMsBuildProject("LoadHealthA", extraProjectXml: ProjectXml);
 		var b = TestFixtures.NewMsBuildProject("LoadHealthB", extraProjectXml: ProjectXml);
 		var w = TestFixtures.NewMsBuildProject("LoadHealthW", extraProjectXml: ProjectXml + WarningXml);
-		var v = TestFixtures.NewMsBuildProject("LoadHealthV", extraProjectXml: ProjectXml.Replace("enable", "disable") + WarningXml);
+		var v = TestFixtures.NewMsBuildProject("LoadHealthV", extraProjectXml: ProjectXml.Replace("<Nullable>enable</Nullable>", "<Nullable>disable</Nullable>") + WarningXml);
 		
 		a.Write("Probe.cs", Source);
 		b.Write("Probe.cs", Source);
