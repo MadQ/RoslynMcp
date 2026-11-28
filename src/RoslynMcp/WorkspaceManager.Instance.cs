@@ -103,7 +103,8 @@ internal sealed partial class WorkspaceManager
 		// running their own full load and throwing all but one result away.
 		private readonly SemaphoreSlim reloadGate = new(1, 1);
 
-		// Cancelled when disposal starts. A reload holds reloadGate while it queues on MSBuildGate, which can
+		// Cancelled when disposal starts, or earlier when the instance is retired (#554), where the
+		// same reload is one nobody will read. A reload holds reloadGate while it queues on MSBuildGate, which can
 		// take as long as another workspace's load or a whole dotnet build (#379) — far past the bounded wait
 		// in Dispose, which would then skip teardown. Cancelling ends that wait, and the reload is abandoned.
 		private readonly CancellationTokenSource disposing = new();
@@ -689,13 +690,23 @@ internal sealed partial class WorkspaceManager
 			retired = true;
 			
 			Changes.Retire();
-			disposing.Cancel();
+			
+			// The watchers first: they are what the next workspace needs from the system, and
+			// nothing below may keep them from being given back should it ever throw.
+			watchSet?.Dispose();
 			
 			// Stopped, not disposed: Dispose waits on this timer's callback through the same field.
-			lock(deferLock)
-				deferredRetryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+			lock(deferLock) {
+				
+				try {
+					deferredRetryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+				}
+				catch(ObjectDisposedException) {
+					// A timer that is gone fires no more, which is all that was wanted.
+				}
+			}
 			
-			watchSet?.Dispose();
+			disposing.Cancel();
 		}
 		
 
