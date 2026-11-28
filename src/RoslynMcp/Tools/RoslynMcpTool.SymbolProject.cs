@@ -540,12 +540,10 @@ internal abstract partial class RoslynMcpTool
 		// declaration of that name, and the caller's fallback asks each compilation, which reads
 		// a name exactly as the tool itself will. Keeping the matches of the last part instead
 		// would hand the call to a declaration it did not name.
-		// An exact qualified name picks its own symbol over those it is only the end of: the qualifiedName
-		// an ambiguity answer hands out (Lib.Options) must pick that candidate, not Contoso.Lib.Options too.
-		found = ExactFirst([..found.Where(symbol => IsNamed(symbol, symbolName))], symbolName, symbol => symbol);
+		found = [..found.Where(symbol => IsNamed(symbol, symbolName))];
 		
 		if(containingType is not null)
-			found = ExactFirst([..found.Where(symbol => symbol.ContainingType is { } type && IsNamed(type, containingType))], containingType, symbol => symbol.ContainingType!);
+			found = [..found.Where(symbol => symbol.ContainingType is { } type && IsNamed(type, containingType))];
 		
 		found = sought switch {
 			
@@ -560,6 +558,15 @@ internal abstract partial class RoslynMcpTool
 				? [..found.OfType<INamedTypeSymbol>()]
 				: found,
 		};
+		
+		// An exact qualified name picks its own symbol over those it is only the end of: the qualifiedName
+		// an ambiguity answer hands out (Lib.Options) must pick that candidate, not Contoso.Lib.Options too.
+		// After the kind is settled, so that an exact match of a kind the tool does not want (a property
+		// Lib.Options, for a type tool) does not push out the suffix match it does.
+		found = ExactFirst(found, symbolName, symbol => symbol);
+		
+		if(containingType is not null)
+			found = ExactFirst(found, containingType, symbol => symbol.ContainingType!);
 		
 		var byProject = new List<DeclaringProject>();
 		
@@ -755,7 +762,8 @@ internal abstract partial class RoslynMcpTool
 			: "the candidate's solution as projectPath"
 		;
 		
-		var alike = listed.DistinctBy(candidate => candidate.QualifiedName).Count() < listed.Length
+		// A constructor has no qualifiedName (its containingType tells it apart), so it is not compared.
+	var alike = listed.Where(candidate => candidate.QualifiedName is not null).GroupBy(candidate => candidate.QualifiedName).Any(group => group.Count() > 1)
 			? " Candidates with the same qualifiedName cannot be told apart by name: pick one by filePath and line, where the tool takes them."
 			: ""
 		;

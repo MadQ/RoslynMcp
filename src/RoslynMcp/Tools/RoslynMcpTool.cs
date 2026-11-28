@@ -2457,13 +2457,18 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			return type?.GetMembers(name).FirstOrDefault();
 		}
 		
+		// The source is walked once for both uses of the qualified name, and only when it is needed.
+		ISymbol[]? named = null;
+		
+		ISymbol[] Named() => named ??= QualifiedMatches(compilation, name);
+		
 		var typeSymbol = GetTypeByMetadataNameOrBest(compilation, name)
-			?? FindQualifiedType(compilation, name)
+			?? ExactFirst([..Named().OfType<INamedTypeSymbol>()], name, symbol => symbol).FirstOrDefault()
 			?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(name));
 		
 		return typeSymbol is not null
 			? typeSymbol
-			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name)) ?? FindQualified(compilation, name).FirstOrDefault()
+			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name)) ?? ExactFirst(Named(), name, symbol => symbol).FirstOrDefault()
 		;
 	}
 	
@@ -2476,7 +2481,19 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     without a qualifier, which the lookups above have already answered. An exact match wins over the
 	///     symbols the name is only the end of (<see cref="ExactFirst"/>).
 	/// </summary>
-	protected static ISymbol[] FindQualified(Compilation compilation, string name)
+	protected static ISymbol[] FindQualified(Compilation compilation, string name) =>
+		ExactFirst(QualifiedMatches(compilation, name), name, symbol => symbol);
+	
+	/// <summary>
+	///     The type <see cref="FindQualified"/> finds for a qualified type name, for the lookups that want a
+	///     type. Types only before the exact match is preferred: an exact member of the name (a property
+	///     <c>Lib.Options</c>) must not push out the type it is not (#552 review).
+	/// </summary>
+	protected static INamedTypeSymbol? FindQualifiedType(Compilation compilation, string name) =>
+		ExactFirst([..QualifiedMatches(compilation, name).OfType<INamedTypeSymbol>()], name, symbol => symbol).FirstOrDefault();
+	
+	/// <summary>The source symbols <see cref="IsNamed"/> accepts for a qualified name, exact or not; empty for a name without a qualifier.</summary>
+	static ISymbol[] QualifiedMatches(Compilation compilation, string name)
 	{
 		if(WithoutArity(name).LastIndexOf('.') <= 0)
 			
@@ -2485,12 +2502,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		var finder = new AllSymbolsFinder(SimpleNameOf(name));
 		finder.Visit(compilation.Assembly.GlobalNamespace);
 		
-		return ExactFirst([..finder.Results.Where(symbol => IsNamed(symbol, name))], name, symbol => symbol);
+		return [..finder.Results.Where(symbol => IsNamed(symbol, name))];
 	}
-	
-	/// <summary>The type <see cref="FindQualified"/> finds for a qualified type name, for the lookups that want a type.</summary>
-	protected static INamedTypeSymbol? FindQualifiedType(Compilation compilation, string name) =>
-		FindQualified(compilation, name).OfType<INamedTypeSymbol>().FirstOrDefault();
 	
 	/// <summary>
 	///     Finds all symbols with <paramref name="symbolName"/> in the compilation. When
