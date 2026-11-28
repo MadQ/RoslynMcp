@@ -84,6 +84,7 @@ internal sealed class FindOverloadsTool : RoslynMcpTool
 		
 		return compilation.GlobalNamespace
 			.Accept(new SimpleNameFinder<INamedTypeSymbol>(typeName))
+			?? FindQualifiedType(compilation, typeName)
 		;
 	}
 	

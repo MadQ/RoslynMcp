@@ -2449,7 +2449,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		if(containingType is not null) {
 			
 			var type = GetTypeByMetadataNameOrBest(compilation, containingType)
-				?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType));
+				?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType))
+				?? FindQualifiedType(compilation, containingType);
 			
 			return type?.GetMembers(name).FirstOrDefault();
 		}
@@ -2459,9 +2460,33 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		return typeSymbol is not null
 			? typeSymbol
-			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name))
+			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name)) ?? FindQualified(compilation, name).FirstOrDefault()
 		;
 	}
+	
+	/// <summary>
+	///     The source symbols that answer to a qualified name (<c>Ns.Type.Member</c>, <c>Outer.Inner</c>, a
+	///     generic type without its arity), by the rule the project lookup uses (<c>IsNamed</c>). The lookups
+	///     above take a type's metadata name, or a simple name: a member named with its type, a nested type and
+	///     a generic type were found by the project lookup and then "not found" by the tool (#552), and those are
+	///     the names an ambiguity answer hands out to keep a call in the solution it named. Empty for a name
+	///     without a qualifier, which the lookups above have already answered.
+	/// </summary>
+	protected static ISymbol[] FindQualified(Compilation compilation, string name)
+	{
+		if(WithoutArity(name).LastIndexOf('.') <= 0)
+			
+			return [];
+		
+		var finder = new AllSymbolsFinder(SimpleNameOf(name));
+		finder.Visit(compilation.Assembly.GlobalNamespace);
+		
+		return [..finder.Results.Where(symbol => IsNamed(symbol, name))];
+	}
+	
+	/// <summary>The type <see cref="FindQualified"/> finds for a qualified type name, for the lookups that want a type.</summary>
+	protected static INamedTypeSymbol? FindQualifiedType(Compilation compilation, string name) =>
+		FindQualified(compilation, name).OfType<INamedTypeSymbol>().FirstOrDefault();
 	
 	/// <summary>
 	///     Finds all symbols with <paramref name="symbolName"/> in the compilation. When
@@ -2481,7 +2506,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		var finder = new AllSymbolsFinder(symbolName);
 		finder.Visit(compilation.Assembly.GlobalNamespace);
 		
-		return [.. finder.Results];
+		return finder.Results.Count > 0 ? [.. finder.Results] : FindQualified(compilation, symbolName);
 	}
 	
 	/// <summary>
@@ -2549,12 +2574,14 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var span = s.Locations.FirstOrDefault(l => l.IsInSource)?.GetLineSpan();
 			var file = span?.Path is { Length: > 0 } p ? TryMakeRelative(p, rootPath) ?? p : null;
 			
+			// Qualified, so that a candidate can be told from one of the same name in another namespace
+			// without leaving the solution the call named (#552): a project path would.
 			return new SymbolCandidate(
 				s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
 				s.Kind.ToString().ToLowerInvariant(),
-				s.ContainingType?.Name,
+				s.ContainingType?.ToDisplayString(QualifiedName),
 				file,
-				span is { } sp ? sp.StartLinePosition.Line + 1 : 0);
+				span is { } sp ? sp.StartLinePosition.Line + 1 : 0) { QualifiedName = s.ToDisplayString(QualifiedName) };
 		}).ToArray();
 		
 		return new AmbiguousSymbolResult(

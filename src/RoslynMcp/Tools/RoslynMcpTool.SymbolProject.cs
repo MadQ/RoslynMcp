@@ -212,11 +212,13 @@ internal abstract partial class RoslynMcpTool
 			});
 		}
 		
-		DeclaringProject[] projects = [..found.Select(entry => entry.Declaring).DistinctBy(declaring => declaring.Project, SecurityBoundary.PathComparer)];
+		var perProject = found.DistinctBy(entry => entry.Declaring.Project, SecurityBoundary.PathComparer).ToArray();
+		
+		DeclaringProject[] projects = [..perProject.Select(entry => entry.Declaring)];
 		
 		if(projects.Length > 1)
 			
-			return (resolved, AmbiguousProjectError(projects, symbolName, root, "the loaded solutions"));
+			return (resolved, AmbiguousProjectError(projects, symbolName, root, "the loaded solutions", [..perProject.Select(entry => Relative(entry.Solution))]));
 		
 		string[] holding = [..found.Select(entry => entry.Solution).Distinct(SecurityBoundary.PathComparer)];
 		
@@ -711,17 +713,38 @@ internal abstract partial class RoslynMcpTool
 	
 	/// <summary>
 	///     The failure for a name declared in several projects of a solution: one candidate per
-	///     project, each with the project to pass back as projectPath.
+	///     project, each with what to pass back to pick it without leaving the solution (#552). A
+	///     candidate's project file as projectPath would be answered from the solution above that
+	///     project (#542), which for a shared library is its own solution and not the one asked about:
+	///     another load, and an answer without the consumers the caller was after. The qualified name
+	///     (or containing type) with the same projectPath keeps the call where it is; where two
+	///     candidates share their qualified name (one file linked into two projects), only their
+	///     position tells them apart. In a solution set, <paramref name="solutions"/> gives each
+	///     candidate the loaded solution it was found in, which is then the projectPath to pass.
 	/// </summary>
-	static AmbiguousSymbolResult AmbiguousProjectError(DeclaringProject[] candidates, string symbolName, string rootPath, string within = "the solution")
+	static AmbiguousSymbolResult AmbiguousProjectError(DeclaringProject[] candidates, string symbolName, string rootPath, string within = "the solution", string[]? solutions = null)
 	{
 		var named = AmbiguousSymbolError([..candidates.Select(candidate => candidate.Symbol)], symbolName, rootPath);
 		
+		SymbolCandidate[] listed = [..named.Candidates.Select((candidate, index) => candidate with { Project = candidates[index].Project, Solution = solutions?[index] })];
+		
+		var where = solutions is null
+			? "the same projectPath"
+			: "the candidate's solution as projectPath"
+		;
+		
+		var alike = listed.DistinctBy(candidate => candidate.QualifiedName).Count() < listed.Length
+			? " Candidates with the same qualifiedName are one source file in several projects: tell them apart by filePath and line, where the tool takes them."
+			: ""
+		;
+		
 		return new AmbiguousSymbolResult(
 			$"'{symbolName}' is declared in {candidates.Length} projects of {within}.",
-			[..named.Candidates.Select((candidate, index) => candidate with { Project = candidates[index].Project })],
-			"Re-call with one candidate's project as projectPath. " +
-			"If the user's intent is not clear from the conversation, ask them which project they meant.");
+			listed,
+			$"Re-call with {where} and one candidate's qualifiedName as the name (or its containingType, for a member), " +
+			"or its filePath and line where the tool takes them: the call then stays in that solution. A candidate's project as projectPath " +
+			"is answered from the solution above that project, which may be another one." + alike + " " +
+			"If the user's intent is not clear from the conversation, ask them which candidate they meant.");
 	}
 	
 	/// <summary>The parameter text for a <c>symbolName</c> that may hold several names (#459).</summary>

@@ -122,6 +122,7 @@ internal sealed class TypeDependenciesTool : RoslynMcpTool
 		
 		return compilation.GlobalNamespace
 			.Accept(new SimpleNameFinder<INamedTypeSymbol>(typeName))
+			?? FindQualifiedType(compilation, typeName)
 		;
 	}
 	

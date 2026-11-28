@@ -44,6 +44,37 @@ static partial class DefaultWorkspaceTests
 					$"expected two candidates naming App.csproj and Lib.csproj, and Lib's declaration on the retry; got {data?.ToJsonString() ?? "null"} / {retry?.ToJsonString() ?? "null"}");
 			}),
 			
+			// #552: a candidate's project file as projectPath is answered from the solution above that
+			// project, which for a shared library is not the one asked about. So each candidate carries
+			// what picks it in the solution the call named: its qualified name for a type (App.TwiceDeclared
+			// against Lib.TwiceDeclared), its qualified containing type for a member (Mark in both), and the
+			// hint names those, not the project. Each must then answer with no projectPath, which is the
+			// default solution. A qualified member name (Lib.TwiceDeclared.Mark) passed the project lookup
+			// and was then "not found" by the tool itself: it must answer too.
+			new("DefaultWorkspace: candidates carry qualified names that pick one in the same solution", async () => {
+				
+				var (typeOk, types)     = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "TwiceDeclared" });
+				var (memberOk, members) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Mark" });
+				
+				string[] Values(JsonNode? data, string field) =>
+					[..(data?["candidates"]?.AsArray() ?? []).Select(candidate => candidate?[field]?.GetValue<string>() ?? "").Order()];
+				
+				var hint = types?["hint"]?.GetValue<string>() ?? "";
+				
+				var (byTypeOk, byType)         = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "Lib.TwiceDeclared" });
+				var (byContainingOk, byMember) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Mark", containingType = "Lib.TwiceDeclared" });
+				var (qualifiedOk, qualified)   = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Lib.TwiceDeclared.Mark" });
+				
+				static bool InLib(JsonNode? data) => data?["error"] is null && (data?.ToJsonString() ?? "").Contains("Lib") && !(data?.ToJsonString() ?? "").Contains("App/TwiceDeclared.cs") && !(data?.ToJsonString() ?? "").Contains("App\\\\TwiceDeclared.cs");
+				
+				return Verdict(typeOk && memberOk
+					&& Values(types, "qualifiedName").SequenceEqual(["App.TwiceDeclared", "Lib.TwiceDeclared"])
+					&& Values(members, "containingType").SequenceEqual(["App.TwiceDeclared", "Lib.TwiceDeclared"])
+					&& hint.Contains("qualifiedName") && hint.Contains("same projectPath")
+					&& byTypeOk && InLib(byType) && byContainingOk && InLib(byMember) && qualifiedOk && InLib(qualified),
+					$"expected qualified candidates, a hint naming them, and Lib's declaration for each narrowed call; got {types?.ToJsonString() ?? "null"} / {members?.ToJsonString() ?? "null"} / {byType?.ToJsonString() ?? "null"} / {byMember?.ToJsonString() ?? "null"} / {qualified?.ToJsonString() ?? "null"}");
+			}),
+			
 			// What a tool is after decides which declarations count. Shadowed is a class in Lib and
 			// a method in App, and the method calls ShadowHelper. A type before any member, applied
 			// across the solution, sent the call graph of the method to Lib, where the class has no

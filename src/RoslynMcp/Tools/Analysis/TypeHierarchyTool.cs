@@ -130,6 +130,7 @@ internal sealed class TypeHierarchyTool : RoslynMcpTool
 		
 		return compilation.GlobalNamespace
 			.Accept(new SimpleNameFinder<INamedTypeSymbol>(typeName))
+			?? FindQualifiedType(compilation, typeName)
 		;
 	}
 	
