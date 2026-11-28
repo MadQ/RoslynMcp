@@ -763,8 +763,9 @@ internal abstract partial class RoslynMcpTool
 		;
 		
 		// A constructor has no qualifiedName and is named by its containingType, which is qualified: two
-		// constructors of one type in two projects are alike all the same.
-		var alike = listed.GroupBy(candidate => candidate.QualifiedName ?? $"{candidate.ContainingType}..ctor").Any(group => group.Count() > 1)
+		// constructors of one type in two projects are alike all the same. In a solution set the solution is
+		// part of what picks a candidate, so two of one name in two solutions are not alike (null elsewhere).
+		var alike = listed.GroupBy(candidate => (candidate.Solution, candidate.QualifiedName ?? $"{candidate.ContainingType}..ctor")).Any(group => group.Count() > 1)
 			? " Candidates with the same name cannot be told apart by it: pick one by filePath and line, where the tool takes them."
 			: ""
 		;
