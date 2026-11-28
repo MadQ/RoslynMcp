@@ -540,10 +540,12 @@ internal abstract partial class RoslynMcpTool
 		// declaration of that name, and the caller's fallback asks each compilation, which reads
 		// a name exactly as the tool itself will. Keeping the matches of the last part instead
 		// would hand the call to a declaration it did not name.
-		found = [..found.Where(symbol => IsNamed(symbol, symbolName))];
+		// An exact qualified name picks its own symbol over those it is only the end of: the qualifiedName
+		// an ambiguity answer hands out (Lib.Options) must pick that candidate, not Contoso.Lib.Options too.
+		found = ExactFirst([..found.Where(symbol => IsNamed(symbol, symbolName))], symbolName, symbol => symbol);
 		
 		if(containingType is not null)
-			found = [..found.Where(symbol => symbol.ContainingType is { } type && IsNamed(type, containingType))];
+			found = ExactFirst([..found.Where(symbol => symbol.ContainingType is { } type && IsNamed(type, containingType))], containingType, symbol => symbol.ContainingType!);
 		
 		found = sought switch {
 			
@@ -674,6 +676,26 @@ internal abstract partial class RoslynMcpTool
 		return qualified == name || qualified.EndsWith("." + name, StringComparison.Ordinal);
 	}
 	
+	/// <summary>
+	///     <paramref name="named"/>, narrowed to the symbols whose qualified name (that of <paramref name="by"/>)
+	///     is <paramref name="given"/> as a whole, when there are any (#552 review). <see cref="IsNamed"/> lets a
+	///     qualified name match from any of its dots on, so that <c>Outer.Inner</c> finds <c>Ns.Outer.Inner</c>;
+	///     but a name that is some symbol's whole name means that one, and not the others it is the end of. A
+	///     name without a qualifier is left as it matched.
+	/// </summary>
+	static T[] ExactFirst<T>(T[] named, string given, Func<T, ISymbol> by)
+	{
+		var plain = WithoutArity(given);
+		
+		if(plain.LastIndexOf('.') <= 0)
+			
+			return named;
+		
+		T[] exact = [..named.Where(item => by(item).ToDisplayString(QualifiedName) == plain)];
+		
+		return exact.Length > 0 ? exact : named;
+	}
+	
 	/// <summary>The last part of a possibly qualified or generic metadata name: <c>Ns.Outer`1</c> → <c>Outer</c>.</summary>
 	static string SimpleNameOf(string name)
 	{
@@ -734,7 +756,7 @@ internal abstract partial class RoslynMcpTool
 		;
 		
 		var alike = listed.DistinctBy(candidate => candidate.QualifiedName).Count() < listed.Length
-			? " Candidates with the same qualifiedName are one source file in several projects: tell them apart by filePath and line, where the tool takes them."
+			? " Candidates with the same qualifiedName cannot be told apart by name: pick one by filePath and line, where the tool takes them."
 			: ""
 		;
 		

@@ -69,6 +69,10 @@ static partial class DefaultWorkspaceTests
 		fx.Write("Lib/Unreferenced.cs", "namespace Lib;\n\ninternal class Unreferenced { }\n");
 		// #296 review: one name for a type in Lib and for a method in App.
 		fx.Write("Lib/Shadowed.cs", "namespace Lib;\n\npublic class Shadowed { }\n");
+		
+		// One qualified name the end of another (#552 review): Lib.Suffixed must pick Lib's, not App's too.
+		fx.Write("Lib/Suffixed.cs", "namespace Lib;\n\npublic class Suffixed { }\n");
+		fx.Write("App/Suffixed.cs", "namespace Contoso.Lib;\n\npublic class Suffixed { }\n");
 		fx.Write("App/ShadowUser.cs", "namespace App;\n\npublic class ShadowUser\n{\n\tpublic int Shadowed() => ShadowHelper();\n\n\tint ShadowHelper() => 1;\n}\n");
 		// #444: a constructor with a call in it, which the declaration index lists under another
 		// name than .ctor; and a source type that shares its simple name with a framework type.

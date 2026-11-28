@@ -140,9 +140,9 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 			
 			return direct;
 		
-		return compilation.GlobalNamespace
-			.Accept(new SimpleNameFinder<INamedTypeSymbol>(typeName))
-			?? FindQualifiedType(compilation, typeName)
+		// Exact qualified names first: SimpleNameFinder takes the first type a dotted name is the end of.
+		return FindQualifiedType(compilation, typeName)
+			?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(typeName))
 		;
 	}
 	

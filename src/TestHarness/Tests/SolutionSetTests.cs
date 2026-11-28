@@ -307,6 +307,8 @@ static class SolutionSetTests
 				var picked  = await Call("roslyn_find_references", new { symbolName = "Lib.Twin", projectPath = libTwin?["solution"]?.GetValue<string>() ?? "" });
 				
 				if(libTwin is null || Slashed(libTwin["solution"]?.GetValue<string>()) != "Beta/src/Beta.slnx" || picked?["error"] is not null
+					// Relative to Beta's directory: the call named that solution.
+					|| !FilesOf(picked, "declarations").SequenceEqual(["Lib/Twin.cs"])
 					|| two?["candidates"]?.AsArray().Any(candidate => candidate?["solution"] is null) != false)
 					
 					return Verdict(false, $"expected each Twin candidate with its solution, and Lib.Twin picked through Beta's; got {two?.ToJsonString() ?? "null"} / {picked?.ToJsonString() ?? "null"}", sw);

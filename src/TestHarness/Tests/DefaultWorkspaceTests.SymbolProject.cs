@@ -65,7 +65,21 @@ static partial class DefaultWorkspaceTests
 				var (byContainingOk, byMember) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Mark", containingType = "Lib.TwiceDeclared" });
 				var (qualifiedOk, qualified)   = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Lib.TwiceDeclared.Mark" });
 				
-				static bool InLib(JsonNode? data) => data?["error"] is null && (data?.ToJsonString() ?? "").Contains("Lib") && !(data?.ToJsonString() ?? "").Contains("App/TwiceDeclared.cs") && !(data?.ToJsonString() ?? "").Contains("App\\\\TwiceDeclared.cs");
+				// The declaration itself, by its file: the definition's own, or a reference search's declarations.
+				static bool Declared(JsonNode? data, string file) =>
+					data?["error"] is null
+					&& ((data?["file"] ?? data?["declarations"]?[0]?["file"])?.GetValue<string>() ?? "").Replace('\\', '/') == file
+					&& data?["declarations"]?.AsArray().Count is null or 1;
+				
+				static bool InLib(JsonNode? data) => Declared(data, "Lib/TwiceDeclared.cs");
+				
+				// A handed-out qualified name that is the end of another's still picks its own.
+				var (suffixedOk, suffixed) = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "Suffixed" });
+				var (exactOk, exact)       = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "Lib.Suffixed" });
+				
+				if(!suffixedOk || !Values(suffixed, "qualifiedName").SequenceEqual(["Contoso.Lib.Suffixed", "Lib.Suffixed"]) || !exactOk || !Declared(exact, "Lib/Suffixed.cs"))
+					
+					return Verdict(false, $"expected two Suffixed candidates and Lib.Suffixed picking Lib's alone; got {suffixed?.ToJsonString() ?? "null"} / {exact?.ToJsonString() ?? "null"}");
 				
 				return Verdict(typeOk && memberOk
 					&& Values(types, "qualifiedName").SequenceEqual(["App.TwiceDeclared", "Lib.TwiceDeclared"])
