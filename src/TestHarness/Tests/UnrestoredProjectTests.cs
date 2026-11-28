@@ -15,11 +15,20 @@ using System.Text.Json.Nodes;
 ///         references, but it has an assets file, so it is no longer "not restored": that is how the test sees
 ///         that the restore flagged a reload and the reload ran.
 ///     </para>
+///     <para>
+///         The SDK this repository pins resolves the framework's references without an assets file, and none
+///         of a package's (#549): such a project has references, so the check above missed it, and the first
+///         sign was an error for every type of its packages. Fixture P declares a package and is never restored
+///         (so no feed is needed); it must be reported as not restored, with the remedy, from the first answer.
+///     </para>
 ///     <para>The tests hand their state on, in order: run the group whole.</para>
 /// </summary>
 static class UnrestoredProjectTests
 {
-	internal static async Task<TestGroup> BuildAsync(TestContext ctx)
+	/// <param name="ctx">The harness server.</param>
+	/// <param name="serverLogDir">Directory the harness pointed ROSLYNMCP_LOG_PATH at.</param>
+	/// <param name="serverLogGlob">File pattern of the server's log in that directory.</param>
+	internal static async Task<TestGroup> BuildAsync(TestContext ctx, string serverLogDir, string serverLogGlob)
 	{
 		var fx = TestFixtures.NewMsBuildProject("Unrestored", extraProjectXml:
 			"<PropertyGroup><DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences></PropertyGroup>");
@@ -35,6 +44,29 @@ static class UnrestoredProjectTests
 		var healthyOriginal = File.ReadAllText(healthy.Csproj!);
 		
 		healthy.Write("Probe.cs", "class Probe { System.Text.StringBuilder s = new(); }\n");
+		
+		// Fixture P: the framework's references and a package that was never restored. A version the server
+		// itself depends on, as in Partial References, though nothing here restores it. Not warmed: its first
+		// load is what the first test of it watches, notice included.
+		var packages = TestFixtures.NewMsBuildProject("UnrestoredPackages", extraProjectXml:
+			"""<ItemGroup><PackageReference Include="Humanizer.Core" Version="2.14.1" /></ItemGroup>""");
+		
+		packages.Write("Probe.cs", "class Probe { Humanizer.LetterCasing casing; }\n");
+		
+		const string packagesName = "UnrestoredPackagesFixture";
+		
+		// Fixture N: a solution of one plain project that a later edit gives a second, unrestored one with a
+		// package, as a pull does (#549 review). The new project cannot have lost a restore it never had, so
+		// the reload that brings it in must be promoted, not discarded as worse than the live workspace.
+		var grows = TestFixtures.NewAdhocDir("UnrestoredSln");
+		
+		const string plainProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n";
+		
+		grows.Write("UnrestoredSln.slnx", "<Solution>\n  <Project Path=\"Old/Old.csproj\" />\n</Solution>\n");
+		grows.Write("Old/Old.csproj", plainProject);
+		grows.Write("Old/Probe.cs", "class OldProbe { }\n");
+		
+		var growsSln = grows.PathOf("UnrestoredSln.slnx");
 		
 		await fx.WarmAsync(ctx);
 		await healthy.WarmAsync(ctx);
@@ -69,6 +101,109 @@ static class UnrestoredProjectTests
 				return hint.Contains("roslyn_restore_packages") && !hint.Contains("roslyn_reload")
 					? (true, "PASS  (not restored; the hint names roslyn_restore_packages, not roslyn_reload)")
 					: (false, $"FAIL  (the hint does not send the caller to a restore: '{hint}')");
+			}),
+			
+			// #549: references, but none of its package's, and no assets file. Not restored, said up front: the
+			// answers of the load carry a notice (one of the first two, since a notice an earlier group left may
+			// be ahead of it), roslyn_info names it, the log line counts it among those without an assets file,
+			// and no second load is made for it, since a reload does not restore.
+			new("unrestored project: one with framework references and an unrestored package is not restored", async () =>
+			{
+				if(File.Exists(packages.PathOf("obj/project.assets.json")))
+					
+					return Skip.SetupUnavailable("fixture P has an assets file before any restore");
+				
+				// Fixture fx logs the same suffix: only a line more than before P's load is P's.
+				static bool CountsUnassessed(string line) => line.Contains("Package references of") && line.Contains("not compared, no assets file");
+				
+				if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var before, out var beforeFailure))
+					
+					return (false, beforeFailure);
+				
+				var info  = await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = packages.Csproj });
+				var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = packages.Csproj });
+				
+				if(Names(drift?["projects_without_references"]).Contains(packagesName))
+					
+					return Skip.SetupUnavailable($"this SDK resolves no references without an assets file, the case the first test covers: {drift?.ToJsonString()}");
+				
+				if(drift?["workspace_healthy"]?.GetValue<bool>() != false || !Names(drift["projects_not_restored"]).Contains(packagesName))
+					
+					return (false, $"FAIL  (not reported as not restored: {drift?.ToJsonString()})");
+				
+				var told = new[] { info, drift }.Any(answer => answer?["_caution"]?.GetValue<string>() is { } caution
+					&& caution.Contains(packagesName, StringComparison.Ordinal) && caution.Contains("roslyn_restore_packages", StringComparison.Ordinal));
+				
+				if(!told)
+					
+					return (false, $"FAIL  (no notice in the first answers: {info?.ToJsonString()} {drift?.ToJsonString()})");
+				
+				var listed = (await ctx.CallToolJsonAsync("roslyn_info", new { }))?["workspaces"] as JsonArray;
+				
+				if(listed?.Any(held => Names(held?["projects_not_restored"]).Contains(packagesName)) != true)
+					
+					return (false, $"FAIL  (roslyn_info does not name it under workspaces[].projects_not_restored: {listed?.ToJsonString()})");
+				
+				if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var log, out var logFailure))
+					
+					return (false, logFailure);
+				
+				if(log.FirstOrDefault(line => line.Contains("Unhealthy load") && line.Contains(packagesName)) is { } reloaded)
+					
+					return (false, $"FAIL  (a second load was made for it: {reloaded})");
+				
+				return log.Count(CountsUnassessed) > before.Count(CountsUnassessed)
+					? (true, "PASS  (not restored, unhealthy, told in the first answers and by roslyn_info, one load, counted in the log)")
+					: (false, "FAIL  (P's load wrote no line counting the projects without an assets file)");
+			}),
+			
+			// A reload that adds a project nobody restored yet is promoted: the live workspace never had that
+			// project, restored or not, so nothing was lost. Discarded, it kept the solution's old text for four
+			// rounds of backoff. The new project is then reported as not restored, as at a first load.
+			new("unrestored project: a reload that adds an unrestored project is promoted", async () =>
+			{
+				var first = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = growsSln });
+				
+				if(first?["workspace_healthy"]?.GetValue<bool>() != true)
+					
+					return Skip.SetupUnavailable($"the one-project solution did not load healthy: {first?.ToJsonString()}");
+				
+				foreach(var (file, content) in new[] {
+					("New/New.csproj", plainProject.Replace("</Project>", "<ItemGroup><PackageReference Include=\"Humanizer.Core\" Version=\"2.14.1\" /></ItemGroup></Project>")),
+					("New/Probe.cs", "class NewProbe { }\n"),
+					("UnrestoredSln.slnx", "<Solution>\n  <Project Path=\"Old/Old.csproj\" />\n  <Project Path=\"New/New.csproj\" />\n</Solution>\n"),
+				}) {
+					
+					var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = file, content, projectPath = growsSln, createNew = true });
+					
+					if(written is null || written["error"] is not null)
+						
+						return (false, $"FAIL  (roslyn_write_file failed for {file}: {written?.ToJsonString()})");
+				}
+				
+				// A compilation call runs the reload.
+				await ctx.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = growsSln, take = 0 });
+				
+				var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = growsSln });
+				var last  = drift?["last_unhealthy_load"]?.GetValue<string>() ?? "";
+				
+				if(last.Contains("Reload discarded"))
+					
+					return (false, $"FAIL  (the reload that added the project was discarded: {drift?.ToJsonString()})");
+				
+				return drift?["reload_pending"] is null && Names(drift?["projects_not_restored"]).Contains("New")
+					? (true, "PASS  (promoted; the new project is reported as not restored)")
+					: (false, $"FAIL  (expected the reload promoted and New not restored: {drift?.ToJsonString()})");
+			}),
+			
+			// Its diagnostics are the package's missing types, and say so: a restore, not contention.
+			new("unrestored project: the diagnostics of one with framework references send the caller to a restore", async () =>
+			{
+				var hint = (await ctx.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = packages.Csproj }))?["hint"]?.GetValue<string>() ?? "";
+				
+				return hint.Contains("roslyn_restore_packages") && !hint.Contains("contended")
+					? (true, "PASS  (restore named, no contention)")
+					: (false, $"FAIL  (the hint does not name the missing restore: '{hint}')");
 			}),
 			
 			// The diagnostics say the same, instead of blaming contention.
@@ -170,6 +305,8 @@ static class UnrestoredProjectTests
 			
 			fx.Dispose();
 			healthy.Dispose();
+			packages.Dispose();
+			grows.Dispose();
 		});
 	}
 }

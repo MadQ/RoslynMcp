@@ -218,7 +218,7 @@ internal sealed partial class WorkspaceManager
 
 			// The projects the live workspace is already unhealthy on. Stable for this attempt: only a
 			// reload replaces the workspace, and this one holds reloadGate.
-			ProjectKey[] liveUnhealthy = [..ProjectsWithoutReferences(PeekSolution()).Union(projectsWithLoadFailures).Union(projectsShortOfReferences.Select(partial => partial.Project))];
+			ProjectKey[] liveUnhealthy = [..ProjectsWithoutReferences(PeekSolution()).Union(projectsNotRestored).Union(projectsWithLoadFailures).Union(projectsShortOfReferences.Select(partial => partial.Project))];
 
 			// Contended design-time builds can silently drop a project's references, or fail on a
 			// project file and leave its options at defaults (#300) — results would be wrong, not
@@ -265,7 +265,13 @@ internal sealed partial class WorkspaceManager
 			// an assets file (obj\ deleted, say) must not replace it any more than one that dropped them
 			// (#399 review). Past the cap it is promoted and reported like any other.
 			var stillUnhealthy  = RetryableUnhealthy(newWorkspace, newFindings);
-			var newIsWorse      = UnhealthyProjects(newWorkspace, newFindings).Except(liveUnhealthy).Any();
+			// A project the live workspace does not hold cannot have lost a restore (#549 review): a pull, or an
+			// agent's new project file, brings one in unrestored, and discarding the reload for it kept the whole
+			// workspace on its old text for four rounds of backoff, under a message that blamed contention.
+			var liveProjects    = PeekSolution().Projects.Select(ProjectKey.Of).ToHashSet();
+			var newIsWorse      = UnhealthyProjects(newWorkspace, newFindings)
+				.Except(liveUnhealthy)
+				.Any(project => !newFindings.NotRestored.Contains(project) || liveProjects.Contains(project));
 			var promotedPastCap = newIsWorse && consecutiveDiscards >= MaxConsecutiveDiscards;
 			var discardedBefore = consecutiveDiscards;
 
@@ -352,6 +358,11 @@ internal sealed partial class WorkspaceManager
 				// Swapped in with the solution it was built from, under the same lock.
 				physicalIndex            = newPhysicalIndex;
 				projectsWithLoadFailures = newFindings.Failed;
+				
+				// Told once per project, as it becomes one: a reload of a solution still waiting for its
+				// restore does not say it again at every edit.
+				AnnounceNotRestored([..newFindings.NotRestored.Except(projectsNotRestored)]);
+				
 				projectsNotRestored      = newFindings.NotRestored;
 				projectsShortOfReferences = newFindings.Partial;
 

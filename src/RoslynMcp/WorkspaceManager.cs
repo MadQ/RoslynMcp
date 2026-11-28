@@ -38,9 +38,10 @@ enum ResolutionKind
 ///     that produced it names.
 /// </param>
 /// <param name="ProjectsNotRestored">
-///     The projects of <paramref name="ProjectsWithoutReferences"/> that have no assets file
-///     (<c>project.assets.json</c>): never restored. A newer SDK's design-time build resolves no references
-///     for them at all, and no reload repairs that — a restore does (#399).
+///     Projects with no assets file (<c>project.assets.json</c>) that either have no references or declare a
+///     package: never restored. A newer SDK's design-time build resolves no references for them at all, an
+///     older one the framework's but none of the packages' (#549), and no reload repairs either — a restore
+///     does (#399). Not a subset of <paramref name="ProjectsWithoutReferences"/>.
 /// </param>
 /// <param name="LoadWarnings">Warnings from the most recent load, which may be a reload that was discarded.</param>
 /// <param name="LastUnhealthyLoad">
@@ -73,8 +74,13 @@ internal sealed record WorkspaceHealth(
 	/// </summary>
 	public PartialReferences[] ProjectsWithMissingReferences { get; init; } = [];
 	
-	/// <summary>True when every loaded project resolved its metadata references, all of them, and loaded without an MSBuild failure.</summary>
-	public bool IsHealthy => ProjectsWithoutReferences.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0;
+	/// <summary>
+	///     True when every loaded project resolved its metadata references, all of them, was restored where it
+	///     declares packages, and loaded without an MSBuild failure. A project never restored can have the
+	///     framework's references and none of its packages' (#549), so it is not covered by the first.
+	/// </summary>
+	public bool IsHealthy =>
+		ProjectsWithoutReferences.Length == 0 && ProjectsNotRestored.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0;
 	
 	/// <summary>
 	///     Unhealthy only for want of a restore: every project without references is one that was never
@@ -145,7 +151,7 @@ internal sealed record WorkspaceHealth(
 				parts.Add($"holds projects whose packages are no longer in the package cache: {PartialReferences.Describe(gone)} (roslyn_restore_packages downloads them again and reloads the workspace)");
 			
 			if(ProjectsNotRestored.Length > 0)
-				parts.Add($"holds projects that were never restored, so they have no metadata references: {ProjectKey.Names(ProjectsNotRestored)} (no project.assets.json — roslyn_restore_packages restores them and reloads the workspace)");
+				parts.Add($"holds projects that were never restored, so their packages' types are not found: {ProjectKey.Names(ProjectsNotRestored)} (no project.assets.json — roslyn_restore_packages restores them and reloads the workspace)");
 			
 			if(ProjectsWithLoadFailures.Length > 0)
 				parts.Add($"loaded with an MSBuild failure on the project file of: {ProjectKey.Names(ProjectsWithLoadFailures)}, so its compilation options (Nullable, LangVersion, …) may be defaults rather than the project's own");
@@ -899,14 +905,14 @@ internal sealed partial class WorkspaceManager : IDisposable
 	///     has live, which is how many watcher instances the server takes from the system, and the
 	///     roots that are not watched. Read from the cache without loading anything.
 	/// </summary>
-	public (string Root, WatchStatus? Status)[] DescribeWatching()
+	public (string Root, WatchStatus? Status, ProjectKey[] NotRestored)[] DescribeWatching()
 	{
 		WorkspaceInstance[] held;
 		
 		lock(cacheLock)
 			held = [..cache.Values.Select(entry => entry.Instance)];
 		
-		return [..held.Select(instance => instance.Watching)];
+		return [..held.Select(instance => (instance.Watching.Root, instance.Watching.Status, instance.Health.ProjectsNotRestored))];
 	}
 	
 	/// <summary>

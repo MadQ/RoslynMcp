@@ -265,7 +265,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			// A project that was never restored is not contention, and no reload repairs it (#399).
 			hint = health.OnlyNeedsRestore
 				? $"These diagnostics are not the code's: the workspace {health.Problem}. Until the projects are restored, "
-					+ "no reload gives them references."
+					+ "no reload gives them their packages' references."
 				: $"These diagnostics may be phantom. The workspace {health.Problem}. Usually that is a contended "
 					+ "MSBuild design-time build — something else writing the same obj\\ files — and roslyn_reload "
 					+ "loads it afresh. If load_warnings show a failure of the project file itself, fix that instead: no "

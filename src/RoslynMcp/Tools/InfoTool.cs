@@ -68,7 +68,8 @@ internal sealed class InfoTool : RoslynMcpTool
 			held.Root,
 			held.Status?.Live ?? 0,
 			held.Status is { Unwatched: { Length: > 0 } unwatched } ? [..unwatched.Select(root => new WatchRootProblemInfo(root.Path, root.Reason))] : null,
-			held.Status is { Degraded: { Length: > 0 } degraded } ? [..degraded.Select(root => new WatchRootProblemInfo(root.Path, root.Reason))] : null))];
+			held.Status is { Degraded: { Length: > 0 } degraded } ? [..degraded.Select(root => new WatchRootProblemInfo(root.Path, root.Reason))] : null,
+			held.NotRestored is { Length: > 0 } notRestored ? [..notRestored.Select(project => project.Name).Distinct()] : null))];
 		
 		return scope.Outcome("info", new InfoResult(version, pid, uptime, msbuild, FilePruner.GetPruneErrors(), marker, codeActions, workspace.DescribeDefaultWorkspace()) {
 			Workspaces = watching.Length > 0 ? watching : null

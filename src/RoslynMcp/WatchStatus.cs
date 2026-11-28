@@ -68,7 +68,8 @@ internal sealed record WatchStatus(int Live, WatchRootProblem[] Unwatched, Watch
 ///     Watch problems waiting to be told (#495). A watcher fails to start on a background thread,
 ///     after the call that loaded its workspace has answered, so there is no call to put the news
 ///     in: it is posted here and the next tool answer carries it as a caution. Process-wide, like
-///     the session note; the text names the workspace it is about.
+///     the session note; the text names the workspace it is about. A load that finds projects never
+///     restored posts here too (#549), so the first answer after it says so, not the first errors.
 /// </summary>
 internal static class WatchNews
 {

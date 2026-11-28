@@ -142,17 +142,71 @@ internal sealed partial class WorkspaceManager
 		static ProjectKey[] ProjectsWithoutReferences(Workspace ws) => ProjectsWithoutReferences(ws.CurrentSolution);
 		
 		/// <summary>
-		///     The projects of <paramref name="solution"/> without references that were never restored: no
-		///     <c>project.assets.json</c> where their build would read it. The design-time build runs in Roslyn's
-		///     BuildHost on the MSBuild of whatever SDK the project's directory resolves, and a newer SDK's resolves
-		///     no references at all for a project with no assets file — no failure reported (11.0.100-rc.3 does;
-		///     10.0.302 resolves the framework without one). A reload repeats that; a restore fixes it (#399).
+		///     The projects of <paramref name="solution"/> that were never restored: no <c>project.assets.json</c>
+		///     where their build would read it, and something only a restore provides. The design-time build runs
+		///     in Roslyn's BuildHost on the MSBuild of whatever SDK the project's directory resolves, and a newer
+		///     SDK's resolves no references at all for a project with no assets file — no failure reported
+		///     (11.0.100-rc.3 does). A reload repeats that; a restore fixes it (#399).
+		///     <para>
+		///         10.0.302 resolves the framework's references without an assets file, and none of a package's
+		///         (#549): eight projects of one solution loaded so, the comparison of #456 had no assets file to
+		///         compare them with, and the first sign was 171 errors for the packages' types. So a project with
+		///         references counts too when it declares a package (<see cref="DeclaresPackages"/>). One that
+		///         references the framework alone is not: it loads as it builds, restored or not.
+		///     </para>
 		/// </summary>
-		static ProjectKey[] ProjectsNotRestored(Solution solution) =>
-			[..solution.Projects
-				.Where(p => p.MetadataReferences.Count == 0 && !HasAssetsFile(p))
+		static ProjectKey[] ProjectsNotRestored(Solution solution, string rootPath)
+		{
+			SecurityBoundary? boundary = null;
+			var               declares = new Dictionary<string, bool>(SecurityBoundary.PathComparer);
+			
+			// Per project file, since every target framework of a project is a project here.
+			bool Declares(string path)
+			{
+				if(!declares.TryGetValue(path, out var found))
+					declares[path] = found = DeclaresPackages(path, boundary ??= new SecurityBoundary(rootPath));
+				
+				return found;
+			}
+			
+			return [..solution.Projects
+				.Where(p => !HasAssetsFile(p) && (p.MetadataReferences.Count == 0 || p.FilePath is { } path && Declares(path)))
 				.Select(ProjectKey.Of)
 				.Distinct()];
+		}
+		
+		/// <summary>
+		///     Whether <paramref name="projectFile"/> declares a package: a <c>PackageReference</c> or
+		///     <c>GlobalPackageReference</c> element in the project file, the nearest <c>Directory.Build.props</c>,
+		///     <c>Directory.Build.targets</c> and <c>Directory.Packages.props</c> above it, or what those import by a
+		///     literal path, inside <paramref name="boundary"/> (<see cref="Tools.ProjectEvaluation.AuthoredFiles"/>,
+		///     the files <c>roslyn_get_project_info</c> reads a property's origins from). Read off the text, so no
+		///     MSBuild runs at load: a condition is not evaluated, and a package the SDK adds by itself is not
+		///     seen. The first errs towards "not restored", whose remedy is a restore and costs nothing else.
+		///     Runs inside a load, so a file system that refuses to answer is taken as no package declared:
+		///     the project is then judged by its references, as before.
+		///     <para>
+		///         A legacy (non-SDK) project counts by its own file only. A shared <c>Directory.Build.props</c>
+		///         often adds packages under <c>'$(UsingMicrosoftNETSdk)' == 'true'</c>, which a text reading cannot
+		///         see, and a <c>packages.config</c> project that imports it never gets an assets file: it would be
+		///         "not restored" for good, under a hint no restore can satisfy. A legacy project with a
+		///         <c>PackageReference</c> of its own does get one, so that case is still seen.
+		///     </para>
+		/// </summary>
+		static bool DeclaresPackages(string projectFile, SecurityBoundary boundary)
+		{
+			try {
+				IEnumerable<System.Xml.Linq.XDocument> documents = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs
+					? boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : []
+					: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary).Select(file => file.Document)
+				;
+				
+				return documents.Any(document => document.Descendants().Any(element => element.Name.LocalName is "PackageReference" or "GlobalPackageReference"));
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or System.Xml.XmlException) {
+				return false;
+			}
+		}
 		
 		/// <summary>
 		///     Whether a restore left an assets file for <paramref name="project"/>. The file sits in the
@@ -228,16 +282,24 @@ internal sealed partial class WorkspaceManager
 			var sw      = System.Diagnostics.Stopwatch.StartNew();
 			var partial = ReferenceCheck.Find(ws.CurrentSolution, out var compared, out var assetsFiles, out var foreign);
 			
-			// Nothing to say for a workspace without a restored project: a load of unrestored
-			// projects is common (a new checkout), and the line would only repeat itself.
-			if(compared > 0 || foreign > 0) {
+			var notRestored = ProjectsNotRestored(ws.CurrentSolution, rootPath);
+			
+			// Nothing to say for a workspace with neither a restored project nor one that needs a restore: a
+			// project with only the framework's references loads the same restored or not, and the line would
+			// only repeat itself. The projects without an assets file are counted, since a comparison over
+			// eight of sixteen projects reads as one over the solution otherwise (#549).
+			if(compared > 0 || foreign > 0 || notRestored.Length > 0) {
 				
-				var leftOut = foreign > 0 ? $"; {foreign} project(s) not compared, their assets file names another project file" : "";
+				var withoutAssets = ws.CurrentSolution.Projects.Where(p => !HasAssetsFile(p)).Select(p => p.FilePath).Distinct(SecurityBoundary.PathComparer).Count();
+				var leftOut       = foreign > 0 ? $"; {foreign} project(s) not compared, their assets file names another project file" : "";
+				
+				if(withoutAssets > 0)
+					leftOut += $"; {withoutAssets} project(s) not compared, no assets file";
 				
 				logger.LogInfo("Load", $"Package references of {compared} project(s) compared with {assetsFiles} assets file(s) in {sw.ElapsedMilliseconds} ms: {(partial.Length == 0 ? "none missing" : PartialReferences.Describe(partial))}{leftOut}");
 			}
 			
-			return new(LoadFailedProjects(ws), ProjectsNotRestored(ws.CurrentSolution), partial);
+			return new(LoadFailedProjects(ws), notRestored, partial);
 		}
 		
 		/// <summary>
@@ -365,9 +427,13 @@ internal sealed partial class WorkspaceManager
 		/// </summary>
 		ProjectKey[] LoadFailedProjects(Workspace ws) => ProjectsWithLoadFailures(ws.CurrentSolution, [..loadWarnings]);
 		
-		/// <summary>Every project of <paramref name="ws"/> that is unhealthy for any reason, deduplicated.</summary>
+		/// <summary>
+		///     Every project of <paramref name="ws"/> that is unhealthy for any reason, deduplicated. A project never
+		///     restored is one even with references (#549): a reload that loses the assets file of a project the live
+		///     workspace had restored (obj\ deleted) is worse, though the framework's references are still there.
+		/// </summary>
 		static ProjectKey[] UnhealthyProjects(Workspace ws, LoadFindings findings) =>
-			[..ProjectsWithoutReferences(ws).Union(findings.Failed).Union(findings.Partial.Select(partial => partial.Project))];
+			[..ProjectsWithoutReferences(ws).Union(findings.NotRestored).Union(findings.Failed).Union(findings.Partial.Select(partial => partial.Project))];
 		
 		/// <summary>Why <paramref name="ws"/> is unhealthy, for a log line: one clause per reason that applies.</summary>
 		static string UnhealthyReason(Workspace ws, LoadFindings findings)
@@ -431,7 +497,7 @@ internal sealed partial class WorkspaceManager
 			
 			if(findings.NotRestored.Length > 0)
 				RecordUnhealthyLoad(
-					$"Projects never restored, so their design-time build resolved no metadata references: {ProjectKey.Names(findings.NotRestored)} "
+					$"Projects never restored, so their design-time build resolved none of their packages' references: {ProjectKey.Names(findings.NotRestored)} "
 					+ "— no project.assets.json. Call roslyn_restore_packages: it restores them and reloads the workspace; a reload alone does not help"
 				);
 			
@@ -448,6 +514,20 @@ internal sealed partial class WorkspaceManager
 				);
 		}
 
+		/// <summary>
+		///     Tells the next tool answer that <paramref name="projects"/> were never restored (#549). The
+		///     health fields say it to whoever asks, but nothing asks before the first errors come: 171 of them,
+		///     for every type of the packages, were the first sign in a session. Through <see cref="WatchNews"/>,
+		///     which hands a notice to the next answer without a caution of its own; that is the loading call's
+		///     own answer when it has none. A full queue drops it: the fields still say it.
+		/// </summary>
+		void AnnounceNotRestored(ProjectKey[] projects)
+		{
+			if(projects.Length > 0)
+				WatchNews.Post($"Never restored, so their packages' types are not found: {ProjectKey.Names(projects)} "
+					+ $"(in '{loadPath}', no project.assets.json). roslyn_restore_packages restores them and reloads the workspace.");
+		}
+		
 		/// <summary>
 		///     Records a load-health finding in both the per-load queue and the retained
 		///     <see cref="LastUnhealthyLoad"/> slot. The queue is cleared by every subsequent load,
