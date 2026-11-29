@@ -38,7 +38,9 @@ static class SolutionSetTests
 		fx.Write("Beta/src/Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n  <ItemGroup>\n    <ProjectReference Include=\"../../../Alpha/App/App.csproj\" />\n  </ItemGroup>\n</Project>\n");
 		fx.Write("Beta/src/Lib/Worker.cs", "namespace Lib;\n\npublic class Worker\n{\n\tpublic string Work() => new App.Greeter().Greet();\n}\n");
 		fx.Write("Gamma/Gamma.slnx", "<Solution>\n  <Project Path=\"Tool/Tool.csproj\" />\n</Solution>\n");
-		fx.Write("Gamma/Tool/Tool.csproj", Project);
+		// Gamma consumes Alpha's project by a ProjectReference its solution file does not list (#551): only
+		// Gamma's loaded workspace can say that it holds the project.
+		fx.Write("Gamma/Tool/Tool.csproj", Project.Replace("</Project>", "  <ItemGroup>\n    <ProjectReference Include=\"../../Alpha/App/App.csproj\" />\n  </ItemGroup>\n</Project>"));
 		fx.Write("Gamma/Tool/Tool.cs", "namespace Tool;\n\npublic class Hammer { }\n");
 		
 		// One name for a type in two projects that no solution shares.
@@ -233,6 +235,8 @@ static class SolutionSetTests
 					&& FilesOf(found, "declarations").SequenceEqual(["Alpha/App/Greeter.cs"])
 					&& Slashed(found?["_caution"]?.GetValue<string>()).Contains("Beta/src/Beta.slnx")
 					&& (found?["_caution"]?.GetValue<string>() ?? "").Contains("not loaded")
+					&& (found?["_caution"]?.GetValue<string>() ?? "").Contains("Searched 1 of 4 solution(s)")
+					&& (missing?["message"]?.GetValue<string>() ?? "").Contains("searched 1 of 4 solution(s)")
 					&& missing?["error"]?.GetValue<string>() == "symbol_not_in_loaded_solutions"
 					&& searched.SequenceEqual(["Alpha/Alpha.slnx"]) && could.SequenceEqual(["Gamma/Gamma.slnx"])
 					&& (await LoadedAsync()).SequenceEqual(["Alpha/Alpha.slnx"]),
@@ -360,6 +364,28 @@ static class SolutionSetTests
 				
 				return Verdict(loaded.Length == 3 && !loaded.Contains("Gamma/Gamma.slnx"),
 					$"expected Alpha, Nested and Beta loaded and Gamma not; got {string.Join(", ", loaded)}", sw);
+			}),
+			
+			// #551. Gamma, loaded now, consumes Alpha's project without listing it in its solution file: the
+			// note on a search through that project must name it from Gamma's workspace, beside Beta, which
+			// both lists and holds it. With every solution loaded, a refusal says it searched all of them, and
+			// a landing says nothing about solutions it did not search, since there are none.
+			new("solution set: a loaded consumer is named from its workspace, and answers say how much of the set was searched", async () => {
+				
+				var sw = Stopwatch.StartNew();
+				
+				await Call("roslyn_get_file_outline", new { filePath = "Gamma/Tool/Tool.cs" });
+				
+				var viaProject = await Call("roslyn_find_references", new { symbolName = "Greet", projectPath = "Alpha/App/App.csproj" });
+				var twin       = await Call("roslyn_find_references", new { symbolName = "Twin" });
+				var hammer     = await Call("roslyn_find_references", new { symbolName = "Hammer" });
+				var caution    = Slashed(viaProject?["_caution"]?.GetValue<string>());
+				
+				return Verdict(viaProject?["error"] is null
+					&& caution.Contains("Gamma/Gamma.slnx") && caution.Contains("Beta/src/Beta.slnx") && caution.Contains("loaded, and holding it")
+					&& (twin?["error"]?.GetValue<string>() ?? "").Contains("searched 4 of 4 solution(s)")
+					&& hammer?["error"] is null && !(hammer?["_caution"]?.GetValue<string>() ?? "").Contains("Searched"),
+					$"expected Gamma and Beta named as loaded holders, 'searched 4 of 4' on the Twin candidates, and no coverage note on Hammer; got {viaProject?.ToJsonString() ?? "null"} / {twin?.ToJsonString() ?? "null"} / {hammer?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// One solution below the root is no set: it is the default as if it stood in the
