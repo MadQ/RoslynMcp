@@ -226,9 +226,10 @@ internal sealed partial class SecurityBoundary
 					if(ResolveLinks(path) is not { } led)
 						continue;
 					
-					// Every reparse point counts, also one that seems to lead to itself (a file a
-					// sync client has not fetched yet): a link whose target cannot be read is kept
-					// as written by the resolution and looks the same, and that one leads anywhere.
+					// Every reparse point counts, also one that is no link and leads to itself (a
+					// file a sync client has not fetched yet). The resolution tells the two apart
+					// (#570); nothing here is made to rest on that, at the price of such a file
+					// outside every root not being trusted.
 					resolved = led;
 					linked   = true;
 				}
@@ -441,7 +442,8 @@ internal sealed partial class SecurityBoundary
 	/// <summary>
 	///     <paramref name="fullPath"/> with every symbolic link or junction along it replaced by
 	///     what it points at, or null when that cannot be worked out — a chain that loops, an
-	///     unreadable directory, a link target with a <c>..</c> after a name. A part of the path
+	///     unreadable directory, a link whose target cannot be read (<see cref="LinkTargetAt"/>),
+	///     a link target with a <c>..</c> after a name. A part of the path
 	///     that does not exist yet is kept as written: a file about to be created has no links
 	///     to follow.
 	/// </summary>
@@ -479,11 +481,10 @@ internal sealed partial class SecurityBoundary
 				
 				var candidate = Path.Combine(current, segment);
 				
-				FileSystemInfo info = Directory.Exists(candidate) ? new DirectoryInfo(candidate) : new FileInfo(candidate);
-				
-				// LinkTarget is null for everything that is not a link, and for what does not
-				// exist: a part of the path that is still to be created is kept as written.
-				if(info.LinkTarget is not { } target) {
+				// Null for everything that is not a link, and for what does not exist: a part of
+				// the path that is still to be created is kept as written. A link whose target
+				// cannot be read throws, and the path is one that cannot be worked out (#570).
+				if(LinkTargetAt(candidate) is not { } target) {
 					
 					current = candidate;
 					
@@ -594,6 +595,69 @@ internal sealed partial class SecurityBoundary
 		}
 		
 		return false;
+	}
+	
+	/// <summary>
+	///     The target the link at <paramref name="path"/> names, as the link has it; null when the
+	///     entry is no link or does not exist.
+	///     <para>
+	///         Throws for a link whose target cannot be read (#570). <c>LinkTarget</c> is null for
+	///         that one too: on Windows a junction whose own access-control entries deny opening
+	///         it still reports its attributes and is still traversed, so a path through it was
+	///         taken for one that leads to itself and passed the boundary, wherever the junction
+	///         led. A reparse point is not always a link (a folder of a sync client is one), so
+	///         the attribute alone cannot refuse it: the system is asked a second time in the way
+	///         that fails for an unreadable link and answers null for what is no link.
+	///     </para>
+	/// </summary>
+	/// <exception cref="IOException">The entry is a link and its target cannot be read.</exception>
+	/// <exception cref="UnauthorizedAccessException">The entry is a link and reading its target is denied.</exception>
+	internal static string? LinkTargetAt(string path)
+	{
+		FileAttributes attributes;
+		
+		try {
+			attributes = File.GetAttributes(path);
+		}
+		catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) {
+			
+			return null;
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			
+			// An entry that cannot be asked what it is: a directory above the workspace that an
+			// account may pass through and not look at, a name the system does not take. Asked
+			// the plain way, as every entry was before #570. Leading out for it would refuse
+			// every write in a workspace below such a directory, for the sake of a link that
+			// hides its attributes too, which takes a parent directory that cannot be listed.
+			return (Directory.Exists(path) ? new DirectoryInfo(path) : (FileSystemInfo) new FileInfo(path)).LinkTarget;
+		}
+		
+		if(!attributes.HasFlag(FileAttributes.ReparsePoint))
+			
+			return null;
+		
+		return LinkTargetOf(attributes.HasFlag(FileAttributes.Directory) ? new DirectoryInfo(path) : new FileInfo(path));
+	}
+	
+	/// <summary>
+	///     <see cref="LinkTargetAt"/> for an entry already known to be a reparse point.
+	/// </summary>
+	internal static string? LinkTargetOf(FileSystemInfo reparsePoint)
+	{
+		if(reparsePoint.LinkTarget is { } target)
+			
+			return target;
+		
+		// Null for a reparse point that is no link, an exception for a link that cannot be read.
+		if(reparsePoint.ResolveLinkTarget(returnFinalTarget: false) is null)
+			
+			return null;
+		
+		// A link after all, readable now and not a moment ago. What the second answer holds is
+		// the target made into a full path, not the target as the link has it, so the entry
+		// is not followed; it is never taken for one that leads to itself.
+		throw new IOException($"The target of the link '{reparsePoint.FullName}' could not be read.");
 	}
 	
 	// Asks the entry itself and never what it points at, so a link whose target does not exist
