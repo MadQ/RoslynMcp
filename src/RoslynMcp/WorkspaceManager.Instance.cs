@@ -436,33 +436,203 @@ internal sealed partial class WorkspaceManager
 			}
 			
 			Boundary = new(rootPath);
-			LogUntrusted(Boundary.TrustProjects(projectMap.Keys));
+			LogTrust(Boundary.TrustProjects(projectMap.Keys, FilesUsedBy(workspace.CurrentSolution), NotOwn(workspace.CurrentSolution)));
 			
 			MarkSynced();
 		}
 		
 		/// <summary>
-		///     What a file tool may reach through this workspace: its root, and the directory of every
-		///     project it has loaded from outside the root (#541). One object for the life of the
-		///     instance, whose roots a reload replaces with the projects it brought.
+		///     What a file tool may reach through this workspace: its root, the directory of every
+		///     project it has loaded from outside the root (#541), and the single files its build uses
+		///     from outside those (#568). One object for the life of the instance, whose roots and
+		///     files a reload replaces with what it brought.
 		/// </summary>
 		public SecurityBoundary Boundary { get; }
 		
 		// A loaded project whose directory is not trusted is said, or its files being refused while
 		// its symbols are found would have no explanation anywhere. Once per set of directories, not
 		// at every reload: a workspace that is edited reloads often.
-		string loggedUntrusted = "";
+		string loggedUntrusted    = "";
+		string loggedTrustedFiles = "";
 		
-		void LogUntrusted(string[] directories)
+		void LogTrust(SecurityBoundary.Trust plan)
 		{
-			var set = string.Join('|', directories.Order(StringComparer.Ordinal));
+			var directories = plan.Refused;
+			var set         = string.Join('|', directories.Order(StringComparer.Ordinal));
 			
-			if(set == Interlocked.Exchange(ref loggedUntrusted, set))
-				
-				return;
-			
-			if(directories.Length > 0)
+			if(set != Interlocked.Exchange(ref loggedUntrusted, set) && directories.Length > 0)
 				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there (a drive root, a system directory or one that holds one, or the home directory or one above it, as written or by a link): {string.Join(", ", directories)}");
+			
+			// The other way round for the files: one the file tools take outside every root is said,
+			// since nothing else tells why that one path is allowed.
+			string[] files = [..plan.DistinctFiles.Order(StringComparer.Ordinal)];
+			
+			set = string.Join('|', files);
+			
+			if(set != Interlocked.Exchange(ref loggedTrustedFiles, set) && files.Length > 0)
+				logger.LogInfo("Boundary", $"Trusted {files.Length} file(s) the build uses from outside the trusted directories: {string.Join(", ", files.Take(10))}{(files.Length > 10 ? ", …" : "")}");
+		}
+
+		/// <summary>
+		///     The files the build of <paramref name="solution"/> uses, for the boundary to pick the ones
+		///     outside its roots from (#568): every document, and the props files above every project.
+		/// </summary>
+		static IEnumerable<string> FilesUsedBy(Solution solution)
+			=> solution.Projects
+				.SelectMany(project => project.Documents.Concat<TextDocument>(project.AdditionalDocuments).Concat(project.AnalyzerConfigDocuments))
+				.Select(document => document.FilePath)
+				.OfType<string>()
+				.Concat(Tools.ProjectEvaluation.DirectoryFilesAbove(solution.Projects.Select(project => project.FilePath).OfType<string>()))
+		;
+		
+		/// <summary>
+		///     Says of a path that it is not the user's, wherever it lies (#568): the boundary trusts no
+		///     such file by itself. Two questions. Whether the path is below a directory of the toolchain,
+		///     read off what <paramref name="solution"/> itself references, so that no install location
+		///     has to be known: the SDK is where the framework's reference assemblies are
+		///     (<c>…/packs/…</c>), a package folder is what lies three levels above a package's
+		///     <c>lib</c>, <c>ref</c> or <c>analyzers</c> directory, and a project's intermediate output
+		///     is where its assembly is compiled to; with the server's own runtime and the configured
+		///     package cache, for a solution that references neither yet. And whether the file itself lies
+		///     in an extracted package, since a package of source files alone is referenced by no
+		///     assembly, and a load that lost its references names no folder at all.
+		///     <para>Nothing is worked out before the first path is asked about.</para>
+		/// </summary>
+		static Func<string, bool> NotOwn(Solution solution)
+		{
+			string[]? directories = null;
+			var       inPackage   = new Dictionary<string, bool>(SecurityBoundary.PathComparer);
+			
+			return path => {
+				
+				// As written and as they resolve: the boundary asks about a path in both forms.
+				directories ??= [..FindNotOwnDirectories(solution)
+					.SelectMany(directory => (string?[]) [directory, SecurityBoundary.ResolveLinks(directory)])
+					.OfType<string>()
+					.Distinct(SecurityBoundary.PathComparer)];
+				
+				foreach(var directory in directories.AsSpan())
+					if(SecurityBoundary.IsUnderDirectory(path, directory))
+						return true;
+				
+				if(Path.GetDirectoryName(path) is not { Length: > 0 } parent)
+					return false;
+				
+				// Per directory: a folder of linked files is many files in one.
+				if(!inPackage.TryGetValue(parent, out var answer))
+					inPackage[parent] = answer = IsInExtractedPackage(parent);
+				
+				return answer;
+			};
+		}
+
+		// Whether the directory, or one of the few above it, is where NuGet extracted a package: it then
+		// holds the file NuGet writes there, or the package's nuspec under the name of the directory above
+		// (folder/id/version/id.nuspec). The nuspec counts only in a directory named as a version is:
+		// a project that is packed with a nuspec keeps one named after the folder above too
+		// (Foo/Foo/Foo.nuspec), and its files are the user's own.
+		static bool IsInExtractedPackage(string directory)
+		{
+			try {
+				for(var levels = 0; levels < 8 && Path.GetDirectoryName(directory) is { Length: > 0 } above; levels++, directory = above)
+					if(File.Exists(Path.Combine(directory, ".nupkg.metadata"))
+					|| LooksLikeVersion(Path.GetFileName(directory.AsSpan())) && File.Exists(Path.Combine(directory, Path.GetFileName(above) + ".nuspec")))
+						return true;
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) { }
+			
+			return false;
+		}
+
+		// A directory name as a package version has it: 1.0.0, 10.0.0-preview.3.
+		static bool LooksLikeVersion(ReadOnlySpan<char> name) => name.Length > 2 && char.IsAsciiDigit(name[0]) && name.Contains('.');
+		
+		// Whether the directory is an installation of .NET, by what every one holds: the host. A directory
+		// three levels above the runtime is anything at all for a server published with its own runtime,
+		// and a repository can have folders named packs and shared.
+		static bool IsDotnetRoot(string? directory)
+		{
+			try {
+				return directory is { Length: > 0 } && File.Exists(Path.Combine(directory, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) {
+				return false;
+			}
+		}
+		
+		static List<string> FindNotOwnDirectories(Solution solution)
+		{
+			var found = new List<string>();
+			
+			void Add(string? directory)
+			{
+				if(directory is { Length: > 0 } && !found.Exists(known => SecurityBoundary.IsUnderDirectory(directory, known)))
+					found.Add(directory);
+			}
+			
+			// Each on its own: a DOTNET_ROOT that is no path must not cost the package cache.
+			void AddFrom(Func<string?> source, bool dotnet)
+			{
+				try {
+					if(source() is { Length: > 0 } directory && Path.GetFullPath(directory) is var full && (!dotnet || IsDotnetRoot(full)))
+						Add(full);
+				}
+				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+			}
+			
+			AddFrom(() => Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."), dotnet: true);
+			AddFrom(() => Environment.GetEnvironmentVariable("DOTNET_ROOT"), dotnet: true);
+			AddFrom(() => NuGetPackageLocator.Root, dotnet: false);
+			
+			foreach(var project in solution.Projects) {
+				
+				Add(Path.GetDirectoryName(project.CompilationOutputInfo.AssemblyPath));
+				
+				foreach(var path in project.MetadataReferences.OfType<PortableExecutableReference>().Select(reference => reference.FilePath)
+					.Concat(project.AnalyzerReferences.Select(reference => reference.FullPath))) {
+					
+					if(path is not { Length: > 0 } || found.Exists(known => SecurityBoundary.IsUnderDirectory(path, known)))
+						continue;
+					
+					Add(ToolchainDirectoryOf(path));
+				}
+			}
+			
+			return found;
+		}
+		
+		// The SDK root or the package folder a referenced file lies in, or null for a file that is in
+		// neither layout: a project's own output, an assembly checked in beside the code.
+		static string? ToolchainDirectoryOf(string path)
+		{
+			var directory = Path.GetDirectoryName(path);
+			
+			for(var levels = 0; !string.IsNullOrEmpty(directory) && levels < 8; levels++, directory = Path.GetDirectoryName(directory)) {
+				
+				var name = Path.GetFileName(directory.AsSpan());
+				
+				// A folder of the user's own can have the name.
+				if(name.Equals("packs", StringComparison.OrdinalIgnoreCase)
+				&& Path.GetDirectoryName(directory) is { } root
+				&& IsDotnetRoot(root))
+					
+					return root;
+				
+				if(!name.Equals("lib", StringComparison.OrdinalIgnoreCase) && !name.Equals("ref", StringComparison.OrdinalIgnoreCase) && !name.Equals("analyzers", StringComparison.OrdinalIgnoreCase))
+					continue;
+				
+				// folder/id/version/lib, with the file NuGet writes beside an extracted package: a
+				// folder of versioned assemblies checked in beside the code has the shape and not the
+				// file, and taking it for a package folder would rule out the directory above it.
+				if(Path.GetDirectoryName(directory) is { } version
+				&& LooksLikeVersion(Path.GetFileName(version.AsSpan()))
+				&& Path.GetDirectoryName(version) is { } id
+				&& (File.Exists(Path.Combine(version, ".nupkg.metadata")) || File.Exists(Path.Combine(version, Path.GetFileName(id) + ".nuspec"))))
+					
+					return Path.GetDirectoryName(id);
+			}
+			
+			return null;
 		}
 		
 		static Dictionary<string, ProjectId> BuildProjectMapFor(Workspace ws)
