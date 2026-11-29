@@ -137,6 +137,11 @@ internal static class WorkspaceWalker
 		try {
 			return SecurityBoundary.LinkTargetOf(info) is not null;
 		}
+		catch(Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) {
+			
+			// Gone since it was listed: nothing to enter, and no link.
+			return false;
+		}
 		catch(Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 			return true;
 		}

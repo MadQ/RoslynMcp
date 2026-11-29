@@ -273,7 +273,18 @@ static class TestFixtures
 			try {
 				Directory.Delete(dir, recursive: true);
 			}
-			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+				
+				// A run that was killed can leave a link nobody may open (Linked Workspace, #570),
+				// which only its own teardown reset. Without this the tree stayed at every start.
+				if(OperatingSystem.IsWindows() && RunTool("icacls", dir, "/reset", "/T", "/L", "/C", "/Q").Ok) {
+					
+					try {
+						Directory.Delete(dir, recursive: true);
+					}
+					catch(Exception again) when(again is IOException or UnauthorizedAccessException) { }
+				}
+			}
 		}
 		
 		var dogfood = Path.Combine(repoRoot, "src", "RoslynMcp");
@@ -286,6 +297,50 @@ static class TestFixtures
 					File.Delete(file);
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+		}
+	}
+	
+	/// <summary>
+	///     Runs a system tool (<c>icacls</c>, <c>chmod</c>, <c>whoami</c>) without a window and
+	///     returns whether it ended with exit code 0, and what it printed. False when the tool is
+	///     missing, fails, or has not ended after ten seconds, in which case it is stopped: a
+	///     fixture that cannot be prepared is a skip, and must not hold the run.
+	/// </summary>
+	internal static (bool Ok, string Output) RunTool(string fileName, params string[] arguments)
+	{
+		try {
+			
+			var start = new System.Diagnostics.ProcessStartInfo(fileName) {
+				UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+			};
+			
+			foreach(var argument in arguments)
+				start.ArgumentList.Add(argument);
+			
+			using var process = System.Diagnostics.Process.Start(start);
+			
+			if(process is null)
+				
+				return (false, "");
+			
+			// Both streams at once: a tool that fills the one nobody reads never ends.
+			var output = process.StandardOutput.ReadToEndAsync();
+			var errors = process.StandardError.ReadToEndAsync();
+			
+			if(!process.WaitForExit(10_000)) {
+				
+				process.Kill(entireProcessTree: true);
+				
+				return (false, "");
+			}
+			
+			return Task.WaitAll([output, errors], 2_000)
+				? (process.ExitCode == 0, output.Result)
+				: (false, "");
+		}
+		catch(Exception ex) when(ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or AggregateException) {
+			
+			return (false, "");
 		}
 	}
 	
