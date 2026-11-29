@@ -206,7 +206,10 @@ static class WatchPlanTests
 			
 			// The one shape in which a change under node_modules reaches the server at all: the
 			// recursive watcher reports it, and the server has to drop it. In the other shapes the
-			// directory is not watched, and the same check would pass whatever the server did.
+			// directory is not watched, and the same check would pass whatever the server did. The
+			// drop is the rule, not a gap: node_modules is one of the directories the server takes
+			// for never a compilation input (#309), although a plain SDK project would compile a
+			// source file there.
 			// After the test above, which shows the watcher is live; 1.5 s is the 300 ms debounce
 			// several times over.
 			new("watch plans: fallback shape: a new .cs under node_modules does not flag a reload", async () =>
