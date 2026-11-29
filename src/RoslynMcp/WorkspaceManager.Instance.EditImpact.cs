@@ -89,17 +89,24 @@ internal sealed partial class WorkspaceManager
 					
 					return false;
 				
-				foreach(var directory in OutsideProjectDirectories(solution))
-					if(SecurityBoundary.IsUnderDirectory(fullPath, directory) && IsUnder(directory, fullPath, name => ignoreRules.IsExcluded(name)))
-						return true;
+				// The nearest project directory above the path, not any: with a project at
+				// …\shared and another at …\shared\packages\Lib, the outer one would leave out
+				// everything of the inner by the name of a directory between them.
+				string? nearest = null;
 				
-				return false;
+				foreach(var directory in OutsideProjectDirectories(solution))
+					if((nearest is null || directory.Length > nearest.Length) && SecurityBoundary.IsUnderDirectory(fullPath, directory))
+						nearest = directory;
+				
+				return nearest is not null && IsUnder(nearest, fullPath, name => ignoreRules.IsExcluded(name));
 			}
 			
 			// The last answer of OutsideProjectDirectories. The catch-up scan asks for every
 			// document outside the root against one solution. One reference, replaced whole, as
-			// lastLoaded is.
-			sealed record Outside(Solution Solution, string[] Directories);
+			// lastLoaded is. The solution is held weakly: the scan after a load is often the last
+			// to ask for a long time, and its snapshot would keep the compilations of every
+			// project changed since alive.
+			sealed record Outside(WeakReference<Solution> Solution, string[] Directories);
 			
 			Outside? lastOutside;
 			
@@ -107,7 +114,7 @@ internal sealed partial class WorkspaceManager
 			// path outside the root, so an ordinary edit never pays for the pass over the projects.
 			string[] OutsideProjectDirectories(Solution solution)
 			{
-				if(lastOutside is { } last && ReferenceEquals(last.Solution, solution))
+				if(lastOutside is { } last && last.Solution.TryGetTarget(out var held) && ReferenceEquals(held, solution))
 					
 					return last.Directories;
 				
@@ -117,7 +124,7 @@ internal sealed partial class WorkspaceManager
 					.Where(directory => !SecurityBoundary.IsUnderDirectory(directory, rootPath))
 					.Distinct(SecurityBoundary.PathComparer)];
 				
-				lastOutside = new(solution, directories);
+				lastOutside = new(new(solution), directories);
 				
 				return directories;
 			}

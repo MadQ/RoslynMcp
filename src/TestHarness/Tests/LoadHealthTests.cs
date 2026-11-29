@@ -701,31 +701,36 @@ static class LoadHealthTests
 		{
 			r.Write("obj/Extra.globalconfig", "is_global = true\n");
 			
+			// Written since the load began, whenever that is: a load that waits its turn behind
+			// another starts later than the margin the scan takes off.
+			File.SetLastWriteTimeUtc(Path.Combine(r.Dir, "obj", "Extra.globalconfig"), DateTime.UtcNow.AddHours(1));
+			
 			await o.WarmAsync(ctx);
 			
 			var oName    = Path.GetFileName(o.Dir);
 			var rName    = Path.GetFileName(r.Dir);
 			var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
 			
-			// The watchers start after the load has answered, and the scan follows them.
+			// The watchers start after the load has answered, and the scan follows them. Its line is
+			// written with or without the fix: the generated config beside R is queued either way.
 			while(true) {
 				
 				if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var started, out var startedFailure))
 					
 					return (false, startedFailure);
 				
-				if(started.Any(line => line.Contains("watch root(s) live") && line.Contains(oName)))
+				if(started.Any(line => line.Contains("unseen by the watchers") && line.Contains(oName)))
 					break;
 				
 				if(DateTime.UtcNow > deadline)
 					
-					return (false, "FAIL  (the watchers of fixture O did not start within 20 s)");
+					return (false, "FAIL  (the scan after fixture O's load reported nothing within 20 s, so nothing was classified)");
 				
 				await Task.Delay(250);
 			}
 			
-			// The scan, and the flush of what it queued after the debounce.
-			await Task.Delay(2000);
+			// The flush of what the scan queued, after the debounce.
+			await Task.Delay(1500);
 			
 			if(!File.Exists(Path.Combine(r.Dir + ".int", "net10.0", "LoadHealthRFixture.GeneratedMSBuildEditorConfig.editorconfig")))
 				
