@@ -164,6 +164,49 @@ static class IgnoredDirectoryTests
 			return said.Length == 0 ? "the server's log has no line about watching this fixture" : string.Join(" | ", said);
 		}
 		
+		// The fixture of the ignore sources (#313): a directory per name, and a project file that
+		// ignores d, so a source that replaces the file's list shows by d being listed again.
+		var sources = TestFixtures.NewAdhocDir("IgnoreSources");
+		
+		foreach(var name in new[] { "a", "b", "c", "d" })
+			sources.Write($"{name}/{name}.txt", $"{name}\n");
+		
+		sources.Write(".madq_roslynmcp.json", "{ \"ignore\": [\"d\"] }\n");
+		
+		// Starts a server of its own with the given switches and ROSLYNMCP_IGNORE, and answers which of
+		// a, b, c and d it lists. The variable is always set, to nothing where the case has none,
+		// since a server inherits the harness's environment and a developer's shell may hold one.
+		async Task<(bool Pass, string Message)> ListedWithAsync(string switches, string environment, string[] hidden)
+		{
+			var logPath = Path.Combine(TestFixtures.TempRoot, "logs", $"ignore-sources-{Guid.NewGuid():N}.log");
+			
+			var (process, server) = await DefaultWorkspaceTests.StartServerWithArgsAsync(ctx, sources.Dir, logPath,
+				new Dictionary<string, string> { ["ROSLYNMCP_IGNORE"] = environment }, $"--root \"{sources.Dir}\" {switches}");
+			
+			try {
+				
+				if(server is null)
+					
+					return (false, "FAIL  (the server did not answer initialize)");
+				
+				var listing = await server.CallToolJsonAsync("roslyn_list_files", new { projectPath = sources.Dir, pattern = "**/*.txt", take = 500 });
+				
+				if(listing?["files"] is not JsonArray files)
+					
+					return (false, $"FAIL  (roslyn_list_files returned no files array: {listing?.ToJsonString() ?? "no result"})");
+				
+				string[] listed = [..files.Select(file => file!.GetValue<string>().Replace('\\', '/').Split('/')[0])];
+				string[] wanted = [..new[] { "a", "b", "c", "d" }.Where(name => !hidden.Contains(name))];
+				
+				return listed.Order().SequenceEqual(wanted)
+					? (true, $"PASS  (listed {string.Join(", ", wanted)}; hidden {string.Join(", ", hidden)})")
+					: (false, $"FAIL  (expected {string.Join(", ", wanted)} to be listed, got {string.Join(", ", listed)})");
+			}
+			finally {
+				await DefaultWorkspaceTests.StopServerAsync(process, server);
+			}
+		}
+		
 		await fx.WarmAsync(ctx);
 		
 		var tests = new List<TestCase> {
@@ -328,6 +371,29 @@ static class IgnoredDirectoryTests
 						? (true,  "PASS  (reload_pending=False after writes under node_modules and custom_skip)")
 						: (false, $"FAIL  (expected reload_pending=False, got {pending?.ToString() ?? "no result"})");
 				}),
+			
+			// The ignore list from the command line and the environment (#313), which only the
+			// project file's key had been tested for. Each case starts a server of its own; the
+			// project file ignores d throughout, so a case in which d is listed shows that the
+			// winning source replaced the file's list instead of being merged with it.
+			
+			// --ignore repeats, and the command line beats both ROSLYNMCP_IGNORE (b stays listed)
+			// and the project file (d is listed again).
+			new("ignored dirs: --ignore hides its names and replaces the variable and the project file",
+				() => ListedWithAsync("--ignore a --ignore c", "b", ["a", "c"])),
+			
+			// Semicolons separate as commas do, and the variable beats the project file.
+			new("ignored dirs: ROSLYNMCP_IGNORE hides its names and replaces the project file",
+				() => ListedWithAsync("", "b;c", ["b", "c"])),
+			
+			// A path is no valid entry and is dropped. A command line left with no valid name must
+			// not mask the variable below it: the server would otherwise ignore nothing configured.
+			new("ignored dirs: an --ignore with no valid name leaves ROSLYNMCP_IGNORE in force",
+				() => ListedWithAsync("--ignore x/y", "a,b", ["a", "b"])),
+			
+			// The same one level down: a wildcard is no valid entry, and the project file applies.
+			new("ignored dirs: a ROSLYNMCP_IGNORE with no valid name leaves the project file in force",
+				() => ListedWithAsync("", "*", ["d"])),
 		};
 		
 		return new TestGroup($"Ignored Directories ({tests.Count} tests)", tests, Teardown: async () =>
@@ -337,6 +403,7 @@ static class IgnoredDirectoryTests
 			await SettleAsync();
 			
 			fx.Dispose();
+			sources.Dispose();
 		});
 	}
 }
