@@ -180,6 +180,21 @@ internal abstract partial class RoslynMcpTool
 		
 		string Relative(string path) => Path.GetRelativePath(root, path);
 		
+		// Every answer of a lookup by name says how much of the set it covered (#551): "declared in two
+		// projects" or "the only one" reads as the whole truth, where it is the truth of the solutions
+		// loaded so far.
+		// Counted over the members of the set alone: a loaded solution that is none (one named outright
+		// below the depth the set is found at, or made in the seconds the member list is kept) would
+		// make a count of more than all, and stand in for a member that was not searched.
+		var members  = workspace.SolutionSetMembers();
+		var total    = members.Length;
+		var covered  = members.Count(member => searched.Contains(member, SecurityBoundary.PathComparer));
+		var coverage = $"searched {covered} of {total} solution(s) under the root";
+		
+		// Named apart, so that searched_solutions and the count do not disagree.
+		if(searched.Count > covered)
+			coverage += $", and {searched.Count - covered} loaded outside the set";
+		
 		if(found.Count == 0) {
 			
 			var (mentioning, cutShort) = SolutionsMentioning(root, set.Boundary, SimpleNameOf(symbolName), loaded, cancellationToken);
@@ -202,7 +217,7 @@ internal abstract partial class RoslynMcpTool
 			return (resolved, new PathErrorResult(
 				searched.Count == 0
 					? $"'{symbolName}' was not looked for: none of the solutions below the root is loaded, and a symbol is looked for in the loaded ones."
-					: $"'{symbolName}' is declared in none of the {searched.Count} loaded solution(s) searched.",
+					: $"'{symbolName}' is declared in none of the solutions searched ({coverage}).",
 				ProvidedPath: root,
 				FoundSolutions: mentioning.Length > 0 ? [..mentioning.Select(Relative)] : null,
 				SearchedSolutions: searched.Count > 0 ? [..searched.Select(Relative)] : null)
@@ -218,14 +233,14 @@ internal abstract partial class RoslynMcpTool
 		
 		if(projects.Length > 1)
 			
-			return (resolved, AmbiguousProjectError(projects, symbolName, root, "the loaded solutions", [..perProject.Select(entry => Relative(entry.Solution))]));
+			return (resolved, AmbiguousProjectError(projects, symbolName, root, $"the loaded solutions ({coverage})", [..perProject.Select(entry => Relative(entry.Solution))]));
 		
 		string[] holding = [..found.Select(entry => entry.Solution).Distinct(SecurityBoundary.PathComparer)];
 		
 		if(holding.Length > 1)
 			
 			return (resolved, new PathErrorResult(
-				$"'{symbolName}' is declared in {Path.GetFileName(projects[0].Project)}, which {holding.Length} loaded solutions hold. The answer differs by solution, so none is picked.",
+				$"'{symbolName}' is declared in {Path.GetFileName(projects[0].Project)}, which {holding.Length} loaded solutions hold ({coverage}). The answer differs by solution, so none is picked.",
 				ProvidedPath: root,
 				FoundSolutions: [..holding.Select(Relative)])
 			{
@@ -234,7 +249,13 @@ internal abstract partial class RoslynMcpTool
 			});
 		
 		if(CallLanding.Current is { } landing)
-			(landing.ReportRoot, landing.Solution, landing.NotSearched) = (root, holding[0], workspace.SolutionSetMembers().Count(member => !searched.Contains(member, SecurityBoundary.PathComparer)));
+			(landing.ReportRoot, landing.Solution) = (root, holding[0]);
+		
+		// Said here, where the call lands, for every tool that looks a symbol up by name: a declaration
+		// answer is as unsure of being the only one as a reference search. Nothing is said when every
+		// solution was searched: there is nothing it could have missed.
+		if(covered < total)
+			activeScope.Value?.AddCaution($"{char.ToUpperInvariant(coverage[0])}{coverage[1..]}, the loaded ones: {Relative(holding[0])} declares '{symbolName}'; the {total - covered} others were not searched and may declare it too.");
 		
 		activeScope.Value?.Record($"lands in {Path.GetFileName(holding[0])}");
 		
@@ -381,12 +402,13 @@ internal abstract partial class RoslynMcpTool
 	///     as wide as its workspace (#501): the references, callers and implementations of a symbol,
 	///     a rename, a signature change. In a session whose root is a solution set two things can
 	///     be outside it. The symbol's project can be part of other solutions than the one the
-	///     call is answered from, and code there that uses the symbol is in no answer from here;
-	///     which solutions those are is read from the solution files, with nothing loaded, so a
-	///     solution that uses the project without listing it is not seen, which the note says.
-	///     And a call that landed by the symbol's name searched the loaded solutions only: one
-	///     that is not loaded may declare the same name. Joined to the answer's caution, whatever
-	///     else that says; nothing is said where neither applies.
+	///     call is answered from, and code there that uses the symbol is in no answer from here.
+	///     A loaded solution is asked whether it holds the project; for one that is not loaded, its
+	///     solution file is read, with nothing loaded, so one that uses the project without listing
+	///     it is not seen until it is loaded, which the note says (#551). That a call which landed
+	///     by the symbol's name searched only the loaded solutions is said where it landed
+	///     (<c>ResolveSymbolInSetAsync</c>), for every tool. Joined to the answer's caution,
+	///     whatever else that says; nothing is said where it does not apply.
 	/// </summary>
 	protected void NoteSolutionEdge(string projectPath, bool changes = false)
 	{
@@ -401,28 +423,50 @@ internal abstract partial class RoslynMcpTool
 			// Named, since a call that asks several names joins the notes of all of them.
 			var asked = landing.Symbol is { } symbol ? $"'{symbol}'" : "the symbol";
 			
-			if(landing.NotSearched > 0)
-				activeScope.Value?.AddCaution($"Of the loaded solutions, {here} declares {asked}; {landing.NotSearched} other solution(s) under the root are not loaded and were not searched for it.");
-			
 			if(workspace.Resolve(projectPath) is not (var project, not ResolutionKind.Solution and not ResolutionKind.SolutionSet) || !project.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
 				
 				return;
 			
-			string[] others = [..workspace.SolutionSetMembers()
-				.Where(member => !SecurityBoundary.PathComparer.Equals(member, solution)
-					&& workspace.ProjectsListedBy(member).Contains(project, SecurityBoundary.PathComparer))
-				.Select(member => Path.GetRelativePath(root, member))];
+			// A loaded solution is asked whether its workspace holds the project (#551): a consumer that pulls a
+			// shared project in through a ProjectReference, behind a props file or not, does not list it in its
+			// solution file, and the files alone named three solutions for a library some twelve consume. The
+			// solution files are read for the solutions that are not loaded, the only source there is for them.
+			// A loaded solution that does not hold the project is still named when its file lists it: MSBuild may
+			// have failed on that project there. Holds is false for a solution that is not loaded, so each member
+			// is asked once and cannot fall between the two lists while it is being loaded.
+			var held   = new List<string>();
+			var listed = new List<string>();
 			
-			if(others.Length == 0)
+			foreach(var member in workspace.SolutionSetMembers()) {
+				
+				if(SecurityBoundary.PathComparer.Equals(member, solution))
+					continue;
+				
+				if(workspace.Holds(member, project))
+					held.Add(Path.GetRelativePath(root, member));
+				
+				else if(workspace.ProjectsListedBy(member).Contains(project, SecurityBoundary.PathComparer))
+					listed.Add(Path.GetRelativePath(root, member));
+			}
+			
+			if(held.Count == 0 && listed.Count == 0)
 				
 				return;
 			
 			var named = Path.GetFileName(project);
-			var also  = string.Join(", ", others);
+			var parts = new List<string>(2);
+			
+			if(held.Count > 0)
+				parts.Add($"{string.Join(", ", held)} (loaded, and holding it)");
+			
+			if(listed.Count > 0)
+				parts.Add($"{string.Join(", ", listed)} (going by the solution files; a solution not loaded that uses the project without listing it is only seen once it is loaded)");
+			
+			var also = string.Join(", and ", parts);
 			
 			activeScope.Value?.AddCaution(changes
-				? $"This change to {asked} is made in {here} only. {named} is also a project of {also}, going by the solution files: code there that uses the symbol is not changed, and may no longer compile once this is applied."
-				: $"The search for {asked} covers {here} only. {named} is also a project of {also}, going by the solution files: uses there are not in this answer. Ask again with one of them as projectPath.");
+				? $"This change to {asked} is made in {here} only. {named} is also a project of {also}: code there that uses the symbol is not changed, and may no longer compile once this is applied."
+				: $"The search for {asked} covers {here} only. {named} is also a project of {also}: uses there are not in this answer. Ask again with one of them as projectPath.");
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			
