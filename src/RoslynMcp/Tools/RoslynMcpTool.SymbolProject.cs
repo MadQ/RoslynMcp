@@ -191,6 +191,10 @@ internal abstract partial class RoslynMcpTool
 		var covered  = members.Count(member => searched.Contains(member, SecurityBoundary.PathComparer));
 		var coverage = $"searched {covered} of {total} solution(s) under the root";
 		
+		// Named apart, so that searched_solutions and the count do not disagree.
+		if(searched.Count > covered)
+			coverage += $", and {searched.Count - covered} loaded outside the set";
+		
 		if(found.Count == 0) {
 			
 			var (mentioning, cutShort) = SolutionsMentioning(root, set.Boundary, SimpleNameOf(symbolName), loaded, cancellationToken);
