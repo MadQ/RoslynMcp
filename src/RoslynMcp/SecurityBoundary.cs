@@ -571,6 +571,9 @@ internal sealed partial class SecurityBoundary
 				// unreadable link kept as written, the parent reached is not the real one: the walk
 				// can then stand outside, at a link somebody put there that names the directory,
 				// while the system opened another place. From there the way back is the strict one.
+				// The price: where a readable link lies above the unreadable one, the path so far
+				// has that link followed and is never below the directory as written, so such a
+				// target is refused there.
 				var throughLenient = strict && lenientSegments > 0
 					&& Path.IsPathFullyQualified(target)
 					&& IsUnderDirectory(candidate, strictBelow!)
@@ -684,18 +687,23 @@ internal sealed partial class SecurityBoundary
 		return false;
 	}
 	
+	// ERROR_INVALID_NAME as an HRESULT: what Windows answers for a name with a character it does
+	// not take. Elsewhere no name is refused for its characters, and the value is never seen.
+	const int InvalidNameError = unchecked((int) 0x8007007B);
+	
 	/// <summary>
 	///     The target the link at <paramref name="path"/> names, as the link has it; null when the
 	///     entry is no link or does not exist.
 	///     <para>
-	///         With <paramref name="strict"/>, throws for a link whose target cannot be read, and for
-	///         an entry the account may not look at (<see cref="LinkTargetOf"/>, #570). Without it the
-	///         entry is asked the plain way, to which both are no link: the answer for a directory
+	///         With <paramref name="strict"/>, throws for a link whose target cannot be read
+	///         (<see cref="LinkTargetOf"/>, #570) and for an entry that cannot be asked what it is:
+	///         one the account may not look at, a device or a share that fails. Without it the entry
+	///         is asked the plain way, to which all of these are no link: the answer for a directory
 	///         above the workspace, which an account may be able to pass through and nothing more.
 	///     </para>
 	/// </summary>
-	/// <exception cref="IOException">The entry is a link and its target cannot be read.</exception>
-	/// <exception cref="UnauthorizedAccessException">Reading the entry or its target is denied.</exception>
+	/// <exception cref="IOException">With <paramref name="strict"/>: the entry is a link whose target cannot be read, or it cannot be asked what it is.</exception>
+	/// <exception cref="UnauthorizedAccessException">With <paramref name="strict"/>: reading the entry or its target is denied.</exception>
 	static string? LinkTargetAt(string path, bool strict)
 	{
 		FileAttributes attributes;
@@ -707,11 +715,18 @@ internal sealed partial class SecurityBoundary
 			
 			return null;
 		}
-		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException && !strict) {
+		catch(IOException ex) when(ex.HResult == InvalidNameError) {
 			
-			// A name the system does not take, or an entry the account may not look at. Asked the
-			// plain way, as every entry was before #570. Where the path is judged by where it
-			// leads, neither is taken for no link: what cannot be asked is not known to be none.
+			// A name the system does not take ("Foo?.cs") is no entry, so no link: the path is
+			// kept, and what is done with it fails with the system's own words for it, where a
+			// refusal by the boundary would say the path lies outside the workspace.
+			return null;
+		}
+		catch(Exception ex) when((ex is IOException or UnauthorizedAccessException) && !strict) {
+			
+			// An entry that cannot be asked what it is. Asked the plain way, as every entry was
+			// before #570. Where the path is judged by where it leads, it is not taken for no
+			// link: what cannot be asked is not known to be none.
 			return (Directory.Exists(path) ? new DirectoryInfo(path) : (FileSystemInfo) new FileInfo(path)).LinkTarget;
 		}
 		
