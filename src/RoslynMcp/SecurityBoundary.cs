@@ -11,7 +11,10 @@ internal sealed partial class SecurityBoundary
 {
 	readonly string workspaceRoot;
 	
-	// Replaced whole by TrustProjects, at a load and at every reload; a check reads it once.
+	// Replaced whole by Adopt, at a load and at every reload. A check may read it twice, for where
+	// the path is written and for where it leads, and so see two generations: a path under a root
+	// just dropped whose link leads into one just added passes, to a place its real path reaches
+	// anyway.
 	volatile string[] allowedRoots;
 	
 	/// <summary>
@@ -70,6 +73,21 @@ internal sealed partial class SecurityBoundary
 	/// </summary>
 	public string[] TrustProjects(IEnumerable<string> projectFiles)
 	{
+		var (roots, refused) = PlanRoots(projectFiles);
+		
+		Adopt(roots);
+		
+		return refused;
+	}
+	
+	/// <summary>
+	///     The first half of <see cref="TrustProjects"/>: the roots the boundary would have with these
+	///     projects, and the project directories that are not trusted. Looks at the file system (a link
+	///     on the way to a directory is followed) and changes nothing, so a reload works it out before
+	///     it takes its lock and only hands the result to <see cref="Adopt"/> under it.
+	/// </summary>
+	public (string[] Roots, string[] Refused) PlanRoots(IEnumerable<string> projectFiles)
+	{
 		var roots   = new List<string> { workspaceRoot };
 		var refused = new List<string>();
 		
@@ -78,7 +96,10 @@ internal sealed partial class SecurityBoundary
 			if(Path.GetDirectoryName(projectFile) is not { Length: > 0 } directory)
 				continue;
 			
-			if(roots.Exists(root => IsUnderDirectory(directory, root)))
+			// Already inside a root, and by no link: a path below a link is judged by where it leads,
+			// so a project reached through one that leads out of the root above it needs a root of
+			// its own, in whatever order the projects come.
+			if(roots.Exists(root => IsUnderDirectory(directory, root) && !HasLinkBelowRoot(directory, root)))
 				continue;
 			
 			if(MayBeTrusted(directory))
@@ -87,21 +108,42 @@ internal sealed partial class SecurityBoundary
 				refused.Add(directory);
 		}
 		
-		allowedRoots = [..roots];
-		
-		return [..refused];
+		return ([..roots], [..refused]);
 	}
 	
+	/// <summary>Takes the roots <see cref="PlanRoots"/> worked out as the trusted ones.</summary>
+	public void Adopt(string[] roots) => allowedRoots = roots;
+	
 	/// <summary>
-	///     Whether the directory of a loaded project outside the workspace root may become a trusted
-	///     root: not a drive root or a system directory, which no workspace may be opened on either,
-	///     and not the user's home directory or one above it, the rule the default workspace has
-	///     (#295). A project file lying there would make everything the user has reachable.
+	///     Whether the directory of a loaded project may become a trusted root. Not where it is far
+	///     more than a project (<see cref="IsNarrow"/>), judged for the directory as written and for
+	///     where it leads: a root itself is never looked at for links, which is right for the root
+	///     the user chose (#330) and would let a project directory that is a link to the home directory
+	///     pass. A directory whose links cannot be followed is not trusted.
 	/// </summary>
 	internal static bool MayBeTrusted(string directory)
-		=> !IsDangerousProjectPath(directory)
-		&& !(homeDirectory.Length > 0 && IsUnderDirectory(homeDirectory, directory))
+		=> IsNarrow(directory)
+		&& ResolveLinks(directory) is { } resolved
+		&& (PathComparer.Equals(resolved, directory) || IsNarrow(resolved))
 	;
+	
+	// Not a drive root or below a system directory, which no workspace may be opened on either; not
+	// the user's home directory or one above it, the rule the default workspace has (#295); and not
+	// a directory that holds a system directory, which the first rule alone lets through: a project
+	// file directly in the roaming application data would make the credential stores below it part
+	// of a root.
+	static bool IsNarrow(string directory)
+	{
+		if(IsDangerousProjectPath(directory) || homeDirectory.Length > 0 && IsUnderDirectory(homeDirectory, directory))
+			
+			return false;
+		
+		foreach(var system in systemDirectories.AsSpan())
+			if(IsUnderDirectory(system, directory))
+				return false;
+		
+		return true;
+	}
 	
 	static readonly string homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 	

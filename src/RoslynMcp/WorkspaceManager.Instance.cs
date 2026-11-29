@@ -449,11 +449,20 @@ internal sealed partial class WorkspaceManager
 		public SecurityBoundary Boundary { get; }
 		
 		// A loaded project whose directory is not trusted is said, or its files being refused while
-		// its symbols are found would have no explanation anywhere.
+		// its symbols are found would have no explanation anywhere. Once per set of directories, not
+		// at every reload: a workspace that is edited reloads often.
+		string loggedUntrusted = "";
+		
 		void LogUntrusted(string[] directories)
 		{
+			var set = string.Join('|', directories.Order(StringComparer.Ordinal));
+			
+			if(set == Interlocked.Exchange(ref loggedUntrusted, set))
+				
+				return;
+			
 			if(directories.Length > 0)
-				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there (a drive root, a system directory, or the home directory or one above it): {string.Join(", ", directories)}");
+				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there (a drive root, a system directory or one that holds one, or the home directory or one above it, as written or by a link): {string.Join(", ", directories)}");
 		}
 		
 		static Dictionary<string, ProjectId> BuildProjectMapFor(Workspace ws)

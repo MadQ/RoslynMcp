@@ -326,11 +326,13 @@ internal sealed partial class WorkspaceManager
 			
 			// Looks at the file system, so it is done out here and only swapped in under the lock.
 			var newPhysicalIndex = BuildPhysicalIndex(newWorkspace.CurrentSolution);
+			
+			// Out here for the same reason: a link on the way to a project directory is followed.
+			var (newRoots, untrusted) = Boundary.PlanRoots(newProjectMap.Keys);
 
 			Workspace? oldWorkspace = null;
 			int        projectCount = 0;
 			string     references   = "";
-			string[]   untrusted    = [];
 
 			@lock.EnterWriteLock();
 
@@ -354,7 +356,7 @@ internal sealed partial class WorkspaceManager
 					projectMap[kvp.Key] = kvp.Value;
 
 				// With the projects it now holds, under the lock they are swapped under (#541).
-				untrusted = Boundary.TrustProjects(newProjectMap.Keys);
+				Boundary.Adopt(newRoots);
 
 				compilationCache.Clear();
 				Changes.Increment();
