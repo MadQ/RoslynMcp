@@ -183,8 +183,13 @@ internal abstract partial class RoslynMcpTool
 		// Every answer of a lookup by name says how much of the set it covered (#551): "declared in two
 		// projects" or "the only one" reads as the whole truth, where it is the truth of the solutions
 		// loaded so far.
-		var total    = workspace.SolutionSetMembers().Length;
-		var coverage = $"searched {searched.Count} of {total} solution(s) under the root, the loaded ones";
+		// Counted over the members of the set alone: a loaded solution that is none (one named outright
+		// below the depth the set is found at, or made in the seconds the member list is kept) would
+		// make a count of more than all, and stand in for a member that was not searched.
+		var members  = workspace.SolutionSetMembers();
+		var total    = members.Length;
+		var covered  = members.Count(member => searched.Contains(member, SecurityBoundary.PathComparer));
+		var coverage = $"searched {covered} of {total} solution(s) under the root";
 		
 		if(found.Count == 0) {
 			
@@ -245,8 +250,8 @@ internal abstract partial class RoslynMcpTool
 		// Said here, where the call lands, for every tool that looks a symbol up by name: a declaration
 		// answer is as unsure of being the only one as a reference search. Nothing is said when every
 		// solution was searched: there is nothing it could have missed.
-		if(searched.Count < total)
-			activeScope.Value?.AddCaution($"{char.ToUpperInvariant(coverage[0])}{coverage[1..]}: {Relative(holding[0])} declares '{symbolName}'; the {total - searched.Count} not loaded were not searched and may declare it too.");
+		if(covered < total)
+			activeScope.Value?.AddCaution($"{char.ToUpperInvariant(coverage[0])}{coverage[1..]}, the loaded ones: {Relative(holding[0])} declares '{symbolName}'; the {total - covered} others were not searched and may declare it too.");
 		
 		activeScope.Value?.Record($"lands in {Path.GetFileName(holding[0])}");
 		
@@ -422,23 +427,36 @@ internal abstract partial class RoslynMcpTool
 			// shared project in through a ProjectReference, behind a props file or not, does not list it in its
 			// solution file, and the files alone named three solutions for a library some twelve consume. The
 			// solution files are read for the solutions that are not loaded, the only source there is for them.
-			string[] others = [..workspace.SolutionSetMembers().Where(member => !SecurityBoundary.PathComparer.Equals(member, solution))];
+			// A loaded solution that does not hold the project is still named when its file lists it: MSBuild may
+			// have failed on that project there. Holds is false for a solution that is not loaded, so each member
+			// is asked once and cannot fall between the two lists while it is being loaded.
+			var held   = new List<string>();
+			var listed = new List<string>();
 			
-			string[] held   = [..others.Where(member => workspace.IsLoaded(member) && workspace.Holds(member, project)).Select(member => Path.GetRelativePath(root, member))];
-			string[] listed = [..others.Where(member => !workspace.IsLoaded(member) && workspace.ProjectsListedBy(member).Contains(project, SecurityBoundary.PathComparer)).Select(member => Path.GetRelativePath(root, member))];
+			foreach(var member in workspace.SolutionSetMembers()) {
+				
+				if(SecurityBoundary.PathComparer.Equals(member, solution))
+					continue;
+				
+				if(workspace.Holds(member, project))
+					held.Add(Path.GetRelativePath(root, member));
+				
+				else if(workspace.ProjectsListedBy(member).Contains(project, SecurityBoundary.PathComparer))
+					listed.Add(Path.GetRelativePath(root, member));
+			}
 			
-			if(held.Length == 0 && listed.Length == 0)
+			if(held.Count == 0 && listed.Count == 0)
 				
 				return;
 			
 			var named = Path.GetFileName(project);
 			var parts = new List<string>(2);
 			
-			if(held.Length > 0)
+			if(held.Count > 0)
 				parts.Add($"{string.Join(", ", held)} (loaded, and holding it)");
 			
-			if(listed.Length > 0)
-				parts.Add($"{string.Join(", ", listed)} (not loaded, going by the solution files; one that uses the project without listing it is only seen once it is loaded)");
+			if(listed.Count > 0)
+				parts.Add($"{string.Join(", ", listed)} (going by the solution files; a solution not loaded that uses the project without listing it is only seen once it is loaded)");
 			
 			var also = string.Join(", and ", parts);
 			
