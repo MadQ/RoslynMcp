@@ -2686,6 +2686,32 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			$"Type '{typeName}' not found in the project.",
 			LoadProblemHint(projectPath));
 	
+	/// <summary>
+	///     Says on an answer that found something that it may not have found everything (#550): the
+	///     references, callers and implementations of a symbol, a type's derived types, the unused symbols,
+	///     and a rename or signature change. A project that failed its design-time build is held without
+	///     the references it lost, so its uses of a symbol are not found, and nothing said so: a reference
+	///     search answered nine of eleven uses with no caution, while <c>roslyn_check_drift</c> called the
+	///     same workspace unhealthy. <see cref="LoadProblemHint"/> covers only the "not found" answers.
+	///     <para>
+	///         Not narrowed to the projects the searched one is built from, as that hint is: a project that
+	///         lost its reference to the symbol's project is not seen to depend on it at all, which is the
+	///         case to warn about. Every unhealthy project of the workspace counts; in a solution set that is
+	///         the solution the call landed in, not the others. A preview says what it means for the change:
+	///         those projects' uses are not in the diff and stay as they are. Never throws.
+	///     </para>
+	/// </summary>
+	protected void NoteIncompleteLoad(string projectPath, bool changes = false)
+	{
+		if(TryGetHealth(projectPath) is not { IsHealthy: false } health)
+			
+			return;
+		
+		activeScope.Value?.AddCaution(changes
+			? $"This change is computed from a workspace that {health.Problem}. Uses of the symbol in those projects are not in the diff and stay unchanged; fix the load first (roslyn_check_drift shows it), then preview again."
+			: $"Results may be incomplete: the workspace {health.Problem}. Uses in those projects may be missing, also where a project lost its reference to the symbol's own.");
+	}
+	
 	/// <summary><paramref name="hint"/>, followed by <see cref="LoadProblemHint"/> when there is one.</summary>
 	protected string WithLoadProblem(string hint, string projectPath) =>
 		LoadProblemHint(projectPath) is { } problem ? $"{hint} {problem}" : hint

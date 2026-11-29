@@ -161,6 +161,8 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 				return scope.Failed("symbol not found", SymbolNotFoundError(symbolName, projectPath));
 			
 			(allResults, declarations, symbolsSearched) = await CollectAsync([positional], solution, rootPath, cancellationToken);
+			
+			NoteIncompleteLoad(projectPath);
 		}
 		
 		if(allResults.Length == 0)
@@ -215,6 +217,8 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			return (null, SymbolNotFoundError(symbolName, projectPath), "symbol not found");
 		
 		var (locations, declarations, searched) = await CollectAsync(symbols, solution, rootPath, cancellationToken);
+		
+		NoteIncompleteLoad(projectPath);
 		
 		return (new(locations, declarations, searched, projectPath), null, null);
 	}

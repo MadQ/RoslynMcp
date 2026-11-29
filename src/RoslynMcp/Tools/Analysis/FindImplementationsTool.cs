@@ -85,6 +85,8 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 				;
 				
 				var typeKind = typeSymbol.TypeKind.ToString().ToLowerInvariant();
+				
+				NoteIncompleteLoad(projectPath);
 				var typeName = typeSymbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 				
 				if(allResults.Length == 0)
@@ -114,6 +116,8 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 				;
 				
 				var methodDisplay = FormatMethod(methodSymbol);
+				
+				NoteIncompleteLoad(projectPath);
 				
 				if(allResults.Length == 0)
 					

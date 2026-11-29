@@ -80,6 +80,8 @@ internal sealed class TypeHierarchyTool : RoslynMcpTool
 				.Order()
 		];
 		
+		NoteIncompleteLoad(projectPath);
+		
 		// Page both interfaces
 		var combined = allInterfaces.Concat(allDerived).ToArray();
 		

@@ -118,6 +118,8 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		
 		var allResults = SourcePlace.Sorted(allCallers);
 		
+		NoteIncompleteLoad(projectPath);
+		
 		if(allResults.Length == 0)
 			
 			return scope.Outcome("no callers found", new FindCallersResult(
