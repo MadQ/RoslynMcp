@@ -566,7 +566,15 @@ internal sealed partial class SecurityBoundary
 				// are the very parts the path was trusted by as written, so they are again, and
 				// only what follows them is judged. Without this a link inside a workspace below
 				// an unreadable link was refused whenever its target named the workspace in full.
-				var throughLenient = strict && lenientSegments > 0 && Path.IsPathFullyQualified(target) && IsUnderDirectory(target, strictBelow!);
+				// Only for a link that itself lies below the directory as written. A target that
+				// starts with ".." is applied to the path so far, and where that still holds an
+				// unreadable link kept as written, the parent reached is not the real one: the walk
+				// can then stand outside, at a link somebody put there that names the directory,
+				// while the system opened another place. From there the way back is the strict one.
+				var throughLenient = strict && lenientSegments > 0
+					&& Path.IsPathFullyQualified(target)
+					&& IsUnderDirectory(candidate, strictBelow!)
+					&& IsUnderDirectory(target, strictBelow!);
 				
 				if(Path.IsPathFullyQualified(target)) {
 					
@@ -699,11 +707,11 @@ internal sealed partial class SecurityBoundary
 			
 			return null;
 		}
-		catch(Exception ex) when(ex is IOException || ex is UnauthorizedAccessException && !strict) {
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException && !strict) {
 			
 			// A name the system does not take, or an entry the account may not look at. Asked the
-			// plain way, as every entry was before #570: the first is no link and fails where it
-			// is used, and the second is refused only where the path is judged by where it leads.
+			// plain way, as every entry was before #570. Where the path is judged by where it
+			// leads, neither is taken for no link: what cannot be asked is not known to be none.
 			return (Directory.Exists(path) ? new DirectoryInfo(path) : (FileSystemInfo) new FileInfo(path)).LinkTarget;
 		}
 		

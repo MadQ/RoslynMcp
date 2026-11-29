@@ -303,17 +303,24 @@ static class TestFixtures
 	}
 	
 	// Puts the inherited access-control entries back on every link in a tree, one link at a time.
-	// Not the tool's own walk of the tree: that one may go through a link, and a fixture's link
-	// can lead out of its tree. This walk does not enter a link, and passes what it may not open.
+	// Not the tool's own walk of the tree, and not a plain recursive listing: both go through a
+	// directory link, and a fixture's link can lead out of its tree. This walk lists the links and
+	// enters none, and passes what it may not open.
 	static void ResetLinkEntries(string tree)
 	{
-		var walk = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 };
+		var links = new System.IO.Enumeration.FileSystemEnumerable<string>(
+			tree,
+			(ref System.IO.Enumeration.FileSystemEntry entry) => entry.ToFullPath(),
+			new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }) {
+			
+			ShouldIncludePredicate = (ref System.IO.Enumeration.FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) != 0,
+			ShouldRecursePredicate = (ref System.IO.Enumeration.FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) == 0,
+		};
 		
 		try {
 			
-			foreach(var entry in new DirectoryInfo(tree).EnumerateFileSystemInfos("*", walk))
-				if(entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-					RunTool("icacls", entry.FullName, "/L", "/reset");
+			foreach(var link in links)
+				RunTool("icacls", link, "/L", "/reset");
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 	}
