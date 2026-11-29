@@ -9,7 +9,13 @@ namespace RoslynMcp;
 /// </summary>
 internal sealed partial class SecurityBoundary
 {
-	readonly string[] allowedRoots;
+	readonly string workspaceRoot;
+	
+	// Replaced whole by Adopt, at a load and at every reload. A check may read it twice, for where
+	// the path is written and for where it leads, and so see two generations: a path under a root
+	// just dropped whose link leads into one just added passes, to a place its real path reaches
+	// anyway.
+	volatile string[] allowedRoots;
 	
 	/// <summary>
 	///     How two paths are compared everywhere in the server — for the boundary, for a project's identity,
@@ -43,21 +49,117 @@ internal sealed partial class SecurityBoundary
 	
 	
 	/// <param name="workspaceRoot">The resolved root directory of the workspace (project or solution directory).</param>
-	/// <param name="solutionRoot">The solution directory, if any, which adds an additional trusted root.</param>
-	/// <param name="referencedProjectRoots">Roots of directly referenced projects; each becomes a trusted root.</param>
-	public SecurityBoundary(string workspaceRoot, string? solutionRoot = null, IEnumerable<string>? referencedProjectRoots = null)
+	public SecurityBoundary(string workspaceRoot)
 	{
-		var roots = new HashSet<string>(PathComparer) { workspaceRoot };
-		
-		if(solutionRoot is not null)
-			roots.Add(solutionRoot);
-		
-		if(referencedProjectRoots is not null)
-			foreach(var r in referencedProjectRoots)
-				roots.Add(r);
-		
-		allowedRoots = [..roots];
+		this.workspaceRoot = workspaceRoot;
+		allowedRoots       = [workspaceRoot];
 	}
+	
+	/// <summary>
+	///     Makes the directory of each of <paramref name="projectFiles"/> a trusted root beside the
+	///     workspace root, in place of the ones trusted before (#541). The projects are the ones the
+	///     workspace has loaded: a solution may hold a project from outside its own directory, a shared
+	///     library in a sibling repository, and the symbol tools read that project's code through Roslyn
+	///     while the file tools refused the same path. One path, one answer.
+	///     <para>
+	///         What this does not open: loading a solution already runs its MSBuild targets, so the
+	///         boundary is no defence against a hostile repository. It keeps an agent from wandering to
+	///         a path nobody opened, and a project the user's solution loads is not that. A project file
+	///         placed where its directory is far more than a project is still not trusted
+	///         (<see cref="MayBeTrusted"/>), and those directories are returned for the log.
+	///     </para>
+	///     Called again after every reload with the projects the workspace then holds: one that was
+	///     added is trusted from then on, and one that is gone no longer is.
+	/// </summary>
+	public string[] TrustProjects(IEnumerable<string> projectFiles)
+	{
+		var (roots, refused) = PlanRoots(projectFiles);
+		
+		Adopt(roots);
+		
+		return refused;
+	}
+	
+	/// <summary>
+	///     The first half of <see cref="TrustProjects"/>: the roots the boundary would have with these
+	///     projects, and the project directories that are not trusted. Looks at the file system (a link
+	///     on the way to a directory is followed) and changes nothing, so a reload works it out before
+	///     it takes its lock and only hands the result to <see cref="Adopt"/> under it.
+	/// </summary>
+	public (string[] Roots, string[] Refused) PlanRoots(IEnumerable<string> projectFiles)
+	{
+		var roots   = new List<string> { workspaceRoot };
+		var refused = new List<string>();
+		
+		foreach(var projectFile in projectFiles) {
+			
+			if(Path.GetDirectoryName(projectFile) is not { Length: > 0 } directory)
+				continue;
+			
+			// Already inside a root, and by no link: a path below a link is judged by where it leads,
+			// so a project reached through one that leads out of the root above it needs a root of
+			// its own, in whatever order the projects come.
+			if(roots.Exists(root => IsUnderDirectory(directory, root) && !HasLinkBelowRoot(directory, root)))
+				continue;
+			
+			if(MayBeTrusted(directory))
+				roots.Add(directory);
+			else if(!refused.Contains(directory, PathComparer))
+				refused.Add(directory);
+		}
+		
+		return ([..roots], [..refused]);
+	}
+	
+	/// <summary>Takes the roots <see cref="PlanRoots"/> worked out as the trusted ones.</summary>
+	public void Adopt(string[] roots) => allowedRoots = roots;
+	
+	/// <summary>
+	///     Whether the directory of a loaded project may become a trusted root. Not where it is far
+	///     more than a project (<see cref="IsNarrow"/>), judged for the directory as written and for
+	///     where it leads: a root itself is never looked at for links, which is right for the root
+	///     the user chose (#330) and would let a project directory that is a link to the home directory
+	///     pass. A directory whose links cannot be followed is not trusted.
+	/// </summary>
+	internal static bool MayBeTrusted(string directory)
+		=> IsNarrow(directory)
+		&& ResolveLinks(directory) is { } resolved
+		&& (PathComparer.Equals(resolved, directory) || IsNarrow(resolved))
+	;
+	
+	// Not a drive root or below a system directory, which no workspace may be opened on either; not
+	// the user's home directory or one above it, the rule the default workspace has (#295); and not
+	// a directory that holds a system directory, which the first rule alone lets through: a project
+	// file directly in the roaming application data would make the credential stores below it part
+	// of a root.
+	static bool IsNarrow(string directory)
+	{
+		if(IsDriveRoot(directory))
+			
+			return false;
+		
+		foreach(var home in homeForms.AsSpan())
+			if(IsUnderDirectory(home, directory))
+				return false;
+		
+		foreach(var system in systemForms.AsSpan())
+			if(IsUnderDirectory(directory, system) || IsUnderDirectory(system, directory))
+				return false;
+		
+		return true;
+	}
+	
+	static readonly string homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+	
+	// The home and system directories as the platform names them and as they resolve. A project
+	// directory is judged in both forms, so what it is compared with has to be in both too: on
+	// macOS /etc is a link to /private/etc, and a home directory can lie behind a linked /home,
+	// where a directory that leads there resolved to a path equal to neither name.
+	static readonly string[] homeForms   = BothForms(homeDirectory.Length > 0 ? [homeDirectory] : []);
+	static readonly string[] systemForms = BothForms(systemDirectories);
+	
+	static string[] BothForms(string[] directories)
+		=> [..directories.Concat(directories.Select(ResolveLinks).OfType<string>()).Distinct(PathComparer)];
 	
 	/// <summary>
 	///     Returns true if <paramref name="requestedPath"/> is accessible within this workspace's

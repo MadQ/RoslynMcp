@@ -480,7 +480,8 @@ internal sealed partial class WorkspaceManager : IDisposable
 					doomed = SweepRetired();
 				}
 				
-				var boundary = new SecurityBoundary(instance.RootPath);
+				// The instance's own, which it keeps in step with the projects it holds (#541).
+				var boundary = instance.Boundary;
 				
 				cache[cacheKey] = new CacheEntry(cacheKey, instance, boundary, DateTime.UtcNow);
 				

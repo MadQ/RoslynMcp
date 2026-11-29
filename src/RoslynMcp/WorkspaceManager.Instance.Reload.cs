@@ -326,6 +326,9 @@ internal sealed partial class WorkspaceManager
 			
 			// Looks at the file system, so it is done out here and only swapped in under the lock.
 			var newPhysicalIndex = BuildPhysicalIndex(newWorkspace.CurrentSolution);
+			
+			// Out here for the same reason: a link on the way to a project directory is followed.
+			var (newRoots, untrusted) = Boundary.PlanRoots(newProjectMap.Keys);
 
 			Workspace? oldWorkspace = null;
 			int        projectCount = 0;
@@ -351,6 +354,9 @@ internal sealed partial class WorkspaceManager
 
 				foreach(var kvp in newProjectMap)
 					projectMap[kvp.Key] = kvp.Value;
+
+				// With the projects it now holds, under the lock they are swapped under (#541).
+				Boundary.Adopt(newRoots);
 
 				compilationCache.Clear();
 				Changes.Increment();
@@ -389,6 +395,8 @@ internal sealed partial class WorkspaceManager
 			
 			if(references.Length > 0)
 				logger.LogInfo("Reload", references);
+			
+			LogUntrusted(untrusted);
 
 			// Healing retries. A workspace promoted past the cap is unhealthy, and nothing else would reload
 			// it until the next edit: contention that outlasted the discards — a long build outside the

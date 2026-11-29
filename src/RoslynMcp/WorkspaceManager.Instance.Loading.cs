@@ -164,9 +164,24 @@ internal sealed partial class WorkspaceManager
 			bool Declares(string path)
 			{
 				if(!declares.TryGetValue(path, out var found))
-					declares[path] = found = DeclaresPackages(path, boundary ??= new SecurityBoundary(rootPath));
+					declares[path] = found = DeclaresPackages(path, boundary ??= Trusting());
 				
 				return found;
+			}
+			
+			// The boundary this solution will have (#541): its own does not exist while a load is
+			// still being judged, and with the root alone a project outside it was never read,
+			// so one that declares a package and was never restored went unreported. A limit
+			// stays: the props files above such a project are above its directory and so outside
+			// the boundary, and a package it gets only from a Directory.Build.props or
+			// Directory.Packages.props of its own repository is not seen.
+			SecurityBoundary Trusting()
+			{
+				var trusting = new SecurityBoundary(rootPath);
+				
+				trusting.TrustProjects(solution.Projects.Select(project => project.FilePath).OfType<string>());
+				
+				return trusting;
 			}
 			
 			return [..solution.Projects

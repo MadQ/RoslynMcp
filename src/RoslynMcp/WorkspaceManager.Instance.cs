@@ -435,7 +435,34 @@ internal sealed partial class WorkspaceManager
 					throw new ArgumentOutOfRangeException(nameof(mode));
 			}
 			
+			Boundary = new(rootPath);
+			LogUntrusted(Boundary.TrustProjects(projectMap.Keys));
+			
 			MarkSynced();
+		}
+		
+		/// <summary>
+		///     What a file tool may reach through this workspace: its root, and the directory of every
+		///     project it has loaded from outside the root (#541). One object for the life of the
+		///     instance, whose roots a reload replaces with the projects it brought.
+		/// </summary>
+		public SecurityBoundary Boundary { get; }
+		
+		// A loaded project whose directory is not trusted is said, or its files being refused while
+		// its symbols are found would have no explanation anywhere. Once per set of directories, not
+		// at every reload: a workspace that is edited reloads often.
+		string loggedUntrusted = "";
+		
+		void LogUntrusted(string[] directories)
+		{
+			var set = string.Join('|', directories.Order(StringComparer.Ordinal));
+			
+			if(set == Interlocked.Exchange(ref loggedUntrusted, set))
+				
+				return;
+			
+			if(directories.Length > 0)
+				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there (a drive root, a system directory or one that holds one, or the home directory or one above it, as written or by a link): {string.Join(", ", directories)}");
 		}
 		
 		static Dictionary<string, ProjectId> BuildProjectMapFor(Workspace ws)
