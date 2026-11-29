@@ -436,7 +436,7 @@ internal sealed partial class WorkspaceManager
 			}
 			
 			Boundary = new(rootPath);
-			LogTrust(Boundary.TrustProjects(projectMap.Keys, FilesUsedBy(workspace.CurrentSolution)));
+			LogTrust(Boundary.TrustProjects(projectMap.Keys, FilesUsedBy(workspace.CurrentSolution), NotOwnDirectories(workspace.CurrentSolution)));
 			
 			MarkSynced();
 		}
@@ -484,6 +484,93 @@ internal sealed partial class WorkspaceManager
 				.OfType<string>()
 				.Concat(Tools.ProjectEvaluation.DirectoryFilesAbove(solution.Projects.Select(project => project.FilePath).OfType<string>()))
 		;
+		
+		/// <summary>
+		///     The directories whose files are not the user's, wherever they lie (#568): the boundary
+		///     trusts no single file below one. Read off what <paramref name="solution"/> itself
+		///     references, so no install location has to be known and no file is read: the
+		///     SDK is where the framework's reference assemblies are (<c>…/packs/…</c>), a package
+		///     folder is what lies three levels above a package's <c>lib</c>, <c>ref</c> or
+		///     <c>analyzers</c> directory (<c>folder/id/version/lib</c>, the version being what tells
+		///     that layout from a <c>lib</c> folder of the user's own), and a project's intermediate
+		///     output is where its assembly is compiled to. With the server's own runtime and the
+		///     configured package cache, for a solution that references neither yet. Enumerated only
+		///     when the boundary asks.
+		/// </summary>
+		static IEnumerable<string> NotOwnDirectories(Solution solution)
+		{
+			// An iterator, so that nothing below runs for a workspace with no file to judge.
+			foreach(var directory in FindNotOwnDirectories(solution))
+				yield return directory;
+		}
+		
+		static List<string> FindNotOwnDirectories(Solution solution)
+		{
+			var found = new List<string>();
+			
+			void Add(string? directory)
+			{
+				if(directory is { Length: > 0 } && !found.Exists(known => SecurityBoundary.IsUnderDirectory(directory, known)))
+					found.Add(directory);
+			}
+			
+			try {
+				Add(Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..")));
+				Add(Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } dotnetRoot ? Path.GetFullPath(dotnetRoot) : null);
+				Add(Path.GetFullPath(NuGetPackageLocator.Root));
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+			
+			foreach(var project in solution.Projects) {
+				
+				Add(Path.GetDirectoryName(project.CompilationOutputInfo.AssemblyPath));
+				
+				foreach(var path in project.MetadataReferences.OfType<PortableExecutableReference>().Select(reference => reference.FilePath)
+					.Concat(project.AnalyzerReferences.Select(reference => reference.FullPath))) {
+					
+					if(path is not { Length: > 0 } || found.Exists(known => SecurityBoundary.IsUnderDirectory(path, known)))
+						continue;
+					
+					Add(ToolchainDirectoryOf(path));
+				}
+			}
+			
+			return found;
+		}
+		
+		// The SDK root or the package folder a referenced file lies in, or null for a file that is in
+		// neither layout: a project's own output, an assembly checked in beside the code.
+		static string? ToolchainDirectoryOf(string path)
+		{
+			var directory = Path.GetDirectoryName(path);
+			
+			for(var levels = 0; !string.IsNullOrEmpty(directory) && levels < 8; levels++, directory = Path.GetDirectoryName(directory)) {
+				
+				var name = Path.GetFileName(directory.AsSpan());
+				
+				// Beside the SDKs or the shared runtimes: a folder of the user's own can have the name.
+				if(name.Equals("packs", StringComparison.OrdinalIgnoreCase)
+				&& Path.GetDirectoryName(directory) is { } root
+				&& (Directory.Exists(Path.Combine(root, "sdk")) || Directory.Exists(Path.Combine(root, "shared"))))
+					
+					return root;
+				
+				if(!name.Equals("lib", StringComparison.OrdinalIgnoreCase) && !name.Equals("ref", StringComparison.OrdinalIgnoreCase) && !name.Equals("analyzers", StringComparison.OrdinalIgnoreCase))
+					continue;
+				
+				// folder/id/version/lib, with the file NuGet writes beside an extracted package: a
+				// folder of versioned assemblies checked in beside the code has the shape and not the
+				// file, and taking it for a package folder would rule out the directory above it.
+				if(Path.GetDirectoryName(directory) is { } version
+				&& Path.GetFileName(version.AsSpan()) is { Length: > 2 } versionName && char.IsAsciiDigit(versionName[0]) && versionName.Contains('.')
+				&& Path.GetDirectoryName(version) is { } id
+				&& (File.Exists(Path.Combine(version, ".nupkg.metadata")) || File.Exists(Path.Combine(version, Path.GetFileName(id) + ".nuspec"))))
+					
+					return Path.GetDirectoryName(id);
+			}
+			
+			return null;
+		}
 		
 		static Dictionary<string, ProjectId> BuildProjectMapFor(Workspace ws)
 		{

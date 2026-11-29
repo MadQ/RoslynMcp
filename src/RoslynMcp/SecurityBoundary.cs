@@ -11,16 +11,11 @@ internal sealed partial class SecurityBoundary
 {
 	readonly string workspaceRoot;
 	
-	// Replaced whole by Adopt, at a load and at every reload. A check may read it twice, for where
-	// the path is written and for where it leads, and so see two generations: a path under a root
-	// just dropped whose link leads into one just added passes, to a place its real path reaches
-	// anyway.
-	volatile string[] allowedRoots;
-	
-	// The single files trusted outside the roots (#568), each under the path the build names it by
-	// and under the one that leads to, with where it led when it was trusted. Replaced whole like
-	// the roots, and never changed once built, so a check reads it without a lock.
-	volatile Dictionary<string, string> allowedFiles = noFiles;
+	// What is trusted: the roots, and the single files outside them (#568), each under the path
+	// the build names it by and under the one that leads to, with where it led when it was
+	// trusted. Replaced whole by Adopt, at a load and at every reload, and never changed once
+	// built: a check reads the field once and judges by that one generation.
+	volatile Trust trusted;
 	
 	static readonly Dictionary<string, string> noFiles = new(0);
 	
@@ -63,7 +58,7 @@ internal sealed partial class SecurityBoundary
 	public SecurityBoundary(string workspaceRoot)
 	{
 		this.workspaceRoot = workspaceRoot;
-		allowedRoots       = [workspaceRoot];
+		trusted            = new([workspaceRoot], [], noFiles);
 	}
 	
 	/// <summary>
@@ -99,9 +94,9 @@ internal sealed partial class SecurityBoundary
 	///     Called again after every reload with what the workspace then holds: a project or file that
 	///     was added is trusted from then on, and one that is gone no longer is.
 	/// </summary>
-	public Trust TrustProjects(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles)
+	public Trust TrustProjects(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles, IEnumerable<string> notOwn)
 	{
-		var plan = Plan(projectFiles, usedFiles);
+		var plan = Plan(projectFiles, usedFiles, notOwn);
 		
 		Adopt(plan);
 		
@@ -123,8 +118,20 @@ internal sealed partial class SecurityBoundary
 	///         directory of build output or packages, and not for one reached through a link that
 	///         leads out of every root.
 	///     </para>
+	///     <para>
+	///         That rule knows nothing of where a toolchain is, and one can sit beside the workspace
+	///         below an ordinary directory: the tools folder of a build agent, a package folder next
+	///         to the repositories. So <paramref name="notOwn"/> names the directories that are not
+	///         the user's whatever they share with the workspace (the SDK, the package folders, the
+	///         intermediate output of each project), and nothing below one is trusted. Asked for only
+	///         when a file has passed everything else.
+	///     </para>
+	///     <para>
+	///         A file that is not there is not trusted: an item added to a project file names what it
+	///         likes, and a path that names nothing would otherwise be a place to create a file in.
+	///     </para>
 	/// </summary>
-	public Trust Plan(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles)
+	public Trust Plan(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles, IEnumerable<string> notOwn)
 	{
 		var roots   = new List<string> { workspaceRoot };
 		var refused = new List<string>();
@@ -161,13 +168,42 @@ internal sealed partial class SecurityBoundary
 			return answer;
 		}
 		
-		string? SharedWithARoot(string path)
+		string? SharedWithARoot(string directory)
 		{
 			foreach(var anchor in anchors.AsSpan())
-				if(SharedDirectory(path, anchor) is { } shared && !IsBelowNotAuthored(path, shared) && Narrow(shared))
+				if(SharedDirectory(directory, anchor) is { } shared && !IsBelowNotAuthored(directory, shared) && Narrow(shared))
 					return shared;
 			
 			return null;
+		}
+		
+		// Per directory, since a folder of linked files is many files in few directories: where it
+		// leads, and whether a link lies on the way down to it from the directory it shares with a
+		// root. Null for a directory nothing in is trusted.
+		var places = new Dictionary<string, (string Resolved, bool Linked)?>(PathComparer);
+		
+		(string Resolved, bool Linked)? PlaceOf(string directory)
+		{
+			if(places.TryGetValue(directory, out var place))
+				return place;
+			
+			if(SharedWithARoot(directory) is { } shared && ResolveLinks(directory) is { } resolved)
+				place = (resolved, HasLinkBelowRoot(directory, shared));
+			
+			return places[directory] = place;
+		}
+		
+		string[]? foreign = null;
+		
+		bool IsNotOwn(string path)
+		{
+			foreign ??= BothForms([..notOwn.Where(directory => directory.Length > 0)]);
+			
+			foreach(var directory in foreign.AsSpan())
+				if(IsUnderDirectory(path, directory))
+					return true;
+			
+			return false;
 		}
 		
 		foreach(var usedFile in usedFiles) {
@@ -182,23 +218,49 @@ internal sealed partial class SecurityBoundary
 			}
 			
 			// Inside a root, the roots answer for it, links included.
-			if(!seen.Add(path) || roots.Exists(root => IsUnderDirectory(path, root)) || SharedWithARoot(path) is not { } shared)
+			if(!seen.Add(path) || roots.Exists(root => IsUnderDirectory(path, root)))
 				continue;
 			
-			if(ResolveLinks(path) is not { } resolved)
+			if(Path.GetDirectoryName(path) is not { Length: > 0 } directory || PlaceOf(directory) is not var (resolvedDirectory, linked))
 				continue;
+			
+			var resolved = Path.Combine(resolvedDirectory, Path.GetFileName(path));
+			
+			try {
+				
+				// The entry itself: one that is not there throws, and a link is seen as a link.
+				var attributes = File.GetAttributes(path);
+				
+				if(attributes.HasFlag(FileAttributes.Directory))
+					continue;
+				
+				if(attributes.HasFlag(FileAttributes.ReparsePoint)) {
+					
+					if(ResolveLinks(path) is not { } led)
+						continue;
+					
+					resolved = led;
+					linked   = true;
+				}
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
+				continue;
+			}
 			
 			// A link above the shared directory is where the user put things (#330). One on the way
 			// down from it can lead anywhere, and is followed only into a root, as a link inside a
 			// root is (#322).
-			if(HasLinkBelowRoot(path, shared) && !anchors.Any(anchor => IsUnderDirectory(resolved, anchor)))
+			if(linked && !anchors.Any(anchor => IsUnderDirectory(resolved, anchor)))
+				continue;
+			
+			if(IsNotOwn(path) || IsNotOwn(resolved))
 				continue;
 			
 			files[path] = resolved;
 			files.TryAdd(resolved, resolved);
 		}
 		
-		return new([..roots], [..refused], files);
+		return new([..roots], [..refused], files.Count > 0 ? files : noFiles);
 	}
 
 	// The deepest directory that holds both the path and the directory, or null when they share none.
@@ -211,33 +273,31 @@ internal sealed partial class SecurityBoundary
 		return null;
 	}
 
-	// Whether a directory on the way from the shared one down to the file has a name of
-	// notAuthoredNames. The file's own name is not looked at.
-	static bool IsBelowNotAuthored(string path, string shared)
+	// Whether the directory, or one on the way down to it from the shared one, has a name of
+	// notAuthoredNames.
+	static bool IsBelowNotAuthored(string directory, string shared)
 	{
-		if(Path.GetDirectoryName(path) is not { } directory || directory.Length <= shared.Length)
+		if(directory.Length <= shared.Length)
 			return false;
 		
-		foreach(var segment in directory.AsSpan(shared.Length).Split(Path.DirectorySeparatorChar))
+		var below = directory.AsSpan(shared.Length);
+		
+		foreach(var segment in below.Split(Path.DirectorySeparatorChar))
 			foreach(var name in notAuthoredNames.AsSpan())
-				if(directory.AsSpan(shared.Length)[segment].Equals(name, StringComparison.OrdinalIgnoreCase))
+				if(below[segment].Equals(name, StringComparison.OrdinalIgnoreCase))
 					return true;
 		
 		return false;
 	}
 	
 	/// <summary>Takes what <see cref="Plan"/> worked out as trusted.</summary>
-	public void Adopt(Trust plan)
-	{
-		allowedRoots = plan.Roots;
-		allowedFiles = plan.Files.Count > 0 ? plan.Files : noFiles;
-	}
-
+	public void Adopt(Trust plan) => trusted = plan;
+	
 	// Whether the path is one of the trusted files and still leads where it led when it was trusted:
 	// a link put at that name since then, or pointed elsewhere, is not what was trusted.
-	string? TrustedFile(string normalized)
-		=> allowedFiles is { Count: > 0 } files
-		&& files.TryGetValue(normalized, out var led)
+	static string? TrustedFile(Trust trust, string normalized)
+		=> trust.Files.Count > 0
+		&& trust.Files.TryGetValue(normalized, out var led)
 		&& ResolveLinks(normalized) is { } resolved
 		&& PathComparer.Equals(resolved, led) ? resolved : null
 	;
@@ -307,18 +367,20 @@ internal sealed partial class SecurityBoundary
 			return false;
 		}
 		
-		foreach(var root in allowedRoots.AsSpan()) {
+		var trust = trusted;
+		
+		foreach(var root in trust.Roots.AsSpan()) {
 			
 			if(!IsUnderDirectory(normalized, root))
 				continue;
 			
 			// The common case, and the cheap one: no link on the way, nothing to resolve.
-			if(!HasLinkBelowRoot(normalized, root) || ResolvesInsideARoot(normalized))
+			if(!HasLinkBelowRoot(normalized, root) || ResolvesInsideARoot(trust.Roots, normalized))
 				
 				return true;
 		}
 		
-		return TrustedFile(normalized) is not null;
+		return TrustedFile(trust, normalized) is not null;
 	}
 	
 	/// <summary>
@@ -334,15 +396,15 @@ internal sealed partial class SecurityBoundary
 	///         directory) is treated as leading out.
 	///     </para>
 	/// </summary>
-	bool ResolvesInsideARoot(string path)
-		=> ResolveLinks(path) is { } resolved && IsInsideAResolvedRoot(resolved)
+	static bool ResolvesInsideARoot(string[] roots, string path)
+		=> ResolveLinks(path) is { } resolved && IsInsideAResolvedRoot(roots, resolved)
 	;
 	
 	// Whether a path that has already been resolved is inside a trusted root, the root's own
 	// location resolved the same way.
-	bool IsInsideAResolvedRoot(string resolved)
+	static bool IsInsideAResolvedRoot(string[] roots, string resolved)
 	{
-		foreach(var root in allowedRoots.AsSpan())
+		foreach(var root in roots.AsSpan())
 			if(ResolveLinks(root) is { } resolvedRoot && IsUnderDirectory(resolved, resolvedRoot))
 				
 				return true;
@@ -376,12 +438,14 @@ internal sealed partial class SecurityBoundary
 		
 		// The same first condition as IsPathAllowed: the path as written is under a root. Only
 		// then does where it leads matter.
-		foreach(var root in allowedRoots.AsSpan())
+		var trust = trusted;
+		
+		foreach(var root in trust.Roots.AsSpan())
 			if(IsUnderDirectory(normalized, root))
 				
-				return ResolveLinks(normalized) is { } resolved && IsInsideAResolvedRoot(resolved) ? resolved : null;
+				return ResolveLinks(normalized) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved) ? resolved : null;
 		
-		return TrustedFile(normalized);
+		return TrustedFile(trust, normalized);
 	}
 	
 	/// <summary>

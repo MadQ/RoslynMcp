@@ -18,8 +18,10 @@ using System.Text.Json.Nodes;
 ///     </para>
 ///     <para>
 ///         What must stay refused is next to what is trusted in every case: a file beside a
-///         trusted one, a new file in that folder, a linked source file below a package folder, and
-///         a trusted file that has since become a link to somewhere else.
+///         trusted one, a new file in that folder, a linked source file below a package folder (one
+///         told by its name, <c>repo/packages</c>, and one told by what the project references from
+///         it, <c>pkgs</c>), a file an item names that does not exist, and a trusted file that has
+///         since become a link to somewhere else.
 ///     </para>
 ///     <para>The tests hand their state on, in order: run the group whole.</para>
 /// </summary>
@@ -42,6 +44,8 @@ static class TrustedFileTests
 			+ "<Compile Include=\"../../shared/Common.cs\" Link=\"Common.cs\" />"
 			+ "<Compile Include=\"../../shared/Swapped.cs\" Link=\"Swapped.cs\" />"
 			+ "<Compile Include=\"../../packages/Vendored/Vendored.cs\" Link=\"Vendored.cs\" />"
+			+ "<Compile Include=\"../../../pkgs/fake.analyzers/1.0.0/contentFiles/cs/any/Content.cs\" Link=\"Content.cs\" />"
+			+ "<Analyzer Include=\"../../../pkgs/fake.analyzers/1.0.0/analyzers/dotnet/cs/Fake.Analyzers.dll\" />"
 			+ "</ItemGroup></Project>\n");
 		
 		fx.Write("lib/Lib/TrustedLib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
@@ -56,6 +60,15 @@ static class TrustedFileTests
 		var beside   = fx.Write("repo/shared/Beside.txt", "beside a trusted file\n");
 		var vendored = fx.Write("repo/packages/Vendored/Vendored.cs", "public class VendoredThing { }\n");
 		var target   = fx.Write("elsewhere/Target.cs", "public class ElsewhereThing { }\n");
+		var missing  = fx.PathOf("repo/shared/Missing.cs");
+		
+		// A package folder beside the repositories, under a name that says nothing: the layout of an
+		// extracted package, with the file NuGet writes into one. The assembly is never loaded, so
+		// what it holds does not matter; that the project references it is how the folder is known.
+		var content = fx.Write("pkgs/fake.analyzers/1.0.0/contentFiles/cs/any/Content.cs", "public class ContentThing { }\n");
+		
+		fx.Write("pkgs/fake.analyzers/1.0.0/.nupkg.metadata", "{ \"version\": 2 }\n");
+		fx.Write("pkgs/fake.analyzers/1.0.0/analyzers/dotnet/cs/Fake.Analyzers.dll", "not an assembly\n");
 		
 		fx.Write("repo/src/App/Uses.cs", "public class Uses\n{\n\tpublic CommonThing Thing = new();\n}\n");
 		fx.Write("lib/Lib/LibThing.cs", "public class LibThing { }\n");
@@ -69,6 +82,14 @@ static class TrustedFileTests
 		
 		static string? ErrorOf(JsonNode? answer) => answer is null ? "no result" : answer["error"]?.GetValue<string>();
 		
+		// The boundary's answer, and not whatever else can go wrong with a call: a path outside it is
+		// a file that is not there for the tools that read or edit one, and a path that is not
+		// accessible for the one that creates one.
+		static bool Refused(JsonNode? answer)
+			=> ErrorOf(answer) is { } error
+			&& (error.Contains("not found", StringComparison.OrdinalIgnoreCase) || error.Contains("not accessible", StringComparison.OrdinalIgnoreCase))
+		;
+		
 		// One property of one project, and where the answer says it is set.
 		async Task<(string? Value, string Files, string Raw)> Evaluate(string projectFile, string property)
 		{
@@ -79,6 +100,8 @@ static class TrustedFileTests
 			
 			return (asked?["value"]?.GetValue<string>(), files, info?.ToJsonString() ?? "no result");
 		}
+		
+		var linked = false;
 		
 		var tests = new List<TestCase> {
 			
@@ -108,19 +131,19 @@ static class TrustedFileTests
 			// The folder of a trusted file is not trusted: what is trusted is the path the build names.
 			new("trusted files: a file beside a trusted one, and a new file there, stay refused", async () =>
 			{
-				if(ErrorOf(await Read(beside)) is null)
+				if(await Read(beside) is var read && !Refused(read))
 					
-					return (false, "FAIL  (a file beside a linked source file was read)");
+					return (false, $"FAIL  (a file beside a linked source file was not refused for a read: {read?.ToJsonString()})");
 				
-				if(ErrorOf(await Replace(beside, "beside", "changed")) is null || File.ReadAllText(beside).Contains("changed"))
+				if(await Replace(beside, "beside", "changed") is var edit && !Refused(edit) || File.ReadAllText(beside).Contains("changed"))
 					
-					return (false, "FAIL  (a file beside a linked source file was edited)");
+					return (false, "FAIL  (a file beside a linked source file was not refused for an edit)");
 				
 				var planted = fx.PathOf("repo/shared/Planted.cs");
 				var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = planted, content = "class Planted { }\n", createNew = true, projectPath = solution });
 				
-				return ErrorOf(written) is null || File.Exists(planted)
-					? (false, $"FAIL  (a file was created beside a linked source file: {written?.ToJsonString()})")
+				return !Refused(written) || File.Exists(planted)
+					? (false, $"FAIL  (creating a file beside a linked source file was not refused: {written?.ToJsonString()})")
 					: (true, "PASS  (read, edit and create all refused)");
 			}),
 			
@@ -130,8 +153,20 @@ static class TrustedFileTests
 			{
 				var edited = await Replace(vendored, "VendoredThing", "VendoredChanged");
 				
-				return ErrorOf(edited) is null || File.ReadAllText(vendored).Contains("VendoredChanged")
-					? (false, $"FAIL  (a file below a directory named packages was edited: {edited?.ToJsonString()})")
+				return !Refused(edited) || File.ReadAllText(vendored).Contains("VendoredChanged")
+					? (false, $"FAIL  (a file below a directory named packages was not refused: {edited?.ToJsonString()})")
+					: (true, "PASS  (refused)");
+			}),
+			
+			// The same file under a name that says nothing. The folder shares the fixture's directory with
+			// the workspace, as a package folder next to the repositories does, and is known for what it
+			// is by the analyzer the project references from it.
+			new("trusted files: a source file from a package folder the project references is not edited", async () =>
+			{
+				var edited = await Replace(content, "ContentThing", "ContentChanged");
+				
+				return !Refused(edited) || File.ReadAllText(content).Contains("ContentChanged")
+					? (false, $"FAIL  (a source file of a package was not refused: {edited?.ToJsonString()})")
 					: (true, "PASS  (refused)");
 			}),
 			
@@ -182,6 +217,12 @@ static class TrustedFileTests
 			{
 				var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
 				
+				// The control: a project that declares no package anywhere. Where it is listed too, the
+				// SDK resolved no reference without an assets file, and every project is listed for that.
+				if(drift?["projects_not_restored"] is JsonArray listed && listed.Any(name => name?.GetValue<string>().Contains("TrustedApp") == true))
+					
+					return Skip.NotApplicable("this SDK resolves no references for a project that was never restored, so a declared package decides nothing");
+				
 				return drift?["projects_not_restored"] is JsonArray names && names.Any(name => name?.GetValue<string>().Contains("TrustedLib") == true)
 					? (true, "PASS  (projects_not_restored names it)")
 					: (false, $"FAIL  (projects_not_restored does not name TrustedLib: {drift?.ToJsonString() ?? "no result"})");
@@ -202,15 +243,15 @@ static class TrustedFileTests
 					: (false, "FAIL  (an edit answered without an error, and the file is unchanged)");
 			}),
 			
-			// Last: the linked file is put out of order for the workspace. A trusted file is the path
-			// and where it led. A link put at that path afterwards leads somewhere nobody trusted, now
-			// and after any reload, since a link on the way to a trusted file is followed only into a
-			// trusted directory.
+			// From here on the linked file is out of order for the workspace. A trusted file is the path
+			// and where it led: a link put at that path afterwards leads somewhere nobody trusted.
 			new("trusted files: a trusted file replaced by a link to somewhere else is refused", async () =>
 			{
 				try {
 					File.Delete(swapped);
 					File.CreateSymbolicLink(swapped, target);
+					
+					linked = true;
 				}
 				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 					
@@ -219,19 +260,46 @@ static class TrustedFileTests
 				
 				var edited = await Replace(swapped, "ElsewhereThing", "ReachedThing");
 				
-				if(ErrorOf(edited) is null || File.ReadAllText(target).Contains("ReachedThing"))
+				return !Refused(edited) || File.ReadAllText(target).Contains("ReachedThing")
+					? (false, $"FAIL  (the edit went through the link: {edited?.ToJsonString()})")
+					: (true, "PASS  (refused)");
+			}),
+			
+			// An item in a project file names what it likes, and the project file is inside the root,
+			// where an agent may write. The item is added through the server, which flags the reload the
+			// lookup then runs, so what is trusted is planned again: for the file that is not there, and
+			// for the link of the test above, which is followed only into a trusted directory.
+			new("trusted files: a file an item names that is not there cannot be created, after a reload", async () =>
+			{
+				var added = await Replace(app, "</ItemGroup>", "<Compile Include=\"../../shared/Missing.cs\" Link=\"Missing.cs\" /></ItemGroup>");
+				
+				if(ErrorOf(added) is { } addError)
 					
-					return (false, $"FAIL  (the edit went through the link: {edited?.ToJsonString()})");
+					return (false, $"FAIL  (the item could not be added: {addError})");
 				
-				// A reload plans the trusted files again, from a workspace that still names the path.
-				await ctx.CallToolJsonAsync("roslyn_reload", new { });
-				await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = solution });
+				// Runs the reload.
+				await ctx.CallToolJsonAsync("roslyn_get_symbol_definition", new { symbolName = "LibThing", projectPath = solution });
 				
-				edited = await Replace(swapped, "ElsewhereThing", "ReachedThing");
+				var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = missing, content = "class Missing { }\n", createNew = true, projectPath = solution });
 				
-				return ErrorOf(edited) is null || File.ReadAllText(target).Contains("ReachedThing")
-					? (false, $"FAIL  (after a new load the edit went through the link: {edited?.ToJsonString()})")
-					: (true, "PASS  (refused before and after a new load)");
+				if(!Refused(written) || File.Exists(missing))
+					
+					return (false, $"FAIL  (the file the item names was created: {written?.ToJsonString()})");
+				
+				// The trusted files were planned again, or the test shows nothing of the reload.
+				if(ErrorOf(await Read(repoProps)) is { } stillTrusted)
+					
+					return (false, $"FAIL  (a props file trusted before the reload is refused after it: {stillTrusted})");
+				
+				if(!linked)
+					
+					return (true, "PASS  (not created; the link of the test before could not be made here)");
+				
+				var edited = await Replace(swapped, "ElsewhereThing", "ReachedThing");
+				
+				return !Refused(edited) || File.ReadAllText(target).Contains("ReachedThing")
+					? (false, $"FAIL  (after the reload the edit went through the link: {edited?.ToJsonString()})")
+					: (true, "PASS  (not created, and the link still refused)");
 			}),
 		};
 		

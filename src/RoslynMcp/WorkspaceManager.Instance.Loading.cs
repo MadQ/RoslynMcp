@@ -179,7 +179,7 @@ internal sealed partial class WorkspaceManager
 			{
 				var trusting = new SecurityBoundary(rootPath);
 				
-				trusting.TrustProjects(solution.Projects.Select(project => project.FilePath).OfType<string>(), FilesUsedBy(solution));
+				trusting.TrustProjects(solution.Projects.Select(project => project.FilePath).OfType<string>(), FilesUsedBy(solution), NotOwnDirectories(solution));
 				
 				return trusting;
 			}

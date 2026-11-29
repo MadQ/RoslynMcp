@@ -329,7 +329,7 @@ internal sealed partial class WorkspaceManager
 			
 			// Out here for the same reason: a link on the way to a project directory or to a file
 			// the build uses is followed.
-			var newTrust = Boundary.Plan(newProjectMap.Keys, FilesUsedBy(newWorkspace.CurrentSolution));
+			var newTrust = Boundary.Plan(newProjectMap.Keys, FilesUsedBy(newWorkspace.CurrentSolution), NotOwnDirectories(newWorkspace.CurrentSolution));
 
 			Workspace? oldWorkspace = null;
 			int        projectCount = 0;
