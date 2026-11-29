@@ -134,18 +134,32 @@ internal sealed partial class SecurityBoundary
 	// of a root.
 	static bool IsNarrow(string directory)
 	{
-		if(IsDangerousProjectPath(directory) || homeDirectory.Length > 0 && IsUnderDirectory(homeDirectory, directory))
+		if(IsDriveRoot(directory))
 			
 			return false;
 		
-		foreach(var system in systemDirectories.AsSpan())
-			if(IsUnderDirectory(system, directory))
+		foreach(var home in homeForms.AsSpan())
+			if(IsUnderDirectory(home, directory))
+				return false;
+		
+		foreach(var system in systemForms.AsSpan())
+			if(IsUnderDirectory(directory, system) || IsUnderDirectory(system, directory))
 				return false;
 		
 		return true;
 	}
 	
 	static readonly string homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+	
+	// The home and system directories as the platform names them and as they resolve. A project
+	// directory is judged in both forms, so what it is compared with has to be in both too: on
+	// macOS /etc is a link to /private/etc, and a home directory can lie behind a linked /home,
+	// where a directory that leads there resolved to a path equal to neither name.
+	static readonly string[] homeForms   = BothForms(homeDirectory.Length > 0 ? [homeDirectory] : []);
+	static readonly string[] systemForms = BothForms(systemDirectories);
+	
+	static string[] BothForms(string[] directories)
+		=> [..directories.Concat(directories.Select(ResolveLinks).OfType<string>()).Distinct(PathComparer)];
 	
 	/// <summary>
 	///     Returns true if <paramref name="requestedPath"/> is accessible within this workspace's
