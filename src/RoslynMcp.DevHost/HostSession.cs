@@ -268,7 +268,8 @@ sealed class HostSession(DevHome home, HostLog log, IReadOnlyList<string> argume
 	
 	/// <summary>
 	///     The current server exited by itself: a crash, or a kill from outside. The host exits with the
-	///     same code, so the client restarts what it started, as it does without a host. The one exception
+	///     same code, so the client sees the failure it would see without a host, and with 1 where the code
+	///     reads 0: such an exit is never a clean one (#564). The one exception
 	///     is a server that never answered <c>initialize</c>: a build that does not run would fail every
 	///     new session, so the last good build takes its place once.
 	/// </summary>
@@ -309,8 +310,20 @@ sealed class HostSession(DevHome home, HostLog log, IReadOnlyList<string> argume
 				return;
 			}
 			
-			log.Write($"Build {source.Build} (pid {source.Id}) exited with code {code}; the host exits with it.");
-			ended.TrySetResult(code);
+			// No server ends by itself while the host keeps it (#554): one exits on its own only when its stdin
+			// closes, and that is the host closing it, which returned above. So this exit is a failure whatever
+			// its code. On Linux .NET reads a server killed with SIGKILL as exit code 0 now and then (5 of 40
+			// runs, #564), and the host then ended with success, which a client takes for a clean shutdown.
+			if(code == 0) {
+				
+				log.Write($"Build {source.Build} (pid {source.Id}) exited with code 0 although the host did not stop it; the host exits with 1.");
+				ended.TrySetResult(1);
+			}
+			else {
+				
+				log.Write($"Build {source.Build} (pid {source.Id}) exited with code {code}; the host exits with it.");
+				ended.TrySetResult(code);
+			}
 		}
 		finally {
 			toServer.Release();
