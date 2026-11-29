@@ -436,7 +436,7 @@ internal sealed partial class WorkspaceManager
 			}
 			
 			Boundary = new(rootPath);
-			LogTrust(Boundary.TrustProjects(projectMap.Keys, FilesUsedBy(workspace.CurrentSolution), NotOwnDirectories(workspace.CurrentSolution)));
+			LogTrust(Boundary.TrustProjects(projectMap.Keys, FilesUsedBy(workspace.CurrentSolution), NotOwn(workspace.CurrentSolution)));
 			
 			MarkSynced();
 		}
@@ -486,22 +486,72 @@ internal sealed partial class WorkspaceManager
 		;
 		
 		/// <summary>
-		///     The directories whose files are not the user's, wherever they lie (#568): the boundary
-		///     trusts no single file below one. Read off what <paramref name="solution"/> itself
-		///     references, so no install location has to be known and no file is read: the
-		///     SDK is where the framework's reference assemblies are (<c>…/packs/…</c>), a package
-		///     folder is what lies three levels above a package's <c>lib</c>, <c>ref</c> or
-		///     <c>analyzers</c> directory (<c>folder/id/version/lib</c>, the version being what tells
-		///     that layout from a <c>lib</c> folder of the user's own), and a project's intermediate
-		///     output is where its assembly is compiled to. With the server's own runtime and the
-		///     configured package cache, for a solution that references neither yet. Enumerated only
-		///     when the boundary asks.
+		///     Says of a path that it is not the user's, wherever it lies (#568): the boundary trusts no
+		///     such file by itself. Two questions. Whether the path is below a directory of the toolchain,
+		///     read off what <paramref name="solution"/> itself references, so that no install location
+		///     has to be known: the SDK is where the framework's reference assemblies are
+		///     (<c>…/packs/…</c>), a package folder is what lies three levels above a package's
+		///     <c>lib</c>, <c>ref</c> or <c>analyzers</c> directory, and a project's intermediate output
+		///     is where its assembly is compiled to; with the server's own runtime and the configured
+		///     package cache, for a solution that references neither yet. And whether the file itself lies
+		///     in an extracted package, since a package of source files alone is referenced by no
+		///     assembly, and a load that lost its references names no folder at all.
+		///     <para>Nothing is worked out before the first path is asked about.</para>
 		/// </summary>
-		static IEnumerable<string> NotOwnDirectories(Solution solution)
+		static Func<string, bool> NotOwn(Solution solution)
 		{
-			// An iterator, so that nothing below runs for a workspace with no file to judge.
-			foreach(var directory in FindNotOwnDirectories(solution))
-				yield return directory;
+			string[]? directories = null;
+			var       inPackage   = new Dictionary<string, bool>(SecurityBoundary.PathComparer);
+			
+			return path => {
+				
+				// As written and as they resolve: the boundary asks about a path in both forms.
+				directories ??= [..FindNotOwnDirectories(solution)
+					.SelectMany(directory => (string?[]) [directory, SecurityBoundary.ResolveLinks(directory)])
+					.OfType<string>()
+					.Distinct(SecurityBoundary.PathComparer)];
+				
+				foreach(var directory in directories.AsSpan())
+					if(SecurityBoundary.IsUnderDirectory(path, directory))
+						return true;
+				
+				if(Path.GetDirectoryName(path) is not { Length: > 0 } parent)
+					return false;
+				
+				// Per directory: a folder of linked files is many files in one.
+				if(!inPackage.TryGetValue(parent, out var answer))
+					inPackage[parent] = answer = IsInExtractedPackage(parent);
+				
+				return answer;
+			};
+		}
+
+		// Whether the directory, or one of the few above it, is where NuGet extracted a package: it then
+		// holds the file NuGet writes there, or the package's nuspec under the name of the directory above
+		// (folder/id/version/id.nuspec).
+		static bool IsInExtractedPackage(string directory)
+		{
+			try {
+				for(var levels = 0; levels < 8 && Path.GetDirectoryName(directory) is { Length: > 0 } above; levels++, directory = above)
+					if(File.Exists(Path.Combine(directory, ".nupkg.metadata")) || File.Exists(Path.Combine(directory, Path.GetFileName(above) + ".nuspec")))
+						return true;
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) { }
+			
+			return false;
+		}
+
+		// Whether the directory is an installation of .NET, by what every one holds: the host. A directory
+		// three levels above the runtime is anything at all for a server published with its own runtime,
+		// and a repository can have folders named packs and shared.
+		static bool IsDotnetRoot(string? directory)
+		{
+			try {
+				return directory is { Length: > 0 } && File.Exists(Path.Combine(directory, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) {
+				return false;
+			}
 		}
 		
 		static List<string> FindNotOwnDirectories(Solution solution)
@@ -514,12 +564,19 @@ internal sealed partial class WorkspaceManager
 					found.Add(directory);
 			}
 			
-			try {
-				Add(Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..")));
-				Add(Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } dotnetRoot ? Path.GetFullPath(dotnetRoot) : null);
-				Add(Path.GetFullPath(NuGetPackageLocator.Root));
+			// Each on its own: a DOTNET_ROOT that is no path must not cost the package cache.
+			void AddFrom(Func<string?> source, bool dotnet)
+			{
+				try {
+					if(source() is { Length: > 0 } directory && Path.GetFullPath(directory) is var full && (!dotnet || IsDotnetRoot(full)))
+						Add(full);
+				}
+				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
 			}
-			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+			
+			AddFrom(() => Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."), dotnet: true);
+			AddFrom(() => Environment.GetEnvironmentVariable("DOTNET_ROOT"), dotnet: true);
+			AddFrom(() => NuGetPackageLocator.Root, dotnet: false);
 			
 			foreach(var project in solution.Projects) {
 				
@@ -548,10 +605,10 @@ internal sealed partial class WorkspaceManager
 				
 				var name = Path.GetFileName(directory.AsSpan());
 				
-				// Beside the SDKs or the shared runtimes: a folder of the user's own can have the name.
+				// A folder of the user's own can have the name.
 				if(name.Equals("packs", StringComparison.OrdinalIgnoreCase)
 				&& Path.GetDirectoryName(directory) is { } root
-				&& (Directory.Exists(Path.Combine(root, "sdk")) || Directory.Exists(Path.Combine(root, "shared"))))
+				&& IsDotnetRoot(root))
 					
 					return root;
 				

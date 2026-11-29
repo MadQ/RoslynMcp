@@ -94,7 +94,7 @@ internal sealed partial class SecurityBoundary
 	///     Called again after every reload with what the workspace then holds: a project or file that
 	///     was added is trusted from then on, and one that is gone no longer is.
 	/// </summary>
-	public Trust TrustProjects(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles, IEnumerable<string> notOwn)
+	public Trust TrustProjects(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles, Func<string, bool> notOwn)
 	{
 		var plan = Plan(projectFiles, usedFiles, notOwn);
 		
@@ -121,17 +121,17 @@ internal sealed partial class SecurityBoundary
 	///     <para>
 	///         That rule knows nothing of where a toolchain is, and one can sit beside the workspace
 	///         below an ordinary directory: the tools folder of a build agent, a package folder next
-	///         to the repositories. So <paramref name="notOwn"/> names the directories that are not
-	///         the user's whatever they share with the workspace (the SDK, the package folders, the
-	///         intermediate output of each project), and nothing below one is trusted. Asked for only
-	///         when a file has passed everything else.
+	///         to the repositories. So <paramref name="notOwn"/> says of a path that it is not the
+	///         user's whatever it shares with the workspace (a file of the SDK, of a package, of a
+	///         project's intermediate output), and such a file is not trusted. Asked only of a file
+	///         that has passed everything else, as it is written and as it resolves.
 	///     </para>
 	///     <para>
 	///         A file that is not there is not trusted: an item added to a project file names what it
 	///         likes, and a path that names nothing would otherwise be a place to create a file in.
 	///     </para>
 	/// </summary>
-	public Trust Plan(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles, IEnumerable<string> notOwn)
+	public Trust Plan(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles, Func<string, bool> notOwn)
 	{
 		var roots   = new List<string> { workspaceRoot };
 		var refused = new List<string>();
@@ -188,22 +188,9 @@ internal sealed partial class SecurityBoundary
 				return place;
 			
 			if(SharedWithARoot(directory) is { } shared && ResolveLinks(directory) is { } resolved)
-				place = (resolved, HasLinkBelowRoot(directory, shared));
+				place = (resolved, HasLinkBelowRoot(directory, shared) && !LeadsToItself(directory, shared, resolved));
 			
 			return places[directory] = place;
-		}
-		
-		string[]? foreign = null;
-		
-		bool IsNotOwn(string path)
-		{
-			foreign ??= BothForms([..notOwn.Where(directory => directory.Length > 0)]);
-			
-			foreach(var directory in foreign.AsSpan())
-				if(IsUnderDirectory(path, directory))
-					return true;
-			
-			return false;
 		}
 		
 		foreach(var usedFile in usedFiles) {
@@ -239,8 +226,13 @@ internal sealed partial class SecurityBoundary
 					if(ResolveLinks(path) is not { } led)
 						continue;
 					
-					resolved = led;
-					linked   = true;
+					// Not every reparse point is a link: a file a sync client has not fetched yet, a
+					// deduplicated one. Those lead to themselves.
+					if(!PathComparer.Equals(led, resolved)) {
+						
+						resolved = led;
+						linked   = true;
+					}
 				}
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
@@ -253,7 +245,7 @@ internal sealed partial class SecurityBoundary
 			if(linked && !anchors.Any(anchor => IsUnderDirectory(resolved, anchor)))
 				continue;
 			
-			if(IsNotOwn(path) || IsNotOwn(resolved))
+			if(notOwn(path) || !PathComparer.Equals(resolved, path) && notOwn(resolved))
 				continue;
 			
 			files[path] = resolved;
@@ -263,6 +255,13 @@ internal sealed partial class SecurityBoundary
 		return new([..roots], [..refused], files.Count > 0 ? files : noFiles);
 	}
 
+	// Whether the reparse points on the way down from the shared directory lead nowhere else: the
+	// directory resolves to where the shared one resolves, with the same names below it.
+	static bool LeadsToItself(string directory, string shared, string resolved)
+		=> ResolveLinks(shared) is { } resolvedShared
+		&& PathComparer.Equals(Path.Combine(resolvedShared, Path.GetRelativePath(shared, directory)), resolved)
+	;
+	
 	// The deepest directory that holds both the path and the directory, or null when they share none.
 	static string? SharedDirectory(string path, string directory)
 	{

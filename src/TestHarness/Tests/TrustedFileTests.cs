@@ -46,6 +46,8 @@ static class TrustedFileTests
 			+ "<Compile Include=\"../../packages/Vendored/Vendored.cs\" Link=\"Vendored.cs\" />"
 			+ "<Compile Include=\"../../../pkgs/fake.analyzers/1.0.0/contentFiles/cs/any/Content.cs\" Link=\"Content.cs\" />"
 			+ "<Analyzer Include=\"../../../pkgs/fake.analyzers/1.0.0/analyzers/dotnet/cs/Fake.Analyzers.dll\" />"
+			+ "<Compile Include=\"../../../sources/source.only/2.0.0/contentFiles/cs/any/SourceOnly.cs\" Link=\"SourceOnly.cs\" />"
+			+ "<Compile Include=\"../../../own/Own.cs\" Link=\"Own.cs\" />"
 			+ "</ItemGroup></Project>\n");
 		
 		fx.Write("lib/Lib/TrustedLib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
@@ -69,6 +71,17 @@ static class TrustedFileTests
 		
 		fx.Write("pkgs/fake.analyzers/1.0.0/.nupkg.metadata", "{ \"version\": 2 }\n");
 		fx.Write("pkgs/fake.analyzers/1.0.0/analyzers/dotnet/cs/Fake.Analyzers.dll", "not an assembly\n");
+		
+		// A package of source files alone: no assembly of it is referenced, so nothing but the file
+		// itself says that it lies in a package.
+		var sourceOnly = fx.Write("sources/source.only/2.0.0/contentFiles/cs/any/SourceOnly.cs", "public class SourceOnlyThing { }\n");
+		
+		fx.Write("sources/source.only/2.0.0/source.only.nuspec", "<package />\n");
+		
+		// The control for both: a folder of the user's own beside the package folder, which shares
+		// with the workspace exactly what the package folder shares, and no more.
+		var own   = fx.Write("own/Own.cs", "public class OwnThing { }\n");
+		var added = fx.Write("repo/shared/Added.cs", "public class AddedLater { }\n");
 		
 		fx.Write("repo/src/App/Uses.cs", "public class Uses\n{\n\tpublic CommonThing Thing = new();\n}\n");
 		fx.Write("lib/Lib/LibThing.cs", "public class LibThing { }\n");
@@ -165,8 +178,23 @@ static class TrustedFileTests
 			{
 				var edited = await Replace(content, "ContentThing", "ContentChanged");
 				
-				return !Refused(edited) || File.ReadAllText(content).Contains("ContentChanged")
-					? (false, $"FAIL  (a source file of a package was not refused: {edited?.ToJsonString()})")
+				if(!Refused(edited) || File.ReadAllText(content).Contains("ContentChanged"))
+					
+					return (false, $"FAIL  (a source file of a package was not refused: {edited?.ToJsonString()})");
+				
+				// Without this the refusal above could be the fixture's directory not counting as shared
+				// on this machine, and no rule about packages at all.
+				return ErrorOf(await Replace(own, "OwnThing", "OwnChanged")) is { } ownError
+					? (false, $"FAIL  (a linked file of the user's own beside the package folder was refused, so the refusal shows nothing: {ownError})")
+					: (true, "PASS  (the package's file refused, the user's own beside it edited)");
+			}),
+			
+			new("trusted files: a source file of a package that is referenced by no assembly is not edited", async () =>
+			{
+				var edited = await Replace(sourceOnly, "SourceOnlyThing", "SourceOnlyChanged");
+				
+				return !Refused(edited) || File.ReadAllText(sourceOnly).Contains("SourceOnlyChanged")
+					? (false, $"FAIL  (a source file of a source-only package was not refused: {edited?.ToJsonString()})")
 					: (true, "PASS  (refused)");
 			}),
 			
@@ -271,9 +299,16 @@ static class TrustedFileTests
 			// for the link of the test above, which is followed only into a trusted directory.
 			new("trusted files: a file an item names that is not there cannot be created, after a reload", async () =>
 			{
-				var added = await Replace(app, "</ItemGroup>", "<Compile Include=\"../../shared/Missing.cs\" Link=\"Missing.cs\" /></ItemGroup>");
+				// With an item for a file that is there and was no document before: that it can be
+				// edited afterwards is what shows that a new plan was adopted at all.
+				if(await Replace(added, "AddedLater", "AddedEarly") is var early && !Refused(early))
+					
+					return (false, $"FAIL  (a file no item names yet was not refused, so the test shows nothing: {early?.ToJsonString()})");
 				
-				if(ErrorOf(added) is { } addError)
+				var itemsAdded = await Replace(app, "</ItemGroup>",
+					"<Compile Include=\"../../shared/Missing.cs\" Link=\"Missing.cs\" /><Compile Include=\"../../shared/Added.cs\" Link=\"Added.cs\" /></ItemGroup>");
+				
+				if(ErrorOf(itemsAdded) is { } addError)
 					
 					return (false, $"FAIL  (the item could not be added: {addError})");
 				
@@ -286,10 +321,9 @@ static class TrustedFileTests
 					
 					return (false, $"FAIL  (the file the item names was created: {written?.ToJsonString()})");
 				
-				// The trusted files were planned again, or the test shows nothing of the reload.
-				if(ErrorOf(await Read(repoProps)) is { } stillTrusted)
+				if(ErrorOf(await Replace(added, "AddedLater", "AddedNow")) is { } notPlanned)
 					
-					return (false, $"FAIL  (a props file trusted before the reload is refused after it: {stillTrusted})");
+					return (false, $"FAIL  (the file the other new item names is still refused, so no new plan was adopted and the test shows nothing: {notPlanned})");
 				
 				if(!linked)
 					
