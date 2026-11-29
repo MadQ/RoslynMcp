@@ -82,6 +82,9 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 					continue;
 				}
 				
+				// Not paged: the caution goes on the call (a list of names in one workspace says it once).
+				NoteIncompleteLoad(references.Project);
+				
 				found++;
 				entries.Add(new(name) {
 					
@@ -163,11 +166,14 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			(allResults, declarations, symbolsSearched) = await CollectAsync([positional], solution, rootPath, cancellationToken);
 		}
 		
+		// In the page shape, so that a later page cut from the kept result says it too.
+		var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
+		
 		if(allResults.Length == 0)
 			
-			return scope.Outcome("no references", new FindReferencesResult(0, symbolsSearched, skip, take, [], null, false) { Declarations = declarations, Caution = AdhocCaution(projectPath) });
+			return scope.Outcome("no references", new FindReferencesResult(0, symbolsSearched, skip, take, [], null, false) { Declarations = declarations, Caution = caution });
 		
-		var shape  = PageShape(symbolsSearched, declarations, AdhocCaution(projectPath));
+		var shape  = PageShape(symbolsSearched, declarations, caution);
 		var result = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		// How the page grouped, and what the same places took as file:line strings (#487).

@@ -178,6 +178,8 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		var token        = approvals.Register(solution, newSolution, diff, symbolKey, ApprovalWorkflow.Rename, fileRename, fileStates, workspaceBinding);
 		var preConfirmed = approvals.IsSessionApproved(symbolKey);
 		
+		NoteIncompleteLoad(projectPath, changes: true);
+		
 		return scope.Outcome("preview ready", new PreviewRenameResult(token, null,
 			preConfirmed
 				? $"Pre-confirmed. Call roslyn_apply_rename with token '{token}' and approval 'y' or 'session'."

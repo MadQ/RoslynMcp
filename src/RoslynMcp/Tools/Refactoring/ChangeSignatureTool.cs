@@ -162,6 +162,8 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 		)
 		;
 		
+		NoteIncompleteLoad(projectPath, changes: true);
+		
 		return scope.Outcome($"+{result.ParametersAdded.Length} param ({string.Join(", ", result.ParametersAdded)})", new ChangeSignatureResult(
 			Diff:               null,
 			Token:              token,

@@ -84,7 +84,9 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 			.ToArray()
 		;
 		
-		var shape  = PageShape(BuildCaution(projectPath));
+		// A symbol whose only uses are in a project that lost its references looks unused here. In the
+		// page shape, so that a later page cut from the kept result says it too.
+		var shape  = PageShape(JoinCautions(BuildCaution(projectPath), IncompleteLoadCaution(projectPath)));
 		var result = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		return scope.Outcome($"{result.Items.Length}/{result.Total} unused symbol(s)", shape(result));
