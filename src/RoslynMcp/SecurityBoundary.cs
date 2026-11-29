@@ -188,7 +188,7 @@ internal sealed partial class SecurityBoundary
 				return place;
 			
 			if(SharedWithARoot(directory) is { } shared && ResolveLinks(directory) is { } resolved)
-				place = (resolved, HasLinkBelowRoot(directory, shared) && !(CanExamineBelow(directory, shared) && LeadsToItself(directory, shared, resolved)));
+				place = (resolved, HasLinkBelowRoot(directory, shared));
 			
 			return places[directory] = place;
 		}
@@ -226,13 +226,11 @@ internal sealed partial class SecurityBoundary
 					if(ResolveLinks(path) is not { } led)
 						continue;
 					
-					// Not every reparse point is a link: a file a sync client has not fetched yet, a
-					// deduplicated one. Those lead to themselves.
-					if(!PathComparer.Equals(led, resolved)) {
-						
-						resolved = led;
-						linked   = true;
-					}
+					// Every reparse point counts, also one that seems to lead to itself (a file a
+					// sync client has not fetched yet): a link whose target cannot be read is kept
+					// as written by the resolution and looks the same, and that one leads anywhere.
+					resolved = led;
+					linked   = true;
 				}
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
@@ -253,40 +251,6 @@ internal sealed partial class SecurityBoundary
 		}
 		
 		return new([..roots], [..refused], files.Count > 0 ? files : noFiles);
-	}
-
-	// Whether the reparse points on the way down from the shared directory lead nowhere else: the
-	// directory resolves to where the shared one resolves, with the same names below it.
-	static bool LeadsToItself(string directory, string shared, string resolved)
-		=> ResolveLinks(shared) is { } resolvedShared
-		&& PathComparer.Equals(Path.Combine(resolvedShared, Path.GetRelativePath(shared, directory)), resolved)
-	;
-	
-	// Whether every directory on the way down from the root to the path could be looked at.
-	// HasLinkBelowRoot says "a link" for one that could not, and where it leads is then not known
-	// either: resolution keeps what it cannot read as written, which would read as a path that
-	// leads to itself. So "no link after all" is only said of a way that was seen whole.
-	static bool CanExamineBelow(string path, string root)
-	{
-		var rootLength = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length;
-		
-		try {
-			
-			for(var current = path; current.Length > rootLength; ) {
-				
-				File.GetAttributes(current);
-				
-				if(Path.GetDirectoryName(current) is not { } parent || parent.Length >= current.Length)
-					break;
-				
-				current = parent;
-			}
-			
-			return true;
-		}
-		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
-			return false;
-		}
 	}
 	
 	// The deepest directory that holds both the path and the directory, or null when they share none.
