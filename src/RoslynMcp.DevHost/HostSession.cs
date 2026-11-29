@@ -310,13 +310,14 @@ sealed class HostSession(DevHome home, HostLog log, IReadOnlyList<string> argume
 				return;
 			}
 			
-			// No server ends by itself while the host keeps it (#554): one exits on its own only when its stdin
-			// closes, and that is the host closing it, which returned above. So this exit is a failure whatever
-			// its code. On Linux .NET reads a server killed with SIGKILL as exit code 0 now and then (5 of 40
-			// runs, #564), and the host then ended with success, which a client takes for a clean shutdown.
+			// The host did not stop this server: a swap and a client that closes return above. No tool ends the
+			// server (#554), so what is left is a crash, a kill or a signal from outside (a Ctrl+C or SIGTERM to
+			// the process group ends it with 0), and a build that never answered and had no last good build to
+			// fall back on. None is the clean end a client would take a 0 for. On Linux .NET reads a server killed
+			// with SIGKILL as exit code 0 now and then (5 of 40 runs, #564), and the host then ended with success.
 			if(code == 0) {
 				
-				log.Write($"Build {source.Build} (pid {source.Id}) exited with code 0 although the host did not stop it; the host exits with 1.");
+				log.Write($"Build {source.Build} (pid {source.Id}) exited with code 0 although the host did not stop it (a crash, or a signal from outside); the host exits with 1.");
 				ended.TrySetResult(1);
 			}
 			else {
