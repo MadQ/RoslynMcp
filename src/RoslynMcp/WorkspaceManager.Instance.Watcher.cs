@@ -113,7 +113,7 @@ internal sealed partial class WorkspaceManager
 				
 				foreach(var path in paths) {
 					
-					if(edits.IsUnderExcludedDirectory(path))
+					if(edits.IsUnderExcludedDirectory(solution, path))
 						continue;
 					
 					try {

@@ -58,6 +58,15 @@ static class LoadHealthTests
 		w.Write("Probe.cs", Source);
 		v.Write("Probe.cs", Source);
 		
+		// Fixtures R and O (#548): O references R, which lies in a sibling directory, outside O's root.
+		var r = TestFixtures.NewMsBuildProject("LoadHealthR", extraProjectXml: ProjectXml
+			+ "<PropertyGroup><IntermediateOutputPath>$(MSBuildProjectDirectory).int/</IntermediateOutputPath></PropertyGroup>"
+			+ "<ItemGroup><EditorConfigFiles Include=\"obj/Extra.globalconfig\" /></ItemGroup>");
+		var o = TestFixtures.NewMsBuildProject("LoadHealthO", extraProjectXml: ProjectXml + $"<ItemGroup><ProjectReference Include=\"{r.Csproj}\" /></ItemGroup>");
+		
+		r.Write("Probe.cs", Source);
+		o.Write("Uses.cs", "public class Uses { public Probe P = new(); }\n");
+		
 		// Fixture S: a solution of projects that do not reference each other. Bad is blocked from its first
 		// load, Good is fine; Client/Common and Server/Common share a name, and Server/Common is blocked too.
 		// Health is a property of the workspace, but a broken project only makes the diagnostics of the
@@ -679,6 +688,58 @@ static class LoadHealthTests
 			}),
 		};
 		
+		// #548: a project the workspace references outside its root has its obj outside the root too, where
+		// the rule that leaves build output out did not reach. The generated analyzer config the load's own
+		// design-time build writes there was taken for an outside change by the catch-up scan, and every
+		// load was followed by a reload. Two files show the two rules: the generated config, which R's
+		// IntermediateOutputPath puts beside its directory as the artifacts layout does, so that only its
+		// name leaves it out, and a global config of the fixture's own in R's obj, which only the rule by
+		// directory leaves out. That one is written just before the load, inside the margin the scan takes
+		// off the load's start, so it counts as written since. Loaded here, not with the others, so that
+		// the load and the wait for its scan are this test's own.
+		tests.Add(new("load health: build output of a referenced project outside the root flags no reload", async () =>
+		{
+			r.Write("obj/Extra.globalconfig", "is_global = true\n");
+			
+			await o.WarmAsync(ctx);
+			
+			var oName    = Path.GetFileName(o.Dir);
+			var rName    = Path.GetFileName(r.Dir);
+			var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+			
+			// The watchers start after the load has answered, and the scan follows them.
+			while(true) {
+				
+				if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var started, out var startedFailure))
+					
+					return (false, startedFailure);
+				
+				if(started.Any(line => line.Contains("watch root(s) live") && line.Contains(oName)))
+					break;
+				
+				if(DateTime.UtcNow > deadline)
+					
+					return (false, "FAIL  (the watchers of fixture O did not start within 20 s)");
+				
+				await Task.Delay(250);
+			}
+			
+			// The scan, and the flush of what it queued after the debounce.
+			await Task.Delay(2000);
+			
+			if(!File.Exists(Path.Combine(r.Dir + ".int", "net10.0", "LoadHealthRFixture.GeneratedMSBuildEditorConfig.editorconfig")))
+				
+				return (false, "FAIL  (the load wrote no generated analyzer config for fixture R, so the fixture did not reproduce the case)");
+			
+			if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var log, out var logFailure))
+				
+				return (false, logFailure);
+			
+			return log.FirstOrDefault(line => line.Contains("Flagged (") && line.Contains(rName)) is { } wrong
+				? (false, $"FAIL  (a reload was flagged for build output outside the root: {wrong})")
+				: (true, "PASS  (the generated config beside the referenced project and a config in its obj, both written during the load; no reload flagged)");
+		}));
+		
 		return new TestGroup($"Load Health ({tests.Count} tests)", tests, Teardown: async () =>
 		{
 			blockedA?.Dispose();
@@ -695,6 +756,16 @@ static class LoadHealthTests
 			b.Dispose();
 			w.Dispose();
 			v.Dispose();
+			o.Dispose();
+			
+			// R's intermediate directory lies beside the fixture, where disposing the fixture does not reach.
+			try {
+				Directory.Delete(r.Dir + ".int", recursive: true);
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			}
+			
+			r.Dispose();
 			s.Dispose();
 		});
 	}
