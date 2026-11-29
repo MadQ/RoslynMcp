@@ -528,12 +528,15 @@ internal sealed partial class WorkspaceManager
 
 		// Whether the directory, or one of the few above it, is where NuGet extracted a package: it then
 		// holds the file NuGet writes there, or the package's nuspec under the name of the directory above
-		// (folder/id/version/id.nuspec).
+		// (folder/id/version/id.nuspec). The nuspec counts only in a directory named as a version is:
+		// a project that is packed with a nuspec keeps one named after the folder above too
+		// (Foo/Foo/Foo.nuspec), and its files are the user's own.
 		static bool IsInExtractedPackage(string directory)
 		{
 			try {
 				for(var levels = 0; levels < 8 && Path.GetDirectoryName(directory) is { Length: > 0 } above; levels++, directory = above)
-					if(File.Exists(Path.Combine(directory, ".nupkg.metadata")) || File.Exists(Path.Combine(directory, Path.GetFileName(above) + ".nuspec")))
+					if(File.Exists(Path.Combine(directory, ".nupkg.metadata"))
+					|| LooksLikeVersion(Path.GetFileName(directory.AsSpan())) && File.Exists(Path.Combine(directory, Path.GetFileName(above) + ".nuspec")))
 						return true;
 			}
 			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) { }
@@ -541,6 +544,9 @@ internal sealed partial class WorkspaceManager
 			return false;
 		}
 
+		// A directory name as a package version has it: 1.0.0, 10.0.0-preview.3.
+		static bool LooksLikeVersion(ReadOnlySpan<char> name) => name.Length > 2 && char.IsAsciiDigit(name[0]) && name.Contains('.');
+		
 		// Whether the directory is an installation of .NET, by what every one holds: the host. A directory
 		// three levels above the runtime is anything at all for a server published with its own runtime,
 		// and a repository can have folders named packs and shared.
@@ -619,7 +625,7 @@ internal sealed partial class WorkspaceManager
 				// folder of versioned assemblies checked in beside the code has the shape and not the
 				// file, and taking it for a package folder would rule out the directory above it.
 				if(Path.GetDirectoryName(directory) is { } version
-				&& Path.GetFileName(version.AsSpan()) is { Length: > 2 } versionName && char.IsAsciiDigit(versionName[0]) && versionName.Contains('.')
+				&& LooksLikeVersion(Path.GetFileName(version.AsSpan()))
 				&& Path.GetDirectoryName(version) is { } id
 				&& (File.Exists(Path.Combine(version, ".nupkg.metadata")) || File.Exists(Path.Combine(version, Path.GetFileName(id) + ".nuspec"))))
 					

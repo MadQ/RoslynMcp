@@ -48,6 +48,7 @@ static class TrustedFileTests
 			+ "<Analyzer Include=\"../../../pkgs/fake.analyzers/1.0.0/analyzers/dotnet/cs/Fake.Analyzers.dll\" />"
 			+ "<Compile Include=\"../../../sources/source.only/2.0.0/contentFiles/cs/any/SourceOnly.cs\" Link=\"SourceOnly.cs\" />"
 			+ "<Compile Include=\"../../../own/Own.cs\" Link=\"Own.cs\" />"
+			+ "<Compile Include=\"../../../pkgs/Loose.cs\" Link=\"Loose.cs\" />"
 			+ "</ItemGroup></Project>\n");
 		
 		fx.Write("lib/Lib/TrustedLib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
@@ -81,6 +82,15 @@ static class TrustedFileTests
 		// The control for both: a folder of the user's own beside the package folder, which shares
 		// with the workspace exactly what the package folder shares, and no more.
 		var own   = fx.Write("own/Own.cs", "public class OwnThing { }\n");
+		
+		// The folder is one the user packs, with a nuspec named after the directory above it, as a
+		// project in a folder of its own name has (Foo/Foo/Foo.nuspec). An extracted package has a
+		// nuspec named so too, in a directory named as a version, and only that one is a package's.
+		fx.Write($"own/{Path.GetFileName(fx.Dir)}.nuspec", "<package />\n");
+		
+		// In the package folder and in no package: nothing about the file says what it is, so only
+		// the folder being known from the analyzer referenced out of it can refuse this one.
+		var loose = fx.Write("pkgs/Loose.cs", "public class LooseThing { }\n");
 		var added = fx.Write("repo/shared/Added.cs", "public class AddedLater { }\n");
 		
 		fx.Write("repo/src/App/Uses.cs", "public class Uses\n{\n\tpublic CommonThing Thing = new();\n}\n");
@@ -181,6 +191,10 @@ static class TrustedFileTests
 				if(!Refused(edited) || File.ReadAllText(content).Contains("ContentChanged"))
 					
 					return (false, $"FAIL  (a source file of a package was not refused: {edited?.ToJsonString()})");
+				
+				if(await Replace(loose, "LooseThing", "LooseChanged") is var looseEdit && !Refused(looseEdit) || File.ReadAllText(loose).Contains("LooseChanged"))
+					
+					return (false, $"FAIL  (a file directly in the package folder was not refused: the folder is not known from the reference into it: {looseEdit?.ToJsonString()})");
 				
 				// Without this the refusal above could be the fixture's directory not counting as shared
 				// on this machine, and no rule about packages at all.
