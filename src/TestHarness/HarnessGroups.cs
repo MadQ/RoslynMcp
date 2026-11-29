@@ -79,6 +79,7 @@ static class HarnessGroups
 		Group("Claude Code Hook Setup",                    g => ClaudeHookSetupTests.Build(g.Ctx)),
 		Group("Project Hook Setup",                        g => ProjectHookSetupTests.Build(g.Ctx)),
 		AsyncGroup("Ignored Directories",                  g => IgnoredDirectoryTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
+		AsyncGroup("Watch Plans",                          g => WatchPlanTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Brace Globs",                               g => BraceGlobTests.Build(g.Ctx)),
 		AsyncGroup("Incremental Additional/AnalyzerConfig Doc", g => IncrementalAdditionalDocTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Local History Tools",                  g => LocalHistoryTests.BuildAsync(g.Ctx)),
