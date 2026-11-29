@@ -19,7 +19,9 @@ using System.Text.Json.Nodes;
 ///         <c>dangling.txt</c> points at a file under <c>outside</c> that nobody created. A fifth
 ///         reads through <c>leak.txt</c>, whose target climbs out through <c>escape</c> and
 ///         <c>..</c>. A sixth, where a directory can be case-sensitive, links to a directory whose
-///         name differs from the root's in case alone.
+///         name differs from the root's in case alone. A seventh goes through <c>sealed</c>, a link
+///         out of the workspace whose target the server cannot read (#570), where a system has
+///         such a link, and an eighth opens a workspace below one.
 ///     </para>
 ///     <para>
 ///         The fixture builds all three on any operating system instead of relying on the
@@ -99,6 +101,98 @@ static class LinkedWorkspaceTests
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 		
+		// A skip on a developer's machine, a failure on a CI runner — see Skip.
+		const string noLinks = "this machine may not create symbolic links";
+		
+		// A link out of the workspace whose target cannot be read (#570). On Windows the entry that
+		// denies opening the link leaves its attributes readable and the link traversable; on macOS
+		// a link has a mode of its own. The entry is for everyone, so that no account name is needed.
+		// With the separators of the system: icacls takes a forward slash for the start of a switch.
+		var linkSealed    = Path.GetFullPath(fx.PathOf("real/proj/sealed"));
+		var sealedPlanted = fx.PathOf("outside/planted-through-the-sealed-link.txt");
+		
+		// The same kind of link above a workspace: gate leads to behind, and the workspace is opened
+		// as gate/proj. That link is where the user put the workspace (#330), and what it leads to
+		// is nobody's question, so the workspace must work as any other does.
+		var linkGate = Path.GetFullPath(fx.PathOf("gate"));
+		
+		fx.Write("behind/proj/Probe.cs",      "class BehindProbe { }\n");
+		fx.Write("behind/proj/lib/Inner.txt", "reached-below-the-gate\n");
+		
+		// A link inside that workspace, to its own lib folder, with a target relative to itself: one
+		// written with the real path could not be told to lie inside a root that is known by a
+		// path nobody can resolve, which is the same with and without this rule.
+		var linkNear = fx.PathOf("behind/proj/near");
+		
+		// And one whose target names the workspace as it was opened, through the gate: the parts of
+		// that target up to the root are the path the workspace is trusted by.
+		var linkFar = fx.PathOf("behind/proj/far");
+		
+		try {
+			
+			if(linksMade) {
+				
+				Directory.CreateSymbolicLink(linkNear, "lib");
+				Directory.CreateSymbolicLink(linkFar,  Path.Combine(linkGate, "proj", "lib"));
+			}
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+		
+		var sealedSkip = Seal(linkSealed, fx.PathOf("outside"));
+		var gateSkip   = Seal(linkGate,   fx.PathOf("behind"));
+		
+		// Makes a directory link nobody may open, or says why the tests that need it are skipped.
+		Func<(bool, string)>? Seal(string link, string target)
+		{
+			if(OperatingSystem.IsLinux())
+				
+				return () => Skip.NotApplicable("a symbolic link has no permissions of its own on Linux: its target can always be read");
+			
+			if(!linksMade)
+				
+				return () => Skip.SetupUnavailable(noLinks);
+			
+			var made = false;
+			
+			try {
+				
+				Directory.CreateSymbolicLink(link, target);
+				
+				made = OperatingSystem.IsWindows()
+					? TestFixtures.RunTool("icacls", link, "/L", "/deny", "*S-1-1-0:(S)").Ok
+					: TestFixtures.RunTool("chmod", "-h", "000", link).Ok;
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+			
+			if(!made)
+				
+				return () => Skip.SetupUnavailable("the permissions of a link could not be changed");
+			
+			if(new DirectoryInfo(link).LinkTarget is null)
+				
+				return null;
+			
+				// The state the test is about did not come about, so there is nothing to check. On
+				// Windows a process that holds the backup privilege enabled reads past every entry,
+				// and an elevated shell that enables it hands it on: Git Bash does, which is also
+				// what a run by hand of the workflow starts the harness from. The server always
+				// refused the link in such a process. Anything else is a fixture that no longer
+				// does what it did, and must be seen.
+			return !OperatingSystem.IsWindows()
+				? () => Skip.NotApplicable("this system reads the target of a link whatever the link's own mode is")
+				: HoldsBackupPrivilege()
+					? () => Skip.NotApplicable("this process holds the backup privilege enabled, which reads a link past the entry that denies opening it")
+					: () => Skip.SetupUnavailable("the link's target is still readable with the entry that denies opening it");
+		}
+		
+		// Read off the tool's listing, a line per privilege with its state last. The names of the
+		// privileges are the same in every language, the states are not: a listing in another
+		// language answers false, and the test is then a setup that could not be made.
+		static bool HoldsBackupPrivilege()
+			=> TestFixtures.RunTool("whoami", "/priv") is (true, var listing)
+			&& listing.Split('\n').Any(line => line.StartsWith("SeBackupPrivilege", StringComparison.Ordinal) && line.TrimEnd().EndsWith("Enabled", StringComparison.Ordinal))
+		;
+		
 		// The workspace as the server is asked to open it: through the link.
 		var projectPath = Path.Combine(linkAbove, "proj");
 		
@@ -128,9 +222,6 @@ static class LinkedWorkspaceTests
 			
 			return (null, data?["error"]?.GetValue<string>() ?? content);
 		}
-		
-		// A skip on a developer's machine, a failure on a CI runner — see Skip.
-		const string noLinks = "this machine may not create symbolic links";
 		
 		var tests = new List<TestCase> {
 			
@@ -255,13 +346,127 @@ static class LinkedWorkspaceTests
 						? (true,  "PASS")
 						: (false, $"FAIL  (the file outside the workspace was served: {text ?? error})");
 				}),
+			
+			// A link whose target the server cannot read was taken for an entry that leads to
+			// itself: the path through it resolved to itself, inside the workspace, and the file
+			// outside was served and written (#570). Both must be refused. The link is not one the
+			// test could mistake for unreachable: the harness says whether the system itself still
+			// reads through it, which on Windows it does.
+			new("linked workspace: a link whose target cannot be read is not followed",
+				async () => {
+					
+					if(sealedSkip is not null)
+						
+						return sealedSkip();
+					
+					bool traversed;
+					
+					try { traversed = File.ReadAllText(Path.Combine(linkSealed, "secret.txt")).Contains(Secret); }
+					catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { traversed = false; }
+					
+					// Where the system itself does not read through the link there is no way out to
+					// close: every check below would pass against a server without the fix.
+					if(!traversed)
+						
+						return OperatingSystem.IsWindows()
+							? Skip.SetupUnavailable("the link nobody may open is not traversed either")
+							: Skip.NotApplicable("this system does not read through a link whose target cannot be read");
+					
+					var (text, error) = await ReadAsync("sealed/secret.txt");
+					
+					if(text is not null || error?.Contains(Secret) == true)
+						
+						return (false, $"FAIL  (the file outside the workspace was served: {text ?? error})");
+					
+					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call",
+						@params = new { name = "roslyn_write_file", arguments = new {
+							filePath = "sealed/planted-through-the-sealed-link.txt", content = "written-through-the-link\n", createNew = true, projectPath } } });
+					
+					var resp = await ctx.ReceiveAsync();
+					var body = resp?["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? "";
+					
+					bool refused;
+					
+					try { refused = JsonNode.Parse(body)?["error"] is not null; }
+					catch { refused = false; }
+					
+					var created = File.Exists(sealedPlanted);
+					
+					if(!refused || created)
+						
+						return (false, $"FAIL  (write refused: {refused}; file created outside the workspace: {created}; response: {body})");
+					
+					// The walk asks the same question: a link it takes for a directory is a way out
+					// of the workspace for a listing, and for the lookup of a file by its name.
+					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call",
+						@params = new { name = "roslyn_list_files", arguments = new { pattern = "**/*.txt", projectPath } } });
+					
+					var listed = (await ctx.ReceiveAsync())?["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? "";
+					
+					// A file of the workspace has to be in the answer: a listing that failed, or came
+					// back empty, names nothing below the link either.
+					if(!listed.Contains("Notes.txt"))
+						
+						return (false, $"FAIL  (the listing does not name the workspace's own Notes.txt, so it shows nothing: {listed})");
+					
+					return !listed.Contains("sealed")
+						? (true,  "PASS  (read and write refused, and nothing below the link listed, where the system itself reads through it)")
+						: (false, $"FAIL  (the walk went through the link: {listed})");
+				}),
+			
+			// The other side of the same rule. A link whose target cannot be read leads out only
+			// from the root down: above it the link is where the workspace was put. Were it judged
+			// there too, no path of this workspace that has a link in it could be worked out, and
+			// a link that stays inside the workspace was refused with the ones that lead out.
+			new("linked workspace: a link inside a workspace below a link whose target cannot be read is followed",
+				async () => {
+					
+					if(gateSkip is not null)
+						
+						return gateSkip();
+					
+					var behind = Path.Combine(linkGate, "proj");
+					
+					if(!File.Exists(Path.Combine(behind, "near", "Inner.txt")))
+						
+						return OperatingSystem.IsWindows()
+							? Skip.SetupUnavailable("the link nobody may open is not traversed either")
+							: Skip.NotApplicable("this system does not read through a link whose target cannot be read");
+					
+					// By its full path: a path relative to the root that the boundary refuses is
+					// looked up by its name next, and found in lib without any link.
+					foreach(var link in new[] { "near", "far" }) {
+						
+						await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call",
+							@params = new { name = "roslyn_read_file", arguments = new { filePath = Path.Combine(behind, link, "Inner.txt"), projectPath = behind } } });
+						
+						var resp = await ctx.ReceiveAsync();
+						var head = resp?["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? "no response";
+						
+						// A read that worked is a header and the text; one that was refused is the error alone.
+						var text = resp?["result"]?["content"] is JsonArray { Count: > 1 } blocks ? blocks[1]?["text"]?.GetValue<string>() : null;
+						
+						if(text?.Contains("reached-below-the-gate") != true)
+							
+							return (false, $"FAIL  ({link}/Inner.txt was not read: {head})");
+					}
+					
+					return (true, "PASS  (through a link with a relative target, and through one whose target names the workspace as opened)");
+				}),
 		};
 		
 		return new TestGroup($"Linked Workspace ({tests.Count} tests)", tests, Teardown: () => {
 			
+			// A sealed link cannot be deleted while everyone is denied opening it.
+			if(OperatingSystem.IsWindows()) {
+				
+				TestFixtures.RunTool("icacls", linkSealed, "/L", "/reset");
+				TestFixtures.RunTool("icacls", linkGate,   "/L", "/reset");
+			}
+			
 			// The links first, and only the links: deleting the tree through them would reach
 			// into their targets.
-			foreach(var link in new[] { linkCased, linkAlias, linkInside, linkAbove })
+			foreach(var link in new[] { linkNear, linkFar, linkGate, linkSealed, linkCased, linkAlias, linkInside, linkAbove })
 				try {
 					if(Directory.Exists(link))
 						Directory.Delete(link);

@@ -123,8 +123,10 @@ internal static class WorkspaceWalker
 	///     Whether <paramref name="info"/> is a link to somewhere else — a symlink or a junction.
 	///     The reparse-point attribute alone is not enough: on Windows a cloud-synced folder
 	///     (OneDrive and the like) carries it too, and is an ordinary directory that must be
-	///     walked. Only a reparse point that resolves to a target is a link. One that cannot be
-	///     read is treated as a link, the safe side for a walk.
+	///     walked. Only a reparse point that resolves to a target is a link. One whose target
+	///     cannot be read is treated as a link, the safe side for a walk: the question is put as
+	///     the boundary puts it (<see cref="SecurityBoundary.LinkTargetOf"/>, #570), since the
+	///     plain one answers such a link as it answers a synced folder.
 	/// </summary>
 	public static bool IsLink(FileSystemInfo info)
 	{
@@ -133,7 +135,12 @@ internal static class WorkspaceWalker
 			return false;
 		
 		try {
-			return info.LinkTarget is not null;
+			return SecurityBoundary.LinkTargetOf(info) is not null;
+		}
+		catch(Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) {
+			
+			// Gone since it was listed: nothing to enter, and no link.
+			return false;
 		}
 		catch(Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 			return true;

@@ -58,15 +58,16 @@ internal sealed partial class SecurityBoundary
 	public SecurityBoundary(string workspaceRoot)
 	{
 		this.workspaceRoot = workspaceRoot;
-		trusted            = new([workspaceRoot], [], noFiles);
+		trusted            = new([workspaceRoot], [], noFiles, noFiles);
 	}
 	
 	/// <summary>
 	///     What <see cref="Plan"/> worked out: the trusted roots, the project directories that are not
 	///     trusted, and the single files trusted outside the roots, keyed by each path that names one,
-	///     with where it leads.
+	///     with where it leads; and for each of those paths the directory it was judged below, the one
+	///     it shares with a root, so that a later check judges it from the same place.
 	/// </summary>
-	internal sealed record Trust(string[] Roots, string[] Refused, Dictionary<string, string> Files)
+	internal sealed record Trust(string[] Roots, string[] Refused, Dictionary<string, string> Files, Dictionary<string, string> JudgedBelow)
 	{
 		/// <summary>The trusted files, each once, by where it leads.</summary>
 		public IEnumerable<string> DistinctFiles => Files.Values.Distinct(PathComparer);
@@ -147,7 +148,12 @@ internal sealed partial class SecurityBoundary
 			if(roots.Exists(root => IsUnderDirectory(directory, root) && !HasLinkBelowRoot(directory, root)))
 				continue;
 			
-			if(MayBeTrusted(directory))
+			// Judged by where it leads from the root it lies below, which is then below a link, or
+			// from what it shares with the workspace root: a link above that is where the user put
+			// things, and one below it that cannot be read may lead anywhere (#570).
+			var judgedBelow = roots.Find(root => IsUnderDirectory(directory, root)) ?? SharedDirectory(directory, workspaceRoot) ?? "";
+			
+			if(MayBeTrusted(directory, judgedBelow))
 				roots.Add(directory);
 			else if(!refused.Contains(directory, PathComparer))
 				refused.Add(directory);
@@ -180,15 +186,16 @@ internal sealed partial class SecurityBoundary
 		// Per directory, since a folder of linked files is many files in few directories: where it
 		// leads, and whether a link lies on the way down to it from the directory it shares with a
 		// root. Null for a directory nothing in is trusted.
-		var places = new Dictionary<string, (string Resolved, bool Linked)?>(PathComparer);
+		var places = new Dictionary<string, (string Resolved, bool Linked, string Shared)?>(PathComparer);
+		var below  = new Dictionary<string, string>(PathComparer);
 		
-		(string Resolved, bool Linked)? PlaceOf(string directory)
+		(string Resolved, bool Linked, string Shared)? PlaceOf(string directory)
 		{
 			if(places.TryGetValue(directory, out var place))
 				return place;
 			
-			if(SharedWithARoot(directory) is { } shared && ResolveLinks(directory) is { } resolved)
-				place = (resolved, HasLinkBelowRoot(directory, shared));
+			if(SharedWithARoot(directory) is { } shared && ResolveLinks(directory, shared) is { } resolved)
+				place = (resolved, HasLinkBelowRoot(directory, shared), shared);
 			
 			return places[directory] = place;
 		}
@@ -208,7 +215,7 @@ internal sealed partial class SecurityBoundary
 			if(!seen.Add(path) || roots.Exists(root => IsUnderDirectory(path, root)))
 				continue;
 			
-			if(Path.GetDirectoryName(path) is not { Length: > 0 } directory || PlaceOf(directory) is not var (resolvedDirectory, linked))
+			if(Path.GetDirectoryName(path) is not { Length: > 0 } directory || PlaceOf(directory) is not var (resolvedDirectory, linked, shared))
 				continue;
 			
 			var resolved = Path.Combine(resolvedDirectory, Path.GetFileName(path));
@@ -223,12 +230,14 @@ internal sealed partial class SecurityBoundary
 				
 				if(attributes.HasFlag(FileAttributes.ReparsePoint)) {
 					
-					if(ResolveLinks(path) is not { } led)
+					// The directory was judged on its own, from the shared one down.
+					if(ResolveLinks(path, directory) is not { } led)
 						continue;
 					
-					// Every reparse point counts, also one that seems to lead to itself (a file a
-					// sync client has not fetched yet): a link whose target cannot be read is kept
-					// as written by the resolution and looks the same, and that one leads anywhere.
+					// Every reparse point counts, also one that is no link and leads to itself (a
+					// file a sync client has not fetched yet). The resolution tells the two apart
+					// (#570); nothing here is made to rest on that, at the price of such a file
+					// outside every root not being trusted.
 					resolved = led;
 					linked   = true;
 				}
@@ -247,10 +256,16 @@ internal sealed partial class SecurityBoundary
 				continue;
 			
 			files[path] = resolved;
-			files.TryAdd(resolved, resolved);
+			below[path] = shared;
+			
+			// Where it leads names the file too. That path has no link in it, and is judged from
+			// where the shared directory leads: null for one that cannot be worked out, and the
+			// path is then judged whole.
+			if(files.TryAdd(resolved, resolved))
+				below[resolved] = ResolveLinks(shared) ?? "";
 		}
 		
-		return new([..roots], [..refused], files.Count > 0 ? files : noFiles);
+		return files.Count > 0 ? new([..roots], [..refused], files, below) : new([..roots], [..refused], noFiles, noFiles);
 	}
 	
 	// The deepest directory that holds both the path and the directory, or null when they share none.
@@ -288,7 +303,7 @@ internal sealed partial class SecurityBoundary
 	static string? TrustedFile(Trust trust, string normalized)
 		=> trust.Files.Count > 0
 		&& trust.Files.TryGetValue(normalized, out var led)
-		&& ResolveLinks(normalized) is { } resolved
+		&& ResolveLinks(normalized, trust.JudgedBelow.GetValueOrDefault(normalized, "")) is { } resolved
 		&& PathComparer.Equals(resolved, led) ? resolved : null
 	;
 	
@@ -297,7 +312,20 @@ internal sealed partial class SecurityBoundary
 	///     more than a project (<see cref="IsNarrow"/>), judged for the directory as written and for
 	///     where it leads: a root itself is never looked at for links, which is right for the root
 	///     the user chose (#330) and would let a project directory that is a link to the home directory
-	///     pass. A directory whose links cannot be followed is not trusted.
+	///     pass. A directory whose links cannot be followed is not trusted, and neither is one
+	///     with a link below <paramref name="judgedBelow"/> whose target cannot be read (#570):
+	///     kept as written, it led to itself, was a root, and everything below a root is allowed
+	///     without a further look.
+	/// </summary>
+	static bool MayBeTrusted(string directory, string judgedBelow)
+		=> IsNarrow(directory)
+		&& ResolveLinks(directory, judgedBelow) is { } resolved
+		&& (PathComparer.Equals(resolved, directory) || IsNarrow(resolved))
+	;
+	
+	/// <summary>
+	///     <see cref="MayBeTrusted(string, string)"/> for a directory that is trusted as it is
+	///     written: one above a root, which is asked only whether it is far more than a project.
 	/// </summary>
 	internal static bool MayBeTrusted(string directory)
 		=> IsNarrow(directory)
@@ -365,7 +393,7 @@ internal sealed partial class SecurityBoundary
 				continue;
 			
 			// The common case, and the cheap one: no link on the way, nothing to resolve.
-			if(!HasLinkBelowRoot(normalized, root) || ResolvesInsideARoot(trust.Roots, normalized))
+			if(!HasLinkBelowRoot(normalized, root) || ResolvesInsideARoot(trust.Roots, normalized, root))
 				
 				return true;
 		}
@@ -386,8 +414,8 @@ internal sealed partial class SecurityBoundary
 	///         directory) is treated as leading out.
 	///     </para>
 	/// </summary>
-	static bool ResolvesInsideARoot(string[] roots, string path)
-		=> ResolveLinks(path) is { } resolved && IsInsideAResolvedRoot(roots, resolved)
+	static bool ResolvesInsideARoot(string[] roots, string path, string root)
+		=> ResolveLinks(path, root) is { } resolved && IsInsideAResolvedRoot(roots, resolved)
 	;
 	
 	// Whether a path that has already been resolved is inside a trusted root, the root's own
@@ -433,7 +461,7 @@ internal sealed partial class SecurityBoundary
 		foreach(var root in trust.Roots.AsSpan())
 			if(IsUnderDirectory(normalized, root))
 				
-				return ResolveLinks(normalized) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved) ? resolved : null;
+				return ResolveLinks(normalized, root) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved) ? resolved : null;
 		
 		return TrustedFile(trust, normalized);
 	}
@@ -443,10 +471,39 @@ internal sealed partial class SecurityBoundary
 	///     what it points at, or null when that cannot be worked out — a chain that loops, an
 	///     unreadable directory, a link target with a <c>..</c> after a name. A part of the path
 	///     that does not exist yet is kept as written: a file about to be created has no links
-	///     to follow.
+	///     to follow. So is an entry whose link target cannot be read: this is the form for a
+	///     place that is trusted as it is written, a root or a directory above one.
 	/// </summary>
-	internal static string? ResolveLinks(string fullPath)
+	internal static string? ResolveLinks(string fullPath) => ResolveLinksPast(fullPath, strictBelow: null);
+	
+	/// <summary>
+	///     <see cref="ResolveLinks(string)"/> for a path whose trust rests on where it leads below
+	///     <paramref name="strictBelow"/>, a root or the directory a trusted file shares with one.
+	///     From there down a link whose target cannot be read makes the path one that cannot be
+	///     worked out (#570, <see cref="LinkTargetOf"/>). Up to that directory nothing changes: a
+	///     link there is where the user put the workspace (#330), and a workspace below a junction
+	///     the account cannot open must not lose every write over it. A path that is not below the
+	///     directory is judged from its first part.
+	/// </summary>
+	internal static string? ResolveLinks(string fullPath, string strictBelow) => ResolveLinksPast(fullPath, strictBelow);
+	
+	// The parts of a path below its drive or share, counted as TryPushSegments splits them.
+	static int SegmentCount(string fullPath)
+		=> fullPath[(Path.GetPathRoot(fullPath) ?? "").Length..]
+			.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
+			.Length
+	;
+	
+	// The resolution itself, for both forms: with no directory to be strict below, the whole path
+	// is trusted as written.
+	static string? ResolveLinksPast(string fullPath, string? strictBelow)
 	{
+		// The parts of the path that are trusted as written: those of the directory, where the path
+		// lies below it.
+		var lenientSegments = strictBelow is null                    ? int.MaxValue
+			: IsUnderDirectory(fullPath, strictBelow)                ? SegmentCount(strictBelow)
+			: 0;
+		
 		try {
 			
 			// The path is walked one component at a time, a link replaced by its own target
@@ -464,7 +521,16 @@ internal sealed partial class SecurityBoundary
 				
 				return null;
 			
+			// The parts of the path as written lie at the bottom of the stack, and what a link
+			// leads to is put on top and is used up before the next of them. So the first time
+			// fewer are left than the path has below its lenient start, that start is behind, and
+			// everything from there on is below it, also what a link there leads to.
+			var strictWhenBelow = lenientSegments == int.MaxValue ? -1 : pending.Count - lenientSegments;
+			var strict          = false;
+			
 			while(pending.TryPop(out var segment)) {
+				
+				strict |= pending.Count < strictWhenBelow;
 				
 				if(segment == ".")
 					continue;
@@ -479,11 +545,11 @@ internal sealed partial class SecurityBoundary
 				
 				var candidate = Path.Combine(current, segment);
 				
-				FileSystemInfo info = Directory.Exists(candidate) ? new DirectoryInfo(candidate) : new FileInfo(candidate);
-				
-				// LinkTarget is null for everything that is not a link, and for what does not
-				// exist: a part of the path that is still to be created is kept as written.
-				if(info.LinkTarget is not { } target) {
+				// Null for everything that is not a link, and for what does not exist: a part of
+				// the path that is still to be created is kept as written. Where the path is judged
+				// by where it leads, a link whose target cannot be read throws, and the path is
+				// one that cannot be worked out (#570).
+				if(LinkTargetAt(candidate, strict) is not { } target) {
 					
 					current = candidate;
 					
@@ -494,6 +560,24 @@ internal sealed partial class SecurityBoundary
 				if(++hops > 40)
 					
 					return null;
+				
+				// A link below the directory whose target is written through that directory: the
+				// walk starts over at the drive, and the parts of the directory are met again. They
+				// are the very parts the path was trusted by as written, so they are again, and
+				// only what follows them is judged. Without this a link inside a workspace below
+				// an unreadable link was refused whenever its target named the workspace in full.
+				// Only for a link that itself lies below the directory as written. A target that
+				// starts with ".." is applied to the path so far, and where that still holds an
+				// unreadable link kept as written, the parent reached is not the real one: the walk
+				// can then stand outside, at a link somebody put there that names the directory,
+				// while the system opened another place. From there the way back is the strict one.
+				// The price: where a readable link lies above the unreadable one, the path so far
+				// has that link followed and is never below the directory as written, so such a
+				// target is refused there.
+				var throughLenient = strict && lenientSegments > 0
+					&& Path.IsPathFullyQualified(target)
+					&& IsUnderDirectory(candidate, strictBelow!)
+					&& IsUnderDirectory(target, strictBelow!);
 				
 				if(Path.IsPathFullyQualified(target)) {
 					
@@ -510,6 +594,13 @@ internal sealed partial class SecurityBoundary
 				if(!TryPushSegments(pending, target))
 					
 					return null;
+				
+				if(throughLenient) {
+					
+					// The target's parts are on top now, the directory's first.
+					strict          = false;
+					strictWhenBelow = pending.Count - lenientSegments;
+				}
 			}
 			
 			return current;
@@ -594,6 +685,87 @@ internal sealed partial class SecurityBoundary
 		}
 		
 		return false;
+	}
+	
+	// ERROR_INVALID_NAME as an HRESULT: what Windows answers for a name with a character it does
+	// not take. Elsewhere no name is refused for its characters, and the value is never seen.
+	const int InvalidNameError = unchecked((int) 0x8007007B);
+	
+	/// <summary>
+	///     The target the link at <paramref name="path"/> names, as the link has it; null when the
+	///     entry is no link or does not exist.
+	///     <para>
+	///         With <paramref name="strict"/>, throws for a link whose target cannot be read
+	///         (<see cref="LinkTargetOf"/>, #570) and for an entry that cannot be asked what it is:
+	///         one the account may not look at, a device or a share that fails. Without it the entry
+	///         is asked the plain way, to which all of these are no link: the answer for a directory
+	///         above the workspace, which an account may be able to pass through and nothing more.
+	///     </para>
+	/// </summary>
+	/// <exception cref="IOException">With <paramref name="strict"/>: the entry is a link whose target cannot be read, or it cannot be asked what it is.</exception>
+	/// <exception cref="UnauthorizedAccessException">With <paramref name="strict"/>: reading the entry or its target is denied.</exception>
+	static string? LinkTargetAt(string path, bool strict)
+	{
+		FileAttributes attributes;
+		
+		try {
+			attributes = File.GetAttributes(path);
+		}
+		catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) {
+			
+			return null;
+		}
+		catch(IOException ex) when(ex.HResult == InvalidNameError) {
+			
+			// A name the system does not take ("Foo?.cs") is no entry, so no link: the path is
+			// kept, and what is done with it fails with the system's own words for it, where a
+			// refusal by the boundary would say the path lies outside the workspace.
+			return null;
+		}
+		catch(Exception ex) when((ex is IOException or UnauthorizedAccessException) && !strict) {
+			
+			// An entry that cannot be asked what it is. Asked the plain way, as every entry was
+			// before #570. Where the path is judged by where it leads, it is not taken for no
+			// link: what cannot be asked is not known to be none.
+			return (Directory.Exists(path) ? new DirectoryInfo(path) : (FileSystemInfo) new FileInfo(path)).LinkTarget;
+		}
+		
+		if(!attributes.HasFlag(FileAttributes.ReparsePoint))
+			
+			return null;
+		
+		FileSystemInfo entry = attributes.HasFlag(FileAttributes.Directory) ? new DirectoryInfo(path) : new FileInfo(path);
+		
+		return strict ? LinkTargetOf(entry) : entry.LinkTarget;
+	}
+	
+	/// <summary>
+	///     The target the link <paramref name="reparsePoint"/> names, as the link has it; null when
+	///     the reparse point is no link.
+	///     <para>
+	///         Throws for a link whose target cannot be read (#570). <c>LinkTarget</c> is null for
+	///         that one as for an entry that is no link: on Windows a junction whose own
+	///         access-control entries deny opening it still reports its attributes and is still
+	///         traversed, so a path through it was taken for one that leads to itself and passed the
+	///         boundary, wherever the junction led. A reparse point is not always a link (a folder of
+	///         a sync client is one), so the attribute alone cannot refuse it: the system is asked in
+	///         the way that fails for an unreadable link and answers null for what is no link.
+	///     </para>
+	/// </summary>
+	/// <exception cref="IOException">The entry is a link and its target cannot be read.</exception>
+	/// <exception cref="UnauthorizedAccessException">The entry is a link and reading its target is denied.</exception>
+	internal static string? LinkTargetOf(FileSystemInfo reparsePoint)
+	{
+		// This question first: in a synced folder every directory is a reparse point and no link,
+		// and is then asked once.
+		if(reparsePoint.ResolveLinkTarget(returnFinalTarget: false) is null)
+			
+			return null;
+		
+		// What that answer holds is the target made into a full path. The target as the link has it
+		// is what the resolution needs, and a link that can no longer be read by now is not taken
+		// for an entry that leads to itself.
+		return reparsePoint.LinkTarget ?? throw new IOException($"The target of the link '{reparsePoint.FullName}' could not be read.");
 	}
 	
 	// Asks the entry itself and never what it points at, so a link whose target does not exist
