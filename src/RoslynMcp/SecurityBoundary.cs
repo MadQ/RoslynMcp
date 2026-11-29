@@ -9,7 +9,10 @@ namespace RoslynMcp;
 /// </summary>
 internal sealed partial class SecurityBoundary
 {
-	readonly string[] allowedRoots;
+	readonly string workspaceRoot;
+	
+	// Replaced whole by TrustProjects, at a load and at every reload; a check reads it once.
+	volatile string[] allowedRoots;
 	
 	/// <summary>
 	///     How two paths are compared everywhere in the server — for the boundary, for a project's identity,
@@ -43,21 +46,64 @@ internal sealed partial class SecurityBoundary
 	
 	
 	/// <param name="workspaceRoot">The resolved root directory of the workspace (project or solution directory).</param>
-	/// <param name="solutionRoot">The solution directory, if any, which adds an additional trusted root.</param>
-	/// <param name="referencedProjectRoots">Roots of directly referenced projects; each becomes a trusted root.</param>
-	public SecurityBoundary(string workspaceRoot, string? solutionRoot = null, IEnumerable<string>? referencedProjectRoots = null)
+	public SecurityBoundary(string workspaceRoot)
 	{
-		var roots = new HashSet<string>(PathComparer) { workspaceRoot };
+		this.workspaceRoot = workspaceRoot;
+		allowedRoots       = [workspaceRoot];
+	}
+	
+	/// <summary>
+	///     Makes the directory of each of <paramref name="projectFiles"/> a trusted root beside the
+	///     workspace root, in place of the ones trusted before (#541). The projects are the ones the
+	///     workspace has loaded: a solution may hold a project from outside its own directory, a shared
+	///     library in a sibling repository, and the symbol tools read that project's code through Roslyn
+	///     while the file tools refused the same path. One path, one answer.
+	///     <para>
+	///         What this does not open: loading a solution already runs its MSBuild targets, so the
+	///         boundary is no defence against a hostile repository. It keeps an agent from wandering to
+	///         a path nobody opened, and a project the user's solution loads is not that. A project file
+	///         placed where its directory is far more than a project is still not trusted
+	///         (<see cref="MayBeTrusted"/>), and those directories are returned for the log.
+	///     </para>
+	///     Called again after every reload with the projects the workspace then holds: one that was
+	///     added is trusted from then on, and one that is gone no longer is.
+	/// </summary>
+	public string[] TrustProjects(IEnumerable<string> projectFiles)
+	{
+		var roots   = new List<string> { workspaceRoot };
+		var refused = new List<string>();
 		
-		if(solutionRoot is not null)
-			roots.Add(solutionRoot);
-		
-		if(referencedProjectRoots is not null)
-			foreach(var r in referencedProjectRoots)
-				roots.Add(r);
+		foreach(var projectFile in projectFiles) {
+			
+			if(Path.GetDirectoryName(projectFile) is not { Length: > 0 } directory)
+				continue;
+			
+			if(roots.Exists(root => IsUnderDirectory(directory, root)))
+				continue;
+			
+			if(MayBeTrusted(directory))
+				roots.Add(directory);
+			else if(!refused.Contains(directory, PathComparer))
+				refused.Add(directory);
+		}
 		
 		allowedRoots = [..roots];
+		
+		return [..refused];
 	}
+	
+	/// <summary>
+	///     Whether the directory of a loaded project outside the workspace root may become a trusted
+	///     root: not a drive root or a system directory, which no workspace may be opened on either,
+	///     and not the user's home directory or one above it, the rule the default workspace has
+	///     (#295). A project file lying there would make everything the user has reachable.
+	/// </summary>
+	internal static bool MayBeTrusted(string directory)
+		=> !IsDangerousProjectPath(directory)
+		&& !(homeDirectory.Length > 0 && IsUnderDirectory(homeDirectory, directory))
+	;
+	
+	static readonly string homeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 	
 	/// <summary>
 	///     Returns true if <paramref name="requestedPath"/> is accessible within this workspace's

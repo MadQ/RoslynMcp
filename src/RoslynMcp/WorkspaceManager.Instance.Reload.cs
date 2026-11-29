@@ -330,6 +330,7 @@ internal sealed partial class WorkspaceManager
 			Workspace? oldWorkspace = null;
 			int        projectCount = 0;
 			string     references   = "";
+			string[]   untrusted    = [];
 
 			@lock.EnterWriteLock();
 
@@ -351,6 +352,9 @@ internal sealed partial class WorkspaceManager
 
 				foreach(var kvp in newProjectMap)
 					projectMap[kvp.Key] = kvp.Value;
+
+				// With the projects it now holds, under the lock they are swapped under (#541).
+				untrusted = Boundary.TrustProjects(newProjectMap.Keys);
 
 				compilationCache.Clear();
 				Changes.Increment();
@@ -389,6 +393,8 @@ internal sealed partial class WorkspaceManager
 			
 			if(references.Length > 0)
 				logger.LogInfo("Reload", references);
+			
+			LogUntrusted(untrusted);
 
 			// Healing retries. A workspace promoted past the cap is unhealthy, and nothing else would reload
 			// it until the next edit: contention that outlasted the discards — a long build outside the
