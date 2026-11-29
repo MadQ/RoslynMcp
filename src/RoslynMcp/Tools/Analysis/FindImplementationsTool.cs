@@ -86,14 +86,15 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 				
 				var typeKind = typeSymbol.TypeKind.ToString().ToLowerInvariant();
 				
-				NoteIncompleteLoad(projectPath);
+				// In the page shape, so that a later page cut from the kept result says it too.
+				var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
 				var typeName = typeSymbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 				
 				if(allResults.Length == 0)
 					
-					return scope.Outcome("no implementations", new FindImplementationsResult(typeKind, typeName, 0, skip, take, []));
+					return scope.Outcome("no implementations", new FindImplementationsResult(typeKind, typeName, 0, skip, take, []) { Caution = caution });
 				
-				var shape  = ImplementationsShape(typeKind, typeName, AdhocCaution(projectPath));
+				var shape  = ImplementationsShape(typeKind, typeName, caution);
 				var result = PaginateAndStore(allResults, ref skip, take, shape);
 				
 				return scope.Outcome($"{result.Items.Length}/{result.Total} implementation(s)", shape(result));
@@ -117,13 +118,14 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 				
 				var methodDisplay = FormatMethod(methodSymbol);
 				
-				NoteIncompleteLoad(projectPath);
+				// In the page shape, so that a later page cut from the kept result says it too.
+				var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
 				
 				if(allResults.Length == 0)
 					
-					return scope.Outcome("no overrides", new FindOverridesResult("method", methodDisplay, 0, skip, take, []));
+					return scope.Outcome("no overrides", new FindOverridesResult("method", methodDisplay, 0, skip, take, []) { Caution = caution });
 				
-				var shape  = OverridesShape(methodDisplay, AdhocCaution(projectPath));
+				var shape  = OverridesShape(methodDisplay, caution);
 				var result = PaginateAndStore(allResults, ref skip, take, shape);
 				
 				return scope.Outcome($"{result.Items.Length}/{result.Total} override(s)", shape(result));

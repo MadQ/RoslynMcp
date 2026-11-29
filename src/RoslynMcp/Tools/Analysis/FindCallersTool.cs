@@ -118,7 +118,8 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		
 		var allResults = SourcePlace.Sorted(allCallers);
 		
-		NoteIncompleteLoad(projectPath);
+		// In the page shape, so that a later page cut from the kept result says it too.
+		var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
 		
 		if(allResults.Length == 0)
 			
@@ -130,10 +131,10 @@ internal sealed class FindCallersTool : RoslynMcpTool
 				PageToken: null,
 				HasMore:   false)
 			{
-				Caution = AdhocCaution(projectPath)
+				Caution = caution
 			});
 		
-		var shape  = PageShape(symbolName, AdhocCaution(projectPath));
+		var shape  = PageShape(symbolName, caution);
 		var result = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		// How the page grouped, and what the same places took as file:line strings (#487).

@@ -80,8 +80,6 @@ internal sealed class TypeHierarchyTool : RoslynMcpTool
 				.Order()
 		];
 		
-		NoteIncompleteLoad(projectPath);
-		
 		// Page both interfaces
 		var combined = allInterfaces.Concat(allDerived).ToArray();
 		
@@ -91,7 +89,8 @@ internal sealed class TypeHierarchyTool : RoslynMcpTool
 			baseTypes,
 			allInterfaces.Length,
 			allDerived.Length,
-			AdhocCaution(projectPath))
+			// In the page shape, so that a later page cut from the kept result says it too.
+			JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath)))
 		;
 		var result = PaginateAndStore(combined, ref skip, take, shape);
 		

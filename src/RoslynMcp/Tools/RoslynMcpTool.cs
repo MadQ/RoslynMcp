@@ -2700,17 +2700,30 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///         the solution the call landed in, not the others. A preview says what it means for the change:
 	///         those projects' uses are not in the diff and stay as they are. Never throws.
 	///     </para>
+	///     <para>
+	///         A paged answer takes the text into its page shape (#550 review), so that a later page cut from
+	///         the kept result says it too: a kept result stands only while the workspace has not changed, and
+	///         with it its health. <see cref="NoteIncompleteLoad"/> is for the answers that are not paged.
+	///     </para>
 	/// </summary>
+	protected string? IncompleteLoadCaution(string projectPath, bool changes = false) =>
+		TryGetHealth(projectPath) is not { IsHealthy: false } health
+			? null
+			: changes
+				? $"This change is computed from a workspace that {health.Problem}. Uses of the symbol in those projects are not in the diff and stay unchanged; fix the load first (roslyn_check_drift shows it), then preview again."
+				: $"Results may be incomplete: the workspace {health.Problem}. Results from those projects may be missing or wrong, also where a project lost its reference to the symbol's own."
+	;
+	
+	/// <summary><see cref="IncompleteLoadCaution"/> as a caution of the call, for an answer that is not paged.</summary>
 	protected void NoteIncompleteLoad(string projectPath, bool changes = false)
 	{
-		if(TryGetHealth(projectPath) is not { IsHealthy: false } health)
-			
-			return;
-		
-		activeScope.Value?.AddCaution(changes
-			? $"This change is computed from a workspace that {health.Problem}. Uses of the symbol in those projects are not in the diff and stay unchanged; fix the load first (roslyn_check_drift shows it), then preview again."
-			: $"Results may be incomplete: the workspace {health.Problem}. Uses in those projects may be missing, also where a project lost its reference to the symbol's own.");
+		if(IncompleteLoadCaution(projectPath, changes) is { } caution)
+			activeScope.Value?.AddCaution(caution);
 	}
+	
+	/// <summary>Two cautions as one, either of them absent.</summary>
+	protected static string? JoinCautions(string? first, string? second) =>
+		first is null ? second : second is null ? first : $"{first} {second}";
 	
 	/// <summary><paramref name="hint"/>, followed by <see cref="LoadProblemHint"/> when there is one.</summary>
 	protected string WithLoadProblem(string hint, string projectPath) =>

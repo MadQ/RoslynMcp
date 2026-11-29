@@ -85,6 +85,10 @@ static class LoadHealthTests
 		s.Write("App/App.csproj", Referencing("../Lib/Lib.csproj"));
 		s.Write("Top/Top.csproj", Referencing("../App/App.csproj"));
 		s.Write("App/Probe.cs", Source);
+		
+		// Two uses of Good's Probe on two lines (a place is a line), so that its reference search has a
+		// second page (#550 review).
+		s.Write("Good/Uses.cs", "public class Uses\n{\n\tpublic Probe First = new();\n\tpublic Probe Second = new();\n}\n");
 		s.Write("Top/Probe.cs", Source);
 		
 		var good         = s.PathOf("Good/Good.csproj");
@@ -323,7 +327,12 @@ static class LoadHealthTests
 					
 					return Skip.SetupUnavailable(NotFailed);
 				
-				var references = await ctx.CallToolJsonAsync("roslyn_find_references", new { symbolName = "Probe", at.projectPath, at.filePath, at.line, at.column });
+				var references = await ctx.CallToolJsonAsync("roslyn_find_references", new { symbolName = "Probe", at.projectPath, at.filePath, at.line, at.column, take = 1 });
+				
+				// A later page is cut from the kept result: it must say the same.
+				var nextPage = references?["page_token"]?.GetValue<string>() is { } token
+					? await ctx.CallToolJsonAsync("roslyn_find_references", new { symbolName = "Probe", at.projectPath, at.filePath, at.line, at.column, page_token = token })
+					: null;
 				var preview    = await ctx.CallToolJsonAsync("roslyn_preview_rename", new { symbolName = "Probe", newName = "Probe550", at.projectPath, at.filePath, at.line, at.column });
 				var healthy    = await ctx.CallToolJsonAsync("roslyn_find_references", new { symbolName = "Probe", projectPath = w.Csproj });
 				
@@ -331,10 +340,11 @@ static class LoadHealthTests
 				var changed  = preview?["_caution"]?.GetValue<string>() ?? "";
 				
 				return references?["error"] is null && searched.Contains("Results may be incomplete") && searched.Contains("Bad")
+					&& nextPage?["error"] is null && (nextPage?["_caution"]?.GetValue<string>() ?? "").Contains("Results may be incomplete")
 					&& preview?["error"] is null && changed.Contains("stay unchanged") && changed.Contains("Bad")
 					&& healthy?["error"] is null && !(healthy?["_caution"]?.GetValue<string>() ?? "").Contains("may be incomplete")
-					? (true, "PASS  (search and preview name Bad as incomplete; the healthy workspace says nothing)")
-					: (false, $"FAIL  (references: {references?.ToJsonString()}; preview: {preview?.ToJsonString()}; healthy: {healthy?.ToJsonString()})");
+					? (true, "PASS  (search, its next page and preview name Bad as incomplete; the healthy workspace says nothing)")
+					: (false, $"FAIL  (references: {references?.ToJsonString()}; next page: {nextPage?.ToJsonString()}; preview: {preview?.ToJsonString()}; healthy: {healthy?.ToJsonString()})");
 			}),
 			
 			// #547: a design-time build that only warned is reported by Roslyn as a failure naming the project
