@@ -436,34 +436,54 @@ internal sealed partial class WorkspaceManager
 			}
 			
 			Boundary = new(rootPath);
-			LogUntrusted(Boundary.TrustProjects(projectMap.Keys));
+			LogTrust(Boundary.TrustProjects(projectMap.Keys, FilesUsedBy(workspace.CurrentSolution)));
 			
 			MarkSynced();
 		}
 		
 		/// <summary>
-		///     What a file tool may reach through this workspace: its root, and the directory of every
-		///     project it has loaded from outside the root (#541). One object for the life of the
-		///     instance, whose roots a reload replaces with the projects it brought.
+		///     What a file tool may reach through this workspace: its root, the directory of every
+		///     project it has loaded from outside the root (#541), and the single files its build uses
+		///     from outside those (#568). One object for the life of the instance, whose roots and
+		///     files a reload replaces with what it brought.
 		/// </summary>
 		public SecurityBoundary Boundary { get; }
 		
 		// A loaded project whose directory is not trusted is said, or its files being refused while
 		// its symbols are found would have no explanation anywhere. Once per set of directories, not
 		// at every reload: a workspace that is edited reloads often.
-		string loggedUntrusted = "";
+		string loggedUntrusted    = "";
+		string loggedTrustedFiles = "";
 		
-		void LogUntrusted(string[] directories)
+		void LogTrust(SecurityBoundary.Trust plan)
 		{
-			var set = string.Join('|', directories.Order(StringComparer.Ordinal));
+			var directories = plan.Refused;
+			var set         = string.Join('|', directories.Order(StringComparer.Ordinal));
 			
-			if(set == Interlocked.Exchange(ref loggedUntrusted, set))
-				
-				return;
-			
-			if(directories.Length > 0)
+			if(set != Interlocked.Exchange(ref loggedUntrusted, set) && directories.Length > 0)
 				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there (a drive root, a system directory or one that holds one, or the home directory or one above it, as written or by a link): {string.Join(", ", directories)}");
+			
+			// The other way round for the files: one the file tools take outside every root is said,
+			// since nothing else tells why that one path is allowed.
+			string[] files = [..plan.DistinctFiles.Order(StringComparer.Ordinal)];
+			
+			set = string.Join('|', files);
+			
+			if(set != Interlocked.Exchange(ref loggedTrustedFiles, set) && files.Length > 0)
+				logger.LogInfo("Boundary", $"Trusted {files.Length} file(s) the build uses from outside the trusted directories: {string.Join(", ", files.Take(10))}{(files.Length > 10 ? ", …" : "")}");
 		}
+
+		/// <summary>
+		///     The files the build of <paramref name="solution"/> uses, for the boundary to pick the ones
+		///     outside its roots from (#568): every document, and the props files above every project.
+		/// </summary>
+		static IEnumerable<string> FilesUsedBy(Solution solution)
+			=> solution.Projects
+				.SelectMany(project => project.Documents.Concat<TextDocument>(project.AdditionalDocuments).Concat(project.AnalyzerConfigDocuments))
+				.Select(document => document.FilePath)
+				.OfType<string>()
+				.Concat(Tools.ProjectEvaluation.DirectoryFilesAbove(solution.Projects.Select(project => project.FilePath).OfType<string>()))
+		;
 		
 		static Dictionary<string, ProjectId> BuildProjectMapFor(Workspace ws)
 		{

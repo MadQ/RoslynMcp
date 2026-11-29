@@ -327,8 +327,9 @@ internal sealed partial class WorkspaceManager
 			// Looks at the file system, so it is done out here and only swapped in under the lock.
 			var newPhysicalIndex = BuildPhysicalIndex(newWorkspace.CurrentSolution);
 			
-			// Out here for the same reason: a link on the way to a project directory is followed.
-			var (newRoots, untrusted) = Boundary.PlanRoots(newProjectMap.Keys);
+			// Out here for the same reason: a link on the way to a project directory or to a file
+			// the build uses is followed.
+			var newTrust = Boundary.Plan(newProjectMap.Keys, FilesUsedBy(newWorkspace.CurrentSolution));
 
 			Workspace? oldWorkspace = null;
 			int        projectCount = 0;
@@ -356,7 +357,7 @@ internal sealed partial class WorkspaceManager
 					projectMap[kvp.Key] = kvp.Value;
 
 				// With the projects it now holds, under the lock they are swapped under (#541).
-				Boundary.Adopt(newRoots);
+				Boundary.Adopt(newTrust);
 
 				compilationCache.Clear();
 				Changes.Increment();
@@ -396,7 +397,7 @@ internal sealed partial class WorkspaceManager
 			if(references.Length > 0)
 				logger.LogInfo("Reload", references);
 			
-			LogUntrusted(untrusted);
+			LogTrust(newTrust);
 
 			// Healing retries. A workspace promoted past the cap is unhealthy, and nothing else would reload
 			// it until the next edit: contention that outlasted the discards — a long build outside the

@@ -17,6 +17,17 @@ internal sealed partial class SecurityBoundary
 	// anyway.
 	volatile string[] allowedRoots;
 	
+	// The single files trusted outside the roots (#568), each under the path the build names it by
+	// and under the one that leads to, with where it led when it was trusted. Replaced whole like
+	// the roots, and never changed once built, so a check reads it without a lock.
+	volatile Dictionary<string, string> allowedFiles = noFiles;
+	
+	static readonly Dictionary<string, string> noFiles = new(0);
+	
+	// Directories whose content nobody authored: a file below one is not trusted by itself, where
+	// the package folder of a repository lies beside the workspace root and not in the user's cache.
+	static readonly string[] notAuthoredNames = ["bin", "obj", "packages", "node_modules", ".git", ".vs"];
+	
 	/// <summary>
 	///     How two paths are compared everywhere in the server — for the boundary, for a project's identity,
 	///     and for every set or dictionary keyed by path. Where names differ only in case, ignoring case
@@ -56,6 +67,17 @@ internal sealed partial class SecurityBoundary
 	}
 	
 	/// <summary>
+	///     What <see cref="Plan"/> worked out: the trusted roots, the project directories that are not
+	///     trusted, and the single files trusted outside the roots, keyed by each path that names one,
+	///     with where it leads.
+	/// </summary>
+	internal sealed record Trust(string[] Roots, string[] Refused, Dictionary<string, string> Files)
+	{
+		/// <summary>The trusted files, each once, by where it leads.</summary>
+		public IEnumerable<string> DistinctFiles => Files.Values.Distinct(PathComparer);
+	}
+
+	/// <summary>
 	///     Makes the directory of each of <paramref name="projectFiles"/> a trusted root beside the
 	///     workspace root, in place of the ones trusted before (#541). The projects are the ones the
 	///     workspace has loaded: a solution may hold a project from outside its own directory, a shared
@@ -68,25 +90,41 @@ internal sealed partial class SecurityBoundary
 	///         placed where its directory is far more than a project is still not trusted
 	///         (<see cref="MayBeTrusted"/>), and those directories are returned for the log.
 	///     </para>
-	///     Called again after every reload with the projects the workspace then holds: one that was
-	///     added is trusted from then on, and one that is gone no longer is.
+	///     <para>
+	///         <paramref name="usedFiles"/> are the files the build takes from anywhere: the documents
+	///         of the workspace, and the props files above its projects. One that lies outside every
+	///         root is trusted as that one file, never its directory, when it is the user's own
+	///         (<see cref="Plan"/>, #568).
+	///     </para>
+	///     Called again after every reload with what the workspace then holds: a project or file that
+	///     was added is trusted from then on, and one that is gone no longer is.
 	/// </summary>
-	public string[] TrustProjects(IEnumerable<string> projectFiles)
+	public Trust TrustProjects(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles)
 	{
-		var (roots, refused) = PlanRoots(projectFiles);
+		var plan = Plan(projectFiles, usedFiles);
 		
-		Adopt(roots);
+		Adopt(plan);
 		
-		return refused;
+		return plan;
 	}
 	
 	/// <summary>
-	///     The first half of <see cref="TrustProjects"/>: the roots the boundary would have with these
-	///     projects, and the project directories that are not trusted. Looks at the file system (a link
-	///     on the way to a directory is followed) and changes nothing, so a reload works it out before
-	///     it takes its lock and only hands the result to <see cref="Adopt"/> under it.
+	///     The first half of <see cref="TrustProjects"/>: what the boundary would trust with these
+	///     projects and files. Looks at the file system (a link on the way to a directory or a file is
+	///     followed) and changes nothing, so a reload works it out before it takes its lock and only
+	///     hands the result to <see cref="Adopt"/> under it.
+	///     <para>
+	///         A file outside the roots is trusted when it and a trusted root lie below one directory
+	///         that could itself be a root (<see cref="MayBeTrusted"/>): a source file linked in from
+	///         a folder beside the project, the <c>Directory.Build.props</c> of the repository the
+	///         workspace root is a part of. That is what tells the user's own files from the others a
+	///         workspace holds as documents: a global config of the SDK and a source file a package
+	///         adds share nothing with the workspace but a drive, or the home directory. Not for a file below a
+	///         directory of build output or packages, and not for one reached through a link that
+	///         leads out of every root.
+	///     </para>
 	/// </summary>
-	public (string[] Roots, string[] Refused) PlanRoots(IEnumerable<string> projectFiles)
+	public Trust Plan(IEnumerable<string> projectFiles, IEnumerable<string> usedFiles)
 	{
 		var roots   = new List<string> { workspaceRoot };
 		var refused = new List<string>();
@@ -108,11 +146,101 @@ internal sealed partial class SecurityBoundary
 				refused.Add(directory);
 		}
 		
-		return ([..roots], [..refused]);
+		var files   = new Dictionary<string, string>(PathComparer);
+		var seen    = new HashSet<string>(PathComparer);
+		var anchors = BothForms([..roots]);
+		var narrow  = new Dictionary<string, bool>(PathComparer);
+		
+		// Every project of a solution names the same props files and the SDK's same documents, and
+		// whether a directory could be a root is asked of the file system.
+		bool Narrow(string directory)
+		{
+			if(!narrow.TryGetValue(directory, out var answer))
+				narrow[directory] = answer = MayBeTrusted(directory);
+			
+			return answer;
+		}
+		
+		string? SharedWithARoot(string path)
+		{
+			foreach(var anchor in anchors.AsSpan())
+				if(SharedDirectory(path, anchor) is { } shared && !IsBelowNotAuthored(path, shared) && Narrow(shared))
+					return shared;
+			
+			return null;
+		}
+		
+		foreach(var usedFile in usedFiles) {
+			
+			string path;
+			
+			try {
+				path = Path.GetFullPath(usedFile);
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) {
+				continue;
+			}
+			
+			// Inside a root, the roots answer for it, links included.
+			if(!seen.Add(path) || roots.Exists(root => IsUnderDirectory(path, root)) || SharedWithARoot(path) is not { } shared)
+				continue;
+			
+			if(ResolveLinks(path) is not { } resolved)
+				continue;
+			
+			// A link above the shared directory is where the user put things (#330). One on the way
+			// down from it can lead anywhere, and is followed only into a root, as a link inside a
+			// root is (#322).
+			if(HasLinkBelowRoot(path, shared) && !anchors.Any(anchor => IsUnderDirectory(resolved, anchor)))
+				continue;
+			
+			files[path] = resolved;
+			files.TryAdd(resolved, resolved);
+		}
+		
+		return new([..roots], [..refused], files);
+	}
+
+	// The deepest directory that holds both the path and the directory, or null when they share none.
+	static string? SharedDirectory(string path, string directory)
+	{
+		for(var current = directory; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+			if(IsUnderDirectory(path, current))
+				return current;
+		
+		return null;
+	}
+
+	// Whether a directory on the way from the shared one down to the file has a name of
+	// notAuthoredNames. The file's own name is not looked at.
+	static bool IsBelowNotAuthored(string path, string shared)
+	{
+		if(Path.GetDirectoryName(path) is not { } directory || directory.Length <= shared.Length)
+			return false;
+		
+		foreach(var segment in directory.AsSpan(shared.Length).Split(Path.DirectorySeparatorChar))
+			foreach(var name in notAuthoredNames.AsSpan())
+				if(directory.AsSpan(shared.Length)[segment].Equals(name, StringComparison.OrdinalIgnoreCase))
+					return true;
+		
+		return false;
 	}
 	
-	/// <summary>Takes the roots <see cref="PlanRoots"/> worked out as the trusted ones.</summary>
-	public void Adopt(string[] roots) => allowedRoots = roots;
+	/// <summary>Takes what <see cref="Plan"/> worked out as trusted.</summary>
+	public void Adopt(Trust plan)
+	{
+		allowedRoots = plan.Roots;
+		allowedFiles = plan.Files.Count > 0 ? plan.Files : noFiles;
+	}
+
+	// Whether the path is one of the trusted files and still leads where it led when it was trusted:
+	// a link put at that name since then, or pointed elsewhere, is not what was trusted.
+	string? TrustedFile(string normalized)
+		=> allowedFiles is { Count: > 0 } files
+		&& files.TryGetValue(normalized, out var led)
+		&& ResolveLinks(normalized) is { } resolved
+		&& PathComparer.Equals(resolved, led) ? resolved : null
+	;
 	
 	/// <summary>
 	///     Whether the directory of a loaded project may become a trusted root. Not where it is far
@@ -190,7 +318,7 @@ internal sealed partial class SecurityBoundary
 				return true;
 		}
 		
-		return false;
+		return TrustedFile(normalized) is not null;
 	}
 	
 	/// <summary>
@@ -253,7 +381,7 @@ internal sealed partial class SecurityBoundary
 				
 				return ResolveLinks(normalized) is { } resolved && IsInsideAResolvedRoot(resolved) ? resolved : null;
 		
-		return null;
+		return TrustedFile(normalized);
 	}
 	
 	/// <summary>

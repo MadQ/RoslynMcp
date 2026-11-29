@@ -223,6 +223,54 @@ internal static partial class ProjectEvaluation
 	
 	static string Brief(string text) => text.Trim() is { Length: > 600 } longer ? longer[..600] + "…" : text.Trim();
 	
+	static readonly string[] directoryFileNames = ["Directory.Build.props", "Directory.Packages.props", "Directory.Build.targets"];
+	
+	/// <summary>
+	///     The files MSBuild takes by their name from the directories above a project: for each of
+	///     <paramref name="projectFiles"/> and each name, the nearest one at or above the project's
+	///     directory, where MSBuild stops too. Up to the top of the drive, whatever boundary the
+	///     workspace has: these are the directories the load has just walked for the same names, and
+	///     only whether a file is there is asked. Reading one is the boundary's to allow (#568).
+	/// </summary>
+	public static IEnumerable<string> DirectoryFilesAbove(IEnumerable<string> projectFiles)
+	{
+		// The projects of a solution share most of the way up, so each directory is asked once.
+		var nearest = new Dictionary<string, string?>(SecurityBoundary.PathComparer);
+		var walked  = new List<string>();
+		var yielded = new HashSet<string>(SecurityBoundary.PathComparer);
+		
+		foreach(var projectFile in projectFiles)
+			foreach(var name in directoryFileNames) {
+				
+				string? found = null;
+				
+				walked.Clear();
+				
+				for(var directory = Path.GetDirectoryName(projectFile); !string.IsNullOrEmpty(directory); directory = Path.GetDirectoryName(directory)) {
+					
+					var candidate = Path.Combine(directory, name);
+					
+					if(nearest.TryGetValue(candidate, out found))
+						break;
+					
+					walked.Add(candidate);
+					
+					if(File.Exists(candidate)) {
+						
+						found = candidate;
+						
+						break;
+					}
+				}
+				
+				foreach(var candidate in walked)
+					nearest[candidate] = found;
+				
+				if(found is not null && yielded.Add(found))
+					yield return found;
+			}
+	}
+	
 	/// <summary>
 	///     The authored files a property of <paramref name="projectFile"/> can be set in, loaded
 	///     with their line numbers: see the type's remarks. A file that cannot be read or is not
@@ -236,23 +284,10 @@ internal static partial class ProjectEvaluation
 		
 		queue.Enqueue(projectFile);
 		
-		foreach(var name in (string[]) ["Directory.Build.props", "Directory.Packages.props", "Directory.Build.targets"])
-			for(var directory = Path.GetDirectoryName(projectFile); directory is not null; directory = Path.GetDirectoryName(directory)) {
-				
-				var candidate = Path.Combine(directory, name);
-				
-				// Nothing outside the boundary is looked at, not even for whether it is there.
-				if(!boundary.IsPathAllowed(candidate))
-					break;
-				
-				// MSBuild takes the nearest one and stops there.
-				if(File.Exists(candidate)) {
-					
-					queue.Enqueue(candidate);
-					
-					break;
-				}
-			}
+		// Read below only when the boundary allows it: one above the workspace root is a file the
+		// boundary trusts by itself (#568), since the build reads it wherever it is.
+		foreach(var above in DirectoryFilesAbove([projectFile]))
+			queue.Enqueue(above);
 		
 		while(queue.Count > 0 && files.Count < MaxFiles) {
 			
