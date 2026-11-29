@@ -509,7 +509,7 @@ i.e. not a tracked source or additional document (see [`InvalidateFile` Contract
 
 | # | Test | Result |
 |---|------|--------|
-| 1 | under `bin`/`obj`/`.git`/`.vs`/`node_modules`/`packages` (`EditClassifier.IsUnderExcludedDirectory`) | no-op — runs first because `obj/` holds NuGet's generated `*.nuget.g.props` and `*.GeneratedMSBuildEditorConfig.editorconfig` |
+| 1 | under `bin`/`obj`/`.git`/`.vs`/`node_modules`/`packages` (`EditClassifier.IsUnderExcludedDirectory`) | no-op — runs first because `obj/` holds NuGet's generated `*.nuget.g.props` and `*.GeneratedMSBuildEditorConfig.editorconfig`. The names count below the workspace root and, for a path outside it, below the directory of a loaded project that contains it (#548); the generated analyzer config is a no-op by its name as well, since a project's intermediate directory need not be below its own |
 | 2 | extension `.cs` | reload — `new document` |
 | 3 | extension `.csproj` `.props` `.targets` `.sln` `.slnx` `.slnf` `.editorconfig` `.globalconfig` `.ruleset` `.resx`, or file name `global.json` `nuget.config` `packages.lock.json` `packages.config` | reload — `evaluation input` |
 | 4 | path in any `Project.AdditionalDocuments` | reload — `additional document`. Reachable only for a brand-new `AdditionalFiles` match the workspace has not loaded yet (no `DocumentId` yet, so `ClassifyTrackedDocument` never gets a chance to run) — an *already-tracked* additional document is routed incrementally before this predicate runs (#276) |
@@ -623,7 +623,7 @@ every `TryApplyChanges`, which then toggled `EnableRaisingEvents` (it no longer 
   catches up on what was changed during the load and the watcher start, when nothing was there
   to report it. The window is a few milliseconds on Windows and Linux and noticeably longer on
   macOS. Three kinds of change (#348):
-  - **A document that was written.** Every tracked document (outside `bin`/`obj`) whose mtime
+  - **A document that was written.** Every tracked document (outside `bin`/`obj`, also those of a project outside the root, #548) whose mtime
     is later than the start of construction, less a two-second margin for coarse timestamps,
     is queued; the flush drops the ones whose content is unchanged.
   - **A file that was deleted.** A tracked file that is not on disk — a document, or a file

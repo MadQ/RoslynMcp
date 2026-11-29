@@ -68,7 +68,66 @@ internal sealed partial class WorkspaceManager
 			///     documents — see <see cref="IsUnderNeverInputDirectory"/>.
 			/// </summary>
 			public bool IsUnderExcludedDirectory(string fullPath) =>
-				IsUnder(fullPath, name => ignoreRules.IsExcluded(name));
+				IsUnder(rootPath, fullPath, name => ignoreRules.IsExcluded(name));
+			
+			/// <summary>
+			///     <see cref="IsUnderExcludedDirectory(string)"/>, and for a path outside the root the same
+			///     names below the directory of a loaded project that contains it (#548). A solution
+			///     may reference a project in a sibling directory, whose <c>obj</c> the root-relative
+			///     rule does not reach: the generated analyzer config the load's own design-time build
+			///     writes there was taken for an outside change, and every load was followed by a
+			///     reload. Anchored at the project's directory and not at what the path and the root
+			///     have in common: a sibling at <c>…\packages\Lib</c> would lose every change.
+			/// </summary>
+			public bool IsUnderExcludedDirectory(Solution solution, string fullPath)
+			{
+				if(IsUnderExcludedDirectory(fullPath))
+					
+					return true;
+				
+				if(SecurityBoundary.IsUnderDirectory(fullPath, rootPath))
+					
+					return false;
+				
+				// The nearest project directory above the path, not any: with a project at
+				// …\shared and another at …\shared\packages\Lib, the outer one would leave out
+				// everything of the inner by the name of a directory between them.
+				string? nearest = null;
+				
+				foreach(var directory in OutsideProjectDirectories(solution))
+					if((nearest is null || directory.Length > nearest.Length) && SecurityBoundary.IsUnderDirectory(fullPath, directory))
+						nearest = directory;
+				
+				return nearest is not null && IsUnder(nearest, fullPath, name => ignoreRules.IsExcluded(name));
+			}
+			
+			// The last answer of OutsideProjectDirectories. The catch-up scan asks for every
+			// document outside the root against one solution. One reference, replaced whole, as
+			// lastLoaded is. The solution is held weakly: the scan after a load is often the last
+			// to ask for a long time, and its snapshot would keep the compilations of every
+			// project changed since alive.
+			sealed record Outside(WeakReference<Solution> Solution, string[] Directories);
+			
+			Outside? lastOutside;
+			
+			// The directories of the loaded projects that lie outside the root. Asked only for a
+			// path outside the root, so an ordinary edit never pays for the pass over the projects.
+			string[] OutsideProjectDirectories(Solution solution)
+			{
+				if(lastOutside is { } last && last.Solution.TryGetTarget(out var held) && ReferenceEquals(held, solution))
+					
+					return last.Directories;
+				
+				string[] directories = [.. solution.Projects
+					.Select(project => Path.GetDirectoryName(project.FilePath))
+					.OfType<string>()
+					.Where(directory => !SecurityBoundary.IsUnderDirectory(directory, rootPath))
+					.Distinct(SecurityBoundary.PathComparer)];
+				
+				lastOutside = new(new(solution), directories);
+				
+				return directories;
+			}
 			
 			/// <summary>
 			///     Whether <paramref name="fullPath"/> lies under a directory that can never
@@ -80,13 +139,15 @@ internal sealed partial class WorkspaceManager
 			///     decision to force a full reload. See <see cref="IsUnderExcludedDirectory"/>.
 			/// </summary>
 			public bool IsUnderNeverInputDirectory(string fullPath) =>
-				IsUnder(fullPath, name => ignoreRules.IsNeverInput(name));
+				IsUnder(rootPath, fullPath, name => ignoreRules.IsNeverInput(name));
 	
 			// Reason literals double as the log vocabulary for "Reload — Flagged (<reason>)".
 			public const string ReasonNewDocument     = "new document";
 			public const string ReasonEvaluationInput = "evaluation input";
 			public const string ReasonAdditionalDoc   = "additional document";
 			public const string ReasonAnalyzerConfig  = "analyzer config document";
+			
+			const string GeneratedEditorConfigSuffix = ".GeneratedMSBuildEditorConfig.editorconfig";
 			
 			// Files MSBuild reads while evaluating a project — a change to any of them can alter the
 			// compilation even though Roslyn never sees them as documents. Directory.Build.props,
@@ -133,7 +194,16 @@ internal sealed partial class WorkspaceManager
 				
 				// A .cs under bin/ or obj/ that is not already a document is a compiler artifact, and a
 				// .props there is NuGet's. Neither is source.
-				if(IsUnderExcludedDirectory(fullPath))
+				if(IsUnderExcludedDirectory(solution, fullPath))
+					
+					return false;
+				
+				// The analyzer config the SDK generates for a project, by its name (#548): a referenced
+				// project outside the root with the artifacts output layout has its intermediate
+				// directory outside its own, where no rule by directory finds it. What it holds are
+				// the project's properties, and a change of those is a change of a project or
+				// props file, which flags the reload itself.
+				if(Path.GetFileName(fullPath.AsSpan()).EndsWith(GeneratedEditorConfigSuffix, StringComparison.OrdinalIgnoreCase))
 					
 					return false;
 				
@@ -396,15 +466,15 @@ internal sealed partial class WorkspaceManager
 	
 			/// <summary>
 			///     True when any directory segment of <paramref name="fullPath"/> below
-			///     the workspace root matches <paramref name="excluded"/>. Name-based only — no
+			///     <paramref name="basePath"/> matches <paramref name="excluded"/>. Name-based only — no
 			///     <c>FileInfo</c> stat, because this runs on every FileSystemWatcher event.
 			/// </summary>
-			bool IsUnder(string fullPath, Func<string, bool> excluded)
+			static bool IsUnder(string basePath, string fullPath, Func<string, bool> excluded)
 			{
 				string relative;
 	
 				try {
-					relative = Path.GetRelativePath(rootPath, fullPath);
+					relative = Path.GetRelativePath(basePath, fullPath);
 				}
 				catch(ArgumentException) {
 					return false;
@@ -413,7 +483,7 @@ internal sealed partial class WorkspaceManager
 				var segments = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
 				;
 	
-				// Outside the root entirely — not ours to filter. The first segment must equal ".."
+				// Outside the base entirely — not ours to filter. The first segment must equal ".."
 				// exactly: a prefix test would also catch a directory legitimately named "..config",
 				// which is inside the root and must still be subject to the exclusions below. A rooted
 				// result means GetRelativePath could not relativize at all (different volume).
