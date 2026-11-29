@@ -44,6 +44,51 @@ static partial class DefaultWorkspaceTests
 					$"expected two candidates naming App.csproj and Lib.csproj, and Lib's declaration on the retry; got {data?.ToJsonString() ?? "null"} / {retry?.ToJsonString() ?? "null"}");
 			}),
 			
+			// #552: a candidate's project file as projectPath is answered from the solution above that
+			// project, which for a shared library is not the one asked about. So each candidate carries
+			// what picks it in the solution the call named: its qualified name for a type (App.TwiceDeclared
+			// against Lib.TwiceDeclared), its qualified containing type for a member (Mark in both), and the
+			// hint names those, not the project. Each must then answer with no projectPath, which is the
+			// default solution. A qualified member name (Lib.TwiceDeclared.Mark) passed the project lookup
+			// and was then "not found" by the tool itself: it must answer too.
+			new("DefaultWorkspace: candidates carry qualified names that pick one in the same solution", async () => {
+				
+				var (typeOk, types)     = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "TwiceDeclared" });
+				var (memberOk, members) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Mark" });
+				
+				string[] Values(JsonNode? data, string field) =>
+					[..(data?["candidates"]?.AsArray() ?? []).Select(candidate => candidate?[field]?.GetValue<string>() ?? "").Order()];
+				
+				var hint = types?["hint"]?.GetValue<string>() ?? "";
+				
+				var (byTypeOk, byType)         = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "Lib.TwiceDeclared" });
+				var (byContainingOk, byMember) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Mark", containingType = "Lib.TwiceDeclared" });
+				var (qualifiedOk, qualified)   = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Lib.TwiceDeclared.Mark" });
+				
+				// The declaration itself, by its file: the definition's own, or a reference search's declarations.
+				static bool Declared(JsonNode? data, string file) =>
+					data?["error"] is null
+					&& ((data?["file"] ?? data?["declarations"]?[0]?["file"])?.GetValue<string>() ?? "").Replace('\\', '/') == file
+					&& data?["declarations"]?.AsArray().Count is null or 1;
+				
+				static bool InLib(JsonNode? data) => Declared(data, "Lib/TwiceDeclared.cs");
+				
+				// A handed-out qualified name that is the end of another's still picks its own.
+				var (suffixedOk, suffixed) = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "Suffixed" });
+				var (exactOk, exact)       = await Call(rootedCtx, "roslyn_get_symbol_definition", new { symbolName = "Lib.Suffixed" });
+				
+				if(!suffixedOk || !Values(suffixed, "qualifiedName").SequenceEqual(["Contoso.Lib.Suffixed", "Lib.Suffixed"]) || !exactOk || !Declared(exact, "Lib/Suffixed.cs"))
+					
+					return Verdict(false, $"expected two Suffixed candidates and Lib.Suffixed picking Lib's alone; got {suffixed?.ToJsonString() ?? "null"} / {exact?.ToJsonString() ?? "null"}");
+				
+				return Verdict(typeOk && memberOk
+					&& Values(types, "qualifiedName").SequenceEqual(["App.TwiceDeclared", "Lib.TwiceDeclared"])
+					&& Values(members, "containingType").SequenceEqual(["App.TwiceDeclared", "Lib.TwiceDeclared"])
+					&& hint.Contains("qualifiedName") && hint.Contains("same projectPath")
+					&& byTypeOk && InLib(byType) && byContainingOk && InLib(byMember) && qualifiedOk && InLib(qualified),
+					$"expected qualified candidates, a hint naming them, and Lib's declaration for each narrowed call; got {types?.ToJsonString() ?? "null"} / {members?.ToJsonString() ?? "null"} / {byType?.ToJsonString() ?? "null"} / {byMember?.ToJsonString() ?? "null"} / {qualified?.ToJsonString() ?? "null"}");
+			}),
+			
 			// What a tool is after decides which declarations count. Shadowed is a class in Lib and
 			// a method in App, and the method calls ShadowHelper. A type before any member, applied
 			// across the solution, sent the call graph of the method to Lib, where the class has no

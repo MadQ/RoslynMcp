@@ -2446,21 +2446,67 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// </summary>
 	protected static ISymbol? FindSymbol(Compilation compilation, string name, string? containingType)
 	{
+		// The source lookup of a qualified name before SimpleNameFinder, which takes the first type whose
+		// display ends with the name: Contoso.Lib.Options for Lib.Options, where Lib.Options exists too.
 		if(containingType is not null) {
 			
 			var type = GetTypeByMetadataNameOrBest(compilation, containingType)
+				?? FindQualifiedType(compilation, containingType)
 				?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType));
 			
 			return type?.GetMembers(name).FirstOrDefault();
 		}
 		
+		// The source is walked once for both uses of the qualified name, and only when it is needed.
+		ISymbol[]? named = null;
+		
+		ISymbol[] Named() => named ??= QualifiedMatches(compilation, name);
+		
 		var typeSymbol = GetTypeByMetadataNameOrBest(compilation, name)
+			?? QualifiedType(Named(), name)
 			?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(name));
 		
 		return typeSymbol is not null
 			? typeSymbol
-			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name))
+			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name)) ?? ExactFirst(Named(), name, symbol => symbol).FirstOrDefault()
 		;
+	}
+	
+	/// <summary>
+	///     The source symbols that answer to a qualified name (<c>Ns.Type.Member</c>, <c>Outer.Inner</c>, a
+	///     generic type without its arity), by the rule the project lookup uses (<c>IsNamed</c>). The lookups
+	///     above take a type's metadata name, or a simple name: a member named with its type, a nested type and
+	///     a generic type were found by the project lookup and then "not found" by the tool (#552), and those are
+	///     the names an ambiguity answer hands out to keep a call in the solution it named. Empty for a name
+	///     without a qualifier, which the lookups above have already answered. An exact match wins over the
+	///     symbols the name is only the end of (<see cref="ExactFirst"/>).
+	/// </summary>
+	protected static ISymbol[] FindQualified(Compilation compilation, string name) =>
+		ExactFirst(QualifiedMatches(compilation, name), name, symbol => symbol);
+	
+	/// <summary>
+	///     The type <see cref="FindQualified"/> finds for a qualified type name, for the lookups that want a
+	///     type. Types only before the exact match is preferred: an exact member of the name (a property
+	///     <c>Lib.Options</c>) must not push out the type it is not (#552 review).
+	/// </summary>
+	protected static INamedTypeSymbol? FindQualifiedType(Compilation compilation, string name) =>
+		QualifiedType(QualifiedMatches(compilation, name), name);
+	
+	/// <summary>The type among <paramref name="matches"/> a qualified type name means: types only, then the exact one first.</summary>
+	static INamedTypeSymbol? QualifiedType(ISymbol[] matches, string name) =>
+		ExactFirst([..matches.OfType<INamedTypeSymbol>()], name, symbol => symbol).FirstOrDefault();
+	
+	/// <summary>The source symbols <see cref="IsNamed"/> accepts for a qualified name, exact or not; empty for a name without a qualifier.</summary>
+	static ISymbol[] QualifiedMatches(Compilation compilation, string name)
+	{
+		if(WithoutArity(name).LastIndexOf('.') <= 0)
+			
+			return [];
+		
+		var finder = new AllSymbolsFinder(SimpleNameOf(name));
+		finder.Visit(compilation.Assembly.GlobalNamespace);
+		
+		return [..finder.Results.Where(symbol => IsNamed(symbol, name))];
 	}
 	
 	/// <summary>
@@ -2481,7 +2527,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		var finder = new AllSymbolsFinder(symbolName);
 		finder.Visit(compilation.Assembly.GlobalNamespace);
 		
-		return [.. finder.Results];
+		return finder.Results.Count > 0 ? [.. finder.Results] : FindQualified(compilation, symbolName);
 	}
 	
 	/// <summary>
@@ -2549,12 +2595,19 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var span = s.Locations.FirstOrDefault(l => l.IsInSource)?.GetLineSpan();
 			var file = span?.Path is { Length: > 0 } p ? TryMakeRelative(p, rootPath) ?? p : null;
 			
+			// Qualified, so that a candidate can be told from one of the same name in another namespace
+			// without leaving the solution the call named (#552): a project path would.
 			return new SymbolCandidate(
 				s.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
 				s.Kind.ToString().ToLowerInvariant(),
-				s.ContainingType?.Name,
+				s.ContainingType?.ToDisplayString(QualifiedName),
 				file,
-				span is { } sp ? sp.StartLinePosition.Line + 1 : 0);
+				span is { } sp ? sp.StartLinePosition.Line + 1 : 0) {
+				
+				// A constructor is looked up by its type (containingType), not by Ns.Type.Type, which no
+				// lookup reads as a constructor: the name would lead to "not found".
+				QualifiedName = s is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } ? null : s.ToDisplayString(QualifiedName),
+			};
 		}).ToArray();
 		
 		return new AmbiguousSymbolResult(

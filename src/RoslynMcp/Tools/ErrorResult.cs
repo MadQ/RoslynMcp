@@ -145,11 +145,30 @@ internal sealed record SymbolCandidate(
 {
 	/// <summary>
 	///     The project file that declares the candidate, set when the candidates are one per project
-	///     of a solution (#296): the value to pass back as projectPath.
+	///     of a solution (#296). Information, not the way back in: a project file passed as projectPath
+	///     is answered from the solution above it, which may not be the one the call named (#552).
 	/// </summary>
 	[JsonPropertyName("project")]
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? Project { get; init; }
+	
+	/// <summary>
+	///     The candidate's name with its namespace and containing types (<c>Contoso.Shared.Options</c>,
+	///     <c>Contoso.Shared.Options.Load</c>), without type arguments: passed back as the name with the same
+	///     projectPath, it picks this candidate where only the namespace tells them apart, and the call stays
+	///     in the solution it named (#552).
+	/// </summary>
+	[JsonPropertyName("qualifiedName")]
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? QualifiedName { get; init; }
+	
+	/// <summary>
+	///     The loaded solution the candidate was found in, in a session whose root holds several (#501, #552):
+	///     the projectPath to pass back with its qualifiedName.
+	/// </summary>
+	[JsonPropertyName("solution")]
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? Solution { get; init; }
 }
 
 /// <summary>

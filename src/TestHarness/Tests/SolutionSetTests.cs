@@ -301,6 +301,18 @@ static class SolutionSetTests
 					
 					return Verdict(false, $"expected Greet through App.csproj answered from Alpha with a caution naming Beta, and IDisposable not looked for with a hint saying so; got {viaProject?.ToJsonString() ?? "null"} / {framework?.ToJsonString() ?? "null"}", sw);
 				
+				// Each Twin candidate names the loaded solution it was found in, and that solution with the
+				// candidate's qualified name picks it there (#552): the way back in that names a solution.
+				var libTwin = two?["candidates"]?.AsArray().FirstOrDefault(candidate => candidate?["qualifiedName"]?.GetValue<string>() == "Lib.Twin");
+				var picked  = await Call("roslyn_find_references", new { symbolName = "Lib.Twin", projectPath = libTwin?["solution"]?.GetValue<string>() ?? "" });
+				
+				if(libTwin is null || Slashed(libTwin["solution"]?.GetValue<string>()) != "Beta/src/Beta.slnx" || picked?["error"] is not null
+					// Relative to Beta's directory: the call named that solution.
+					|| !FilesOf(picked, "declarations").SequenceEqual(["Lib/Twin.cs"])
+					|| two?["candidates"]?.AsArray().Any(candidate => candidate?["solution"] is null) != false)
+					
+					return Verdict(false, $"expected each Twin candidate with its solution, and Lib.Twin picked through Beta's; got {two?.ToJsonString() ?? "null"} / {picked?.ToJsonString() ?? "null"}", sw);
+				
 				return Verdict(one?["error"] is null && FilesOf(one, "declarations").SequenceEqual(["Beta/src/Lib/Worker.cs"])
 					&& two?["candidates"]?.AsArray().Count == 2
 					&& shared?["error"]?.GetValue<string>() == "symbol_in_shared_project"

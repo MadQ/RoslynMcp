@@ -212,11 +212,13 @@ internal abstract partial class RoslynMcpTool
 			});
 		}
 		
-		DeclaringProject[] projects = [..found.Select(entry => entry.Declaring).DistinctBy(declaring => declaring.Project, SecurityBoundary.PathComparer)];
+		var perProject = found.DistinctBy(entry => entry.Declaring.Project, SecurityBoundary.PathComparer).ToArray();
+		
+		DeclaringProject[] projects = [..perProject.Select(entry => entry.Declaring)];
 		
 		if(projects.Length > 1)
 			
-			return (resolved, AmbiguousProjectError(projects, symbolName, root, "the loaded solutions"));
+			return (resolved, AmbiguousProjectError(projects, symbolName, root, "the loaded solutions", [..perProject.Select(entry => Relative(entry.Solution))]));
 		
 		string[] holding = [..found.Select(entry => entry.Solution).Distinct(SecurityBoundary.PathComparer)];
 		
@@ -557,6 +559,15 @@ internal abstract partial class RoslynMcpTool
 				: found,
 		};
 		
+		// An exact qualified name picks its own symbol over those it is only the end of: the qualifiedName
+		// an ambiguity answer hands out (Lib.Options) must pick that candidate, not Contoso.Lib.Options too.
+		// After the kind is settled, so that an exact match of a kind the tool does not want (a property
+		// Lib.Options, for a type tool) does not push out the suffix match it does.
+		found = ExactFirst(found, symbolName, symbol => symbol);
+		
+		if(containingType is not null)
+			found = ExactFirst(found, containingType, symbol => symbol.ContainingType!);
+		
 		var byProject = new List<DeclaringProject>();
 		
 		foreach(var symbol in found) {
@@ -672,6 +683,26 @@ internal abstract partial class RoslynMcpTool
 		return qualified == name || qualified.EndsWith("." + name, StringComparison.Ordinal);
 	}
 	
+	/// <summary>
+	///     <paramref name="named"/>, narrowed to the symbols whose qualified name (that of <paramref name="by"/>)
+	///     is <paramref name="given"/> as a whole, when there are any (#552 review). <see cref="IsNamed"/> lets a
+	///     qualified name match from any of its dots on, so that <c>Outer.Inner</c> finds <c>Ns.Outer.Inner</c>;
+	///     but a name that is some symbol's whole name means that one, and not the others it is the end of. A
+	///     name without a qualifier is left as it matched.
+	/// </summary>
+	static T[] ExactFirst<T>(T[] named, string given, Func<T, ISymbol> by)
+	{
+		var plain = WithoutArity(given);
+		
+		if(plain.LastIndexOf('.') <= 0)
+			
+			return named;
+		
+		T[] exact = [..named.Where(item => by(item).ToDisplayString(QualifiedName) == plain)];
+		
+		return exact.Length > 0 ? exact : named;
+	}
+	
 	/// <summary>The last part of a possibly qualified or generic metadata name: <c>Ns.Outer`1</c> → <c>Outer</c>.</summary>
 	static string SimpleNameOf(string name)
 	{
@@ -711,17 +742,41 @@ internal abstract partial class RoslynMcpTool
 	
 	/// <summary>
 	///     The failure for a name declared in several projects of a solution: one candidate per
-	///     project, each with the project to pass back as projectPath.
+	///     project, each with what to pass back to pick it without leaving the solution (#552). A
+	///     candidate's project file as projectPath would be answered from the solution above that
+	///     project (#542), which for a shared library is its own solution and not the one asked about:
+	///     another load, and an answer without the consumers the caller was after. The qualified name
+	///     (or containing type) with the same projectPath keeps the call where it is; where two
+	///     candidates share their qualified name (one file linked into two projects), only their
+	///     position tells them apart. In a solution set, <paramref name="solutions"/> gives each
+	///     candidate the loaded solution it was found in, which is then the projectPath to pass.
 	/// </summary>
-	static AmbiguousSymbolResult AmbiguousProjectError(DeclaringProject[] candidates, string symbolName, string rootPath, string within = "the solution")
+	static AmbiguousSymbolResult AmbiguousProjectError(DeclaringProject[] candidates, string symbolName, string rootPath, string within = "the solution", string[]? solutions = null)
 	{
 		var named = AmbiguousSymbolError([..candidates.Select(candidate => candidate.Symbol)], symbolName, rootPath);
 		
+		SymbolCandidate[] listed = [..named.Candidates.Select((candidate, index) => candidate with { Project = candidates[index].Project, Solution = solutions?[index] })];
+		
+		var where = solutions is null
+			? "the same projectPath"
+			: "the candidate's solution as projectPath"
+		;
+		
+		// A constructor has no qualifiedName and is named by its containingType, which is qualified: two
+		// constructors of one type in two projects are alike all the same. In a solution set the solution is
+		// part of what picks a candidate, so two of one name in two solutions are not alike (null elsewhere).
+		var alike = listed.GroupBy(candidate => (candidate.Solution, candidate.QualifiedName ?? $"{candidate.ContainingType}..ctor")).Any(group => group.Count() > 1)
+			? " Candidates with the same name cannot be told apart by it: pick one by filePath and line, where the tool takes them."
+			: ""
+		;
+		
 		return new AmbiguousSymbolResult(
 			$"'{symbolName}' is declared in {candidates.Length} projects of {within}.",
-			[..named.Candidates.Select((candidate, index) => candidate with { Project = candidates[index].Project })],
-			"Re-call with one candidate's project as projectPath. " +
-			"If the user's intent is not clear from the conversation, ask them which project they meant.");
+			listed,
+			$"Re-call with {where} and one candidate's qualifiedName as the name (or its containingType, for a member), " +
+			"or its filePath and line where the tool takes them: the call then stays in that solution. A candidate's project as projectPath " +
+			"is answered from the solution above that project, which may be another one." + alike + " " +
+			"If the user's intent is not clear from the conversation, ask them which candidate they meant.");
 	}
 	
 	/// <summary>The parameter text for a <c>symbolName</c> that may hold several names (#459).</summary>
