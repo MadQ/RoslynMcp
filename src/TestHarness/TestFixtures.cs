@@ -277,7 +277,9 @@ static class TestFixtures
 				
 				// A run that was killed can leave a link nobody may open (Linked Workspace, #570),
 				// which only its own teardown reset. Without this the tree stayed at every start.
-				if(OperatingSystem.IsWindows() && RunTool("icacls", dir, "/reset", "/T", "/L", "/C", "/Q").Ok) {
+				if(OperatingSystem.IsWindows()) {
+					
+					ResetLinkEntries(dir);
 					
 					try {
 						Directory.Delete(dir, recursive: true);
@@ -298,6 +300,22 @@ static class TestFixtures
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 		}
+	}
+	
+	// Puts the inherited access-control entries back on every link in a tree, one link at a time.
+	// Not the tool's own walk of the tree: that one may go through a link, and a fixture's link
+	// can lead out of its tree. This walk does not enter a link, and passes what it may not open.
+	static void ResetLinkEntries(string tree)
+	{
+		var walk = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 };
+		
+		try {
+			
+			foreach(var entry in new DirectoryInfo(tree).EnumerateFileSystemInfos("*", walk))
+				if(entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+					RunTool("icacls", entry.FullName, "/L", "/reset");
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 	}
 	
 	/// <summary>

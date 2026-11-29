@@ -124,9 +124,17 @@ static class LinkedWorkspaceTests
 		// path nobody can resolve, which is the same with and without this rule.
 		var linkNear = fx.PathOf("behind/proj/near");
 		
+		// And one whose target names the workspace as it was opened, through the gate: the parts of
+		// that target up to the root are the path the workspace is trusted by.
+		var linkFar = fx.PathOf("behind/proj/far");
+		
 		try {
-			if(linksMade)
+			
+			if(linksMade) {
+				
 				Directory.CreateSymbolicLink(linkNear, "lib");
+				Directory.CreateSymbolicLink(linkFar,  Path.Combine(linkGate, "proj", "lib"));
+			}
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 		
@@ -427,17 +435,23 @@ static class LinkedWorkspaceTests
 					
 					// By its full path: a path relative to the root that the boundary refuses is
 					// looked up by its name next, and found in lib without any link.
-					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call",
-						@params = new { name = "roslyn_read_file", arguments = new { filePath = Path.Combine(behind, "near", "Inner.txt"), projectPath = behind } } });
+					foreach(var link in new[] { "near", "far" }) {
+						
+						await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call",
+							@params = new { name = "roslyn_read_file", arguments = new { filePath = Path.Combine(behind, link, "Inner.txt"), projectPath = behind } } });
+						
+						var resp = await ctx.ReceiveAsync();
+						var head = resp?["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? "no response";
+						
+						// A read that worked is a header and the text; one that was refused is the error alone.
+						var text = resp?["result"]?["content"] is JsonArray { Count: > 1 } blocks ? blocks[1]?["text"]?.GetValue<string>() : null;
+						
+						if(text?.Contains("reached-below-the-gate") != true)
+							
+							return (false, $"FAIL  ({link}/Inner.txt was not read: {head})");
+					}
 					
-					var resp = await ctx.ReceiveAsync();
-					var head = resp?["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? "no response";
-					// A read that worked is a header and the text; one that was refused is the error alone.
-					var text = resp?["result"]?["content"] is JsonArray { Count: > 1 } blocks ? blocks[1]?["text"]?.GetValue<string>() : null;
-					
-					return text?.Contains("reached-below-the-gate") == true
-						? (true,  "PASS")
-						: (false, $"FAIL  (near/Inner.txt was not read: {head})");
+					return (true, "PASS  (through a link with a relative target, and through one whose target names the workspace as opened)");
 				}),
 		};
 		
@@ -452,7 +466,7 @@ static class LinkedWorkspaceTests
 			
 			// The links first, and only the links: deleting the tree through them would reach
 			// into their targets.
-			foreach(var link in new[] { linkNear, linkGate, linkSealed, linkCased, linkAlias, linkInside, linkAbove })
+			foreach(var link in new[] { linkNear, linkFar, linkGate, linkSealed, linkCased, linkAlias, linkInside, linkAbove })
 				try {
 					if(Directory.Exists(link))
 						Directory.Delete(link);

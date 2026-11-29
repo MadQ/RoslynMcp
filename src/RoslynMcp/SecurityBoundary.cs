@@ -58,15 +58,16 @@ internal sealed partial class SecurityBoundary
 	public SecurityBoundary(string workspaceRoot)
 	{
 		this.workspaceRoot = workspaceRoot;
-		trusted            = new([workspaceRoot], [], noFiles);
+		trusted            = new([workspaceRoot], [], noFiles, noFiles);
 	}
 	
 	/// <summary>
 	///     What <see cref="Plan"/> worked out: the trusted roots, the project directories that are not
 	///     trusted, and the single files trusted outside the roots, keyed by each path that names one,
-	///     with where it leads.
+	///     with where it leads; and for each of those paths the directory it was judged below, the one
+	///     it shares with a root, so that a later check judges it from the same place.
 	/// </summary>
-	internal sealed record Trust(string[] Roots, string[] Refused, Dictionary<string, string> Files)
+	internal sealed record Trust(string[] Roots, string[] Refused, Dictionary<string, string> Files, Dictionary<string, string> JudgedBelow)
 	{
 		/// <summary>The trusted files, each once, by where it leads.</summary>
 		public IEnumerable<string> DistinctFiles => Files.Values.Distinct(PathComparer);
@@ -147,7 +148,12 @@ internal sealed partial class SecurityBoundary
 			if(roots.Exists(root => IsUnderDirectory(directory, root) && !HasLinkBelowRoot(directory, root)))
 				continue;
 			
-			if(MayBeTrusted(directory))
+			// Judged by where it leads from the root it lies below, which is then below a link, or
+			// from what it shares with the workspace root: a link above that is where the user put
+			// things, and one below it that cannot be read may lead anywhere (#570).
+			var judgedBelow = roots.Find(root => IsUnderDirectory(directory, root)) ?? SharedDirectory(directory, workspaceRoot) ?? "";
+			
+			if(MayBeTrusted(directory, judgedBelow))
 				roots.Add(directory);
 			else if(!refused.Contains(directory, PathComparer))
 				refused.Add(directory);
@@ -180,15 +186,16 @@ internal sealed partial class SecurityBoundary
 		// Per directory, since a folder of linked files is many files in few directories: where it
 		// leads, and whether a link lies on the way down to it from the directory it shares with a
 		// root. Null for a directory nothing in is trusted.
-		var places = new Dictionary<string, (string Resolved, bool Linked)?>(PathComparer);
+		var places = new Dictionary<string, (string Resolved, bool Linked, string Shared)?>(PathComparer);
+		var below  = new Dictionary<string, string>(PathComparer);
 		
-		(string Resolved, bool Linked)? PlaceOf(string directory)
+		(string Resolved, bool Linked, string Shared)? PlaceOf(string directory)
 		{
 			if(places.TryGetValue(directory, out var place))
 				return place;
 			
 			if(SharedWithARoot(directory) is { } shared && ResolveLinks(directory, shared) is { } resolved)
-				place = (resolved, HasLinkBelowRoot(directory, shared));
+				place = (resolved, HasLinkBelowRoot(directory, shared), shared);
 			
 			return places[directory] = place;
 		}
@@ -208,7 +215,7 @@ internal sealed partial class SecurityBoundary
 			if(!seen.Add(path) || roots.Exists(root => IsUnderDirectory(path, root)))
 				continue;
 			
-			if(Path.GetDirectoryName(path) is not { Length: > 0 } directory || PlaceOf(directory) is not var (resolvedDirectory, linked))
+			if(Path.GetDirectoryName(path) is not { Length: > 0 } directory || PlaceOf(directory) is not var (resolvedDirectory, linked, shared))
 				continue;
 			
 			var resolved = Path.Combine(resolvedDirectory, Path.GetFileName(path));
@@ -249,10 +256,16 @@ internal sealed partial class SecurityBoundary
 				continue;
 			
 			files[path] = resolved;
-			files.TryAdd(resolved, resolved);
+			below[path] = shared;
+			
+			// Where it leads names the file too. That path has no link in it, and is judged from
+			// where the shared directory leads: null for one that cannot be worked out, and the
+			// path is then judged whole.
+			if(files.TryAdd(resolved, resolved))
+				below[resolved] = ResolveLinks(shared) ?? "";
 		}
 		
-		return new([..roots], [..refused], files.Count > 0 ? files : noFiles);
+		return files.Count > 0 ? new([..roots], [..refused], files, below) : new([..roots], [..refused], noFiles, noFiles);
 	}
 	
 	// The deepest directory that holds both the path and the directory, or null when they share none.
@@ -290,29 +303,29 @@ internal sealed partial class SecurityBoundary
 	static string? TrustedFile(Trust trust, string normalized)
 		=> trust.Files.Count > 0
 		&& trust.Files.TryGetValue(normalized, out var led)
-		&& ResolveLinks(normalized, DeepestShared(trust.Roots, normalized)) is { } resolved
+		&& ResolveLinks(normalized, trust.JudgedBelow.GetValueOrDefault(normalized, "")) is { } resolved
 		&& PathComparer.Equals(resolved, led) ? resolved : null
 	;
-	
-	// The deepest directory the path shares with a root, from which a trusted file is judged by
-	// where it leads, as when it was trusted. Empty for none, and the path is then judged whole.
-	static string DeepestShared(string[] roots, string path)
-	{
-		var deepest = "";
-		
-		foreach(var root in roots.AsSpan())
-			if(SharedDirectory(path, root) is { } shared && shared.Length > deepest.Length)
-				deepest = shared;
-		
-		return deepest;
-	}
 	
 	/// <summary>
 	///     Whether the directory of a loaded project may become a trusted root. Not where it is far
 	///     more than a project (<see cref="IsNarrow"/>), judged for the directory as written and for
 	///     where it leads: a root itself is never looked at for links, which is right for the root
 	///     the user chose (#330) and would let a project directory that is a link to the home directory
-	///     pass. A directory whose links cannot be followed is not trusted.
+	///     pass. A directory whose links cannot be followed is not trusted, and neither is one
+	///     with a link below <paramref name="judgedBelow"/> whose target cannot be read (#570):
+	///     kept as written, it led to itself, was a root, and everything below a root is allowed
+	///     without a further look.
+	/// </summary>
+	static bool MayBeTrusted(string directory, string judgedBelow)
+		=> IsNarrow(directory)
+		&& ResolveLinks(directory, judgedBelow) is { } resolved
+		&& (PathComparer.Equals(resolved, directory) || IsNarrow(resolved))
+	;
+	
+	/// <summary>
+	///     <see cref="MayBeTrusted(string, string)"/> for a directory that is trusted as it is
+	///     written: one above a root, which is asked only whether it is far more than a project.
 	/// </summary>
 	internal static bool MayBeTrusted(string directory)
 		=> IsNarrow(directory)
@@ -461,7 +474,7 @@ internal sealed partial class SecurityBoundary
 	///     to follow. So is an entry whose link target cannot be read: this is the form for a
 	///     place that is trusted as it is written, a root or a directory above one.
 	/// </summary>
-	internal static string? ResolveLinks(string fullPath) => ResolveLinksPast(fullPath, lenientSegments: int.MaxValue);
+	internal static string? ResolveLinks(string fullPath) => ResolveLinksPast(fullPath, strictBelow: null);
 	
 	/// <summary>
 	///     <see cref="ResolveLinks(string)"/> for a path whose trust rests on where it leads below
@@ -472,9 +485,7 @@ internal sealed partial class SecurityBoundary
 	///     the account cannot open must not lose every write over it. A path that is not below the
 	///     directory is judged from its first part.
 	/// </summary>
-	internal static string? ResolveLinks(string fullPath, string strictBelow)
-		=> ResolveLinksPast(fullPath, IsUnderDirectory(fullPath, strictBelow) ? SegmentCount(strictBelow) : 0)
-	;
+	internal static string? ResolveLinks(string fullPath, string strictBelow) => ResolveLinksPast(fullPath, strictBelow);
 	
 	// The parts of a path below its drive or share, counted as TryPushSegments splits them.
 	static int SegmentCount(string fullPath)
@@ -483,11 +494,16 @@ internal sealed partial class SecurityBoundary
 			.Length
 	;
 	
-	// The resolution itself. The first lenientSegments parts of the path are the ones trusted as
-	// written; the name is not ResolveLinks, which as a method group would then also fit a
-	// projection that takes an index.
-	static string? ResolveLinksPast(string fullPath, int lenientSegments)
+	// The resolution itself, for both forms: with no directory to be strict below, the whole path
+	// is trusted as written.
+	static string? ResolveLinksPast(string fullPath, string? strictBelow)
 	{
+		// The parts of the path that are trusted as written: those of the directory, where the path
+		// lies below it.
+		var lenientSegments = strictBelow is null                    ? int.MaxValue
+			: IsUnderDirectory(fullPath, strictBelow)                ? SegmentCount(strictBelow)
+			: 0;
+		
 		try {
 			
 			// The path is walked one component at a time, a link replaced by its own target
@@ -545,6 +561,13 @@ internal sealed partial class SecurityBoundary
 					
 					return null;
 				
+				// A link below the directory whose target is written through that directory: the
+				// walk starts over at the drive, and the parts of the directory are met again. They
+				// are the very parts the path was trusted by as written, so they are again, and
+				// only what follows them is judged. Without this a link inside a workspace below
+				// an unreadable link was refused whenever its target named the workspace in full.
+				var throughLenient = strict && lenientSegments > 0 && Path.IsPathFullyQualified(target) && IsUnderDirectory(target, strictBelow!);
+				
 				if(Path.IsPathFullyQualified(target)) {
 					
 					var targetRoot = Path.GetPathRoot(target) ?? "";
@@ -560,6 +583,13 @@ internal sealed partial class SecurityBoundary
 				if(!TryPushSegments(pending, target))
 					
 					return null;
+				
+				if(throughLenient) {
+					
+					// The target's parts are on top now, the directory's first.
+					strict          = false;
+					strictWhenBelow = pending.Count - lenientSegments;
+				}
 			}
 			
 			return current;
