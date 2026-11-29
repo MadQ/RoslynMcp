@@ -1,0 +1,1128 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace RoslynMcp.Cli;
+
+static partial class HookCommand
+{
+	/// <summary>
+	///     The hint for a command an agent runs in the shell (#553): a <c>grep</c> over C# files, a
+	///     <c>sed -i</c> of a project file, a <c>dotnet build</c>. The hook used to see the built-in
+	///     file tools only, and in a session with it installed the searching, the reading and a
+	///     version bump in three project files all went through the shell, unseen.
+	///     <para>
+	///         Silent when in doubt. A command gets a hint only when its program is one of the
+	///         families below and an argument names a C# file, an MSBuild file or a glob of them;
+	///         <c>dotnet build</c>, <c>restore</c> and <c>clean</c> need none. A <c>grep</c> over a
+	///         log, a <c>sed</c> in a build script and <c>git commit -m "… Foo.cs"</c> get nothing.
+	///         The command line is split as the shell splits it, with that shell's quoting, into
+	///         pipelines and their stages. Nothing is run or expanded.
+	///     </para>
+	///     <para>
+	///         Where the command is plain, the hint carries the call that does the same, such as
+	///         <c>roslyn_search_files(pattern: "Foo", filePattern: "*.cs")</c>: a search pattern only
+	///         when it means the same as a .NET regular expression, a file to read only when it is
+	///         one file and not a glob. Anything else gets the hint without a call.
+	///     </para>
+	/// </summary>
+	static class ShellCommand
+	{
+		[Flags]
+		enum Kinds { None = 0, CSharp = 1, Project = 2 }
+		
+		// Ordered by how much a hint for it is worth, which picks the one hint of a pipeline: a
+		// listing piped into a search is a search, a read piped into an edit is an edit.
+		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean }
+		
+		// What the value of an option is to the hint.
+		enum Role { Skip, Pattern, PatternFile, File, Type, Extension, Lines, Library }
+		
+		// How a program's options are written: getopt (-abc, -e value, --long=value), PowerShell
+		// (-Name value, -Name:value), Windows (/I, /C:value), and find's predicates.
+		enum Style { Posix, PowerShell, Slash, Find }
+		
+		// The regular expression language a search program reads its pattern in.
+		enum Dialect { None, Basic, Extended, Perl, DotNet, Findstr, Literal }
+		
+		sealed record Tool(Family Family, Style Style, Dialect Dialect, bool PatternFirst, bool CaseSensitive, Dictionary<string, Role> Options, string? OptionalAttached = null);
+		
+		sealed class Stage(Tool tool, string name, string shown)
+		{
+			public Tool   Tool  { get; } = tool;
+			public string Name  { get; } = name;
+			public string Shown { get; } = shown;
+			
+			public Family  Family = tool.Family;
+			public Kinds   Kinds;
+			public string? Pattern;
+			public bool    PatternGiven;   // by an option, so the first argument is no pattern
+			public bool    PatternUnknown; // several, or read from a file
+			public int?    Lines;          // head -n, Get-Content -TotalCount
+			public string? Directory;      // where a listing starts
+			public string? Glob;           // from a file type or an extension option (rg -t cs, fd -e cs)
+			public string? ListName;       // find -name
+			public bool    Fed;            // run by xargs or find -exec: its files come from the stage before
+			public Stage?  Exec;           // the command find -exec runs
+			
+			public readonly List<string>    Targets = [];
+			public readonly HashSet<string> Flags   = new(StringComparer.Ordinal);
+		}
+		
+		const string ProjectSuggestion = "roslyn_search_files with a filePattern such as '*.csproj' or 'Directory.Build.*', roslyn_read_file, "
+			+ "or roslyn_replace_in_file, which refuses an edit that leaves the XML malformed (projectPath optional); "
+			+ "roslyn_get_project_info with properties answers a property's evaluated value and the lines that set it";
+		
+		const string BuildHint   = "Instead of dotnet build, prefer roslyn_build_project (projectPath optional): it checks Roslyn's diagnostics first, builds only when they are clean, "
+			+ "and lists the errors under the declarations they are in; roslyn_get_diagnostics alone is the quick check that the code compiles.";
+		const string RestoreHint = "Instead of dotnet restore, prefer roslyn_restore_packages (projectPath optional): it also reloads the workspace, which does not see the assets file a restore writes.";
+		const string CleanHint   = "Instead of dotnet clean, prefer roslyn_clean_solution (projectPath optional).";
+		
+		static Dictionary<string, Role> Map(params (string Option, Role Role)[] entries)
+		{
+			var map = new Dictionary<string, Role>(StringComparer.Ordinal);
+			
+			foreach(var (option, role) in entries)
+				map[option] = role;
+			
+			return map;
+		}
+		
+		static readonly Tool Grep = new(Family.Search, Style.Posix, Dialect.Basic, PatternFirst: true, CaseSensitive: true, Map(
+			("-e", Role.Pattern), ("--regexp", Role.Pattern), ("-f", Role.PatternFile), ("--file", Role.PatternFile),
+			("-m", Role.Skip), ("--max-count", Role.Skip), ("-A", Role.Skip), ("-B", Role.Skip), ("-C", Role.Skip),
+			("--after-context", Role.Skip), ("--before-context", Role.Skip), ("--context", Role.Skip),
+			("-d", Role.Skip), ("--directories", Role.Skip), ("-D", Role.Skip), ("--devices", Role.Skip), ("--label", Role.Skip), ("--max-depth", Role.Skip),
+			("--include", Role.File), ("--exclude", Role.Skip), ("--exclude-dir", Role.Skip)));
+		
+		static readonly Tool Rg = new(Family.Search, Style.Posix, Dialect.Perl, PatternFirst: true, CaseSensitive: true, Map(
+			("-e", Role.Pattern), ("--regexp", Role.Pattern), ("-f", Role.PatternFile), ("--file", Role.PatternFile),
+			("-g", Role.File), ("--glob", Role.File), ("--iglob", Role.File), ("-t", Role.Type), ("--type", Role.Type), ("-T", Role.Skip), ("--type-not", Role.Skip),
+			("-m", Role.Skip), ("--max-count", Role.Skip), ("-A", Role.Skip), ("-B", Role.Skip), ("-C", Role.Skip),
+			("--after-context", Role.Skip), ("--before-context", Role.Skip), ("--context", Role.Skip),
+			("-j", Role.Skip), ("--threads", Role.Skip), ("-M", Role.Skip), ("--max-columns", Role.Skip), ("-E", Role.Skip), ("--encoding", Role.Skip),
+			("-r", Role.Skip), ("--replace", Role.Skip), ("-d", Role.Skip), ("--max-depth", Role.Skip), ("--type-add", Role.Skip),
+			("--color", Role.Skip), ("--colors", Role.Skip), ("--sort", Role.Skip), ("--sortr", Role.Skip), ("--max-filesize", Role.Skip),
+			("--ignore-file", Role.Skip), ("--engine", Role.Skip), ("--pre", Role.Skip), ("--pre-glob", Role.Skip), ("--path-separator", Role.Skip)));
+		
+		static readonly Tool Findstr = new(Family.Search, Style.Slash, Dialect.Findstr, PatternFirst: true, CaseSensitive: true, Map(
+			("/c:", Role.Pattern), ("/g:", Role.PatternFile), ("/f:", Role.Skip), ("/d:", Role.Skip), ("/a:", Role.Skip)));
+		
+		// Windows' own find.exe, which PowerShell runs for find: a literal search, find "text" file.
+		static readonly Tool WinFind = new(Family.Search, Style.Slash, Dialect.Literal, PatternFirst: true, CaseSensitive: true, Map());
+		
+		static readonly Tool SelectString = new(Family.Search, Style.PowerShell, Dialect.DotNet, PatternFirst: true, CaseSensitive: false, Map(
+			("-pattern", Role.Pattern), ("-path", Role.File), ("-literalpath", Role.File), ("-include", Role.File),
+			("-exclude", Role.Skip), ("-context", Role.Skip), ("-encoding", Role.Skip), ("-culture", Role.Skip), ("-inputobject", Role.Skip)));
+		
+		static readonly Tool Head = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
+			("-n", Role.Lines), ("--lines", Role.Lines), ("-c", Role.Skip), ("--bytes", Role.Skip)));
+		
+		static readonly Tool Tail = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
+			("-n", Role.Skip), ("--lines", Role.Skip), ("-c", Role.Skip), ("--bytes", Role.Skip), ("-s", Role.Skip), ("--sleep-interval", Role.Skip), ("--pid", Role.Skip)));
+		
+		// cat, and the pagers and viewers that read a file the same way; the options are bat's.
+		static readonly Tool Cat = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
+			("-l", Role.Skip), ("--language", Role.Skip), ("-r", Role.Skip), ("--line-range", Role.Skip), ("-H", Role.Skip), ("--highlight-line", Role.Skip),
+			("--theme", Role.Skip), ("--style", Role.Skip), ("-m", Role.Skip), ("--map-syntax", Role.Skip)));
+		
+		static readonly Tool GetContent = new(Family.Read, Style.PowerShell, Dialect.None, PatternFirst: false, CaseSensitive: false, Map(
+			("-path", Role.File), ("-literalpath", Role.File), ("-filter", Role.File), ("-include", Role.File),
+			("-totalcount", Role.Lines), ("-head", Role.Lines), ("-first", Role.Lines), ("-tail", Role.Skip), ("-last", Role.Skip),
+			("-exclude", Role.Skip), ("-encoding", Role.Skip), ("-readcount", Role.Skip), ("-delimiter", Role.Skip), ("-stream", Role.Skip)));
+		
+		// A read unless -i makes it an edit; its script comes first, as a search's pattern does.
+		static readonly Tool Sed = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: true, CaseSensitive: true, Map(
+			("-e", Role.Pattern), ("--expression", Role.Pattern), ("-f", Role.PatternFile), ("--file", Role.PatternFile), ("-l", Role.Skip), ("--line-length", Role.Skip)),
+			OptionalAttached: "-i");
+		
+		// A read unless -i inplace makes it an edit.
+		static readonly Tool Awk = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: true, CaseSensitive: true, Map(
+			("-e", Role.Pattern), ("--source", Role.Pattern), ("-f", Role.PatternFile), ("--file", Role.PatternFile),
+			("-F", Role.Skip), ("--field-separator", Role.Skip), ("-v", Role.Skip), ("--assign", Role.Skip), ("-i", Role.Library), ("--include", Role.Library)));
+		
+		static readonly Tool SetContent = new(Family.Edit, Style.PowerShell, Dialect.None, PatternFirst: false, CaseSensitive: false, Map(
+			("-path", Role.File), ("-literalpath", Role.File), ("-filter", Role.File), ("-include", Role.File),
+			("-value", Role.Skip), ("-encoding", Role.Skip), ("-exclude", Role.Skip), ("-stream", Role.Skip)));
+		
+		static readonly Tool OutFile = new(Family.Edit, Style.PowerShell, Dialect.None, PatternFirst: false, CaseSensitive: false, Map(
+			("-filepath", Role.File), ("-literalpath", Role.File), ("-encoding", Role.Skip), ("-width", Role.Skip), ("-inputobject", Role.Skip)));
+		
+		static readonly Tool Tee = new(Family.Edit, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map());
+		
+		static readonly Tool Ls = new(Family.List, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
+			("-I", Role.Skip), ("--ignore", Role.Skip), ("--hide", Role.Skip), ("-w", Role.Skip), ("--width", Role.Skip), ("-T", Role.Skip)));
+		
+		static readonly Tool GetChildItem = new(Family.List, Style.PowerShell, Dialect.None, PatternFirst: false, CaseSensitive: false, Map(
+			("-path", Role.File), ("-literalpath", Role.File), ("-filter", Role.File), ("-include", Role.File),
+			("-exclude", Role.Skip), ("-depth", Role.Skip), ("-attributes", Role.Skip)));
+		
+		static readonly Tool Find = new(Family.List, Style.Find, Dialect.None, PatternFirst: false, CaseSensitive: true, Map());
+		
+		static readonly Tool Fd = new(Family.List, Style.Posix, Dialect.None, PatternFirst: true, CaseSensitive: true, Map(
+			("-e", Role.Extension), ("--extension", Role.Extension), ("-t", Role.Skip), ("--type", Role.Skip), ("-d", Role.Skip), ("--max-depth", Role.Skip),
+			("-E", Role.Skip), ("--exclude", Role.Skip), ("-S", Role.Skip), ("--size", Role.Skip), ("--changed-within", Role.Skip), ("-c", Role.Skip),
+			("--color", Role.Skip), ("-j", Role.Skip), ("--threads", Role.Skip)));
+		
+		static readonly Tool Dotnet = new(Family.None, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map());
+		
+		// The commands that run the command after them, and which of their options take a value.
+		static readonly HashSet<string> prefixes      = new(StringComparer.Ordinal) { "sudo", "command", "builtin", "exec", "time", "nohup", "env", "xargs" };
+		static readonly HashSet<string> prefixValues  = new(StringComparer.Ordinal) { "-I", "-n", "-P", "-L", "-d", "-s", "-a", "-E", "-u", "-g" };
+		
+		static readonly Regex assignment = new(@"^[A-Za-z_][A-Za-z0-9_]*=", RegexOptions.CultureInvariant);
+		static readonly Regex plainWord  = new(@"^[A-Za-z0-9_.]+$", RegexOptions.CultureInvariant);
+		static readonly Regex sedPrint   = new(@"^(\d+)(?:,(\d+))?p$", RegexOptions.CultureInvariant);
+		
+		/// <summary>
+		///     The hint for <paramref name="command"/>, as run by bash or, with
+		///     <paramref name="powerShell"/>, by PowerShell; <see langword="null"/> for a command
+		///     that gets none. One hint per pipeline, three at most.
+		/// </summary>
+		internal static string? HintFor(string command, bool powerShell)
+		{
+			var hints  = new List<string>();
+			var csharp = false;
+			
+			foreach(var pipeline in Split(command, powerShell)) {
+				
+				Stage? best = null;
+				
+				// What the stages before this one named, kept apart: what a stage read (cat a.cs | grep)
+				// is the input of the next one, what it listed (find | grep) is only names, unless the
+				// next stage was given them as files: by xargs, by find -exec, or as PowerShell's
+				// objects (Get-ChildItem | Select-String).
+				var read        = new List<string>();
+				var listed      = new List<string>();
+				var readKinds   = Kinds.None;
+				var listedKinds = Kinds.None;
+				
+				foreach(var tokens in pipeline) {
+					
+					var stage = StageOf(tokens, 0, powerShell);
+					
+					if(stage is null)
+						continue;
+					
+					if(stage.Family is Family.Build or Family.Restore or Family.Clean) {
+						
+						Add(stage.Family switch { Family.Build => BuildHint, Family.Restore => RestoreHint, _ => CleanHint });
+						continue;
+					}
+					
+					for(var s = stage; s is not null; s = s.Exec) {
+						
+						if(s.Kinds == Kinds.None && s.Family is Family.Search or Family.Edit) {
+							
+							var given = s.Fed || powerShell;
+							
+							s.Kinds = readKinds | (given ? listedKinds : Kinds.None);
+							s.Targets.AddRange(read);
+							
+							if(given)
+								s.Targets.AddRange(listed);
+						}
+						
+						if(s.Kinds == Kinds.None)
+							continue;
+						
+						if(s.Family == Family.Read) {
+							
+							readKinds |= s.Kinds;
+							read.AddRange(s.Targets);
+						}
+						else {
+							
+							listedKinds |= s.Kinds;
+							listed.AddRange(s.Targets);
+						}
+						
+						if(best is null || s.Family > best.Family)
+							best = s;
+					}
+				}
+				
+				if(best is not null) {
+					
+					Add(FileHint(best));
+					csharp |= best.Kinds.HasFlag(Kinds.CSharp);
+				}
+			}
+			
+			if(hints.Count == 0)
+				
+				return null;
+			
+			return "ℹ️ RoslynMcp: " + string.Join(" ", hints) + (csharp ? " These use the Roslyn compiler, so results are semantically accurate." : "");
+			
+			void Add(string hint)
+			{
+				if(hints.Count < 3 && !hints.Contains(hint))
+					hints.Add(hint);
+			}
+		}
+		
+		static string FileHint(Stage stage)
+		{
+			var csharp = stage.Kinds.HasFlag(Kinds.CSharp);
+			
+			var suggestion = stage.Family switch {
+				
+				Family.List     => ListSuggestion,
+				_ when !csharp  => ProjectSuggestion,
+				Family.Read     => ReadSuggestion,
+				Family.Search   => SearchSuggestion,
+				_               => EditSuggestion,
+			};
+			
+			var call = stage.Family switch {
+				
+				Family.Search => SearchCall(stage, csharp),
+				Family.Read   => ReadCall(stage),
+				Family.List   => ListCall(stage),
+				_             => null,
+			};
+			
+			return $"Instead of {stage.Shown} on {(csharp ? ".cs files" : "project and props files")}, prefer {suggestion}."
+				+ (call is null ? "" : $" For this command: {call}.");
+		}
+		
+		// ── The calls ────────────────────────────────────────────────────────────────────────
+		
+		static string? SearchCall(Stage stage, bool csharp)
+		{
+			if(stage.Pattern is not { Length: > 0 } pattern || stage.PatternUnknown)
+				
+				return null;
+			
+			var flags = stage.Flags;
+			
+			// An inverted or a whole-line match has no plain counterpart.
+			if(flags.Contains("-v") || flags.Contains("--invert-match") || flags.Contains("-x") || flags.Contains("--line-regexp")
+				|| flags.Contains("/v") || flags.Contains("/x") || flags.Contains("-notmatch"))
+				
+				return null;
+			
+			var dialect       = stage.Name switch { "egrep" => Dialect.Extended, "fgrep" => Dialect.Literal, _ => stage.Tool.Dialect };
+			var caseSensitive = stage.Tool.CaseSensitive;
+			var word          = flags.Contains("-w") || flags.Contains("--word-regexp");
+			
+			if(flags.Contains("-F") || flags.Contains("--fixed-strings") || flags.Contains("-simplematch") || flags.Contains("/l") || flags.Contains("/c:"))
+				dialect = Dialect.Literal;
+			
+			else if(flags.Contains("-E") || flags.Contains("--extended-regexp"))
+				dialect = Dialect.Extended;
+			
+			else if(flags.Contains("-P") || flags.Contains("--perl-regexp"))
+				dialect = Dialect.Perl;
+			
+			if(flags.Contains("-i") || flags.Contains("-y") || flags.Contains("--ignore-case") || flags.Contains("/i"))
+				caseSensitive = false;
+			
+			if(stage.Name == "rg" && (flags.Contains("-S") || flags.Contains("--smart-case")))
+				caseSensitive = pattern.Any(char.IsUpper);
+			
+			if(stage.Name == "rg" && (flags.Contains("-s") || flags.Contains("--case-sensitive")) || flags.Contains("-casesensitive"))
+				caseSensitive = true;
+			
+			// findstr takes the words of a pattern given without /C: as alternatives.
+			if(dialect == Dialect.Literal && stage.Name == "findstr" && !flags.Contains("/c:") && pattern.Contains(' '))
+				
+				return null;
+			
+			string regex;
+			var    literal = false;
+			
+			switch(dialect) {
+				
+				case Dialect.Literal when word:
+					regex = $@"\b{Regex.Escape(pattern)}\b";
+					word  = false;
+					break;
+				
+				case Dialect.Literal:
+					regex   = pattern;
+					literal = true;
+					break;
+				
+				case Dialect.Basic when !BasicMeansTheSame(pattern):
+				case Dialect.Extended when pattern.Contains("[[:") || pattern.Contains(@"\<") || pattern.Contains(@"\>"):
+				case Dialect.Findstr when !plainWord.IsMatch(pattern):
+				case Dialect.Perl or Dialect.DotNet when pattern.Contains("[[:"):
+					
+					return null;
+				
+				default:
+					regex = pattern;
+					break;
+			}
+			
+			if(word)
+				regex = $@"\b(?:{regex})\b";
+			
+			var names = new List<string>();
+			
+			foreach(var target in stage.Targets) {
+				
+				var name = LastSegment(target);
+				
+				if(KindOf(name) != Kinds.None && !names.Contains(name))
+					names.Add(name);
+			}
+			
+			var filePattern = names.Count switch {
+				
+				0     => stage.Glob,
+				1     => names[0],
+				<= 8  => "{" + string.Join(",", names) + "}",
+				_     => null,
+			};
+			
+			// A search without a filePattern covers the C# files only.
+			if(filePattern is null && !csharp)
+				
+				return null;
+			
+			var call = new StringBuilder("roslyn_search_files(pattern: ").Append(Quote(regex));
+			
+			if(filePattern is not null and not "*.cs")
+				call.Append(", filePattern: ").Append(Quote(filePattern));
+			
+			if(literal)
+				call.Append(", mode: \"literal\"");
+			
+			if(caseSensitive)
+				call.Append(", caseSensitive: true");
+			
+			return call.Append(')').ToString();
+		}
+		
+		// A basic regular expression (grep without -E) reads ( ) { } | + ? as themselves and \( \|
+		// as the operators, the other way round from .NET. Escapes that mean the same character in
+		// both are fine.
+		static bool BasicMeansTheSame(string pattern)
+		{
+			if(pattern.Contains("[[:"))
+				
+				return false;
+			
+			for(var i = 0; i < pattern.Length; i++) {
+				
+				var c = pattern[i];
+				
+				if(c == '\\') {
+					
+					if(i + 1 >= pattern.Length || @".[]*^$\/".IndexOf(pattern[i + 1]) < 0)
+						
+						return false;
+					
+					i++;
+				}
+				else if(@"(){}|+?".IndexOf(c) >= 0)
+					
+					return false;
+			}
+			
+			return true;
+		}
+		
+		static string? ReadCall(Stage stage)
+		{
+			if(stage.Targets.Count != 1 || stage.Targets[0].AsSpan().IndexOfAny("*?{[") >= 0)
+				
+				return null;
+			
+			int? start = null;
+			int? end   = stage.Lines is > 0 ? stage.Lines : null;
+			
+			if(stage.Name == "sed" && stage.Flags.Contains("-n") && stage.Pattern is { } script && sedPrint.Match(script.Trim()) is { Success: true } range) {
+				
+				start = int.Parse(range.Groups[1].Value);
+				end   = range.Groups[2].Success ? int.Parse(range.Groups[2].Value) : start;
+			}
+			
+			var call = new StringBuilder("roslyn_read_file(filePath: ").Append(Quote(stage.Targets[0]));
+			
+			if(start is not null)
+				call.Append(", startLine: ").Append(start);
+			
+			if(end is not null)
+				call.Append(", endLine: ").Append(end);
+			
+			return call.Append(')').ToString();
+		}
+		
+		static string? ListCall(Stage stage)
+		{
+			string? name;
+			bool    recursive;
+			
+			switch(stage.Name) {
+				
+				case "find":
+					name      = stage.ListName;
+					recursive = true;
+					break;
+				
+				case "fd":
+					name      = stage.Pattern is null ? stage.Glob : null;
+					recursive = true;
+					break;
+				
+				default:
+					name      = stage.Targets.Count > 0 ? stage.Targets[0] : null;
+					recursive = stage.Flags.Contains("-R") || stage.Flags.Contains("--recursive")
+						|| stage.Tool.Style == Style.PowerShell && stage.Flags.Any(flag => flag.Length >= 2 && "-recurse".StartsWith(flag, StringComparison.Ordinal));
+					break;
+			}
+			
+			if(name is null)
+				
+				return null;
+			
+			name = name.Replace('\\', '/');
+			
+			var directory = stage.Directory?.Replace('\\', '/');
+			
+			if(directory is not null) {
+				
+				if(directory.StartsWith("./", StringComparison.Ordinal))
+					directory = directory[2..];
+				
+				directory = directory.TrimEnd('/');
+				
+				if(directory is "" or ".")
+					directory = null;
+			}
+			
+			// Only a path below the workspace root can be put as a pattern relative to it.
+			if(Outside(name) || directory is not null && Outside(directory))
+				
+				return null;
+			
+			string pattern;
+			
+			if(name.Contains('/')) {
+				
+				if(recursive && !name.Contains("**"))
+					
+					return null;
+				
+				pattern = name;
+			}
+			else
+				pattern = (directory is null ? "" : directory + "/") + (recursive ? "**/" : "") + name;
+			
+			return $"roslyn_list_files(pattern: {Quote(pattern)}{(recursive ? "" : ", recursive: false")})";
+			
+			static bool Outside(string path) => path.StartsWith('/') || path.StartsWith('~') || path.Contains(':') || path.Split('/').Contains("..");
+		}
+		
+		static string Quote(string value) => JsonSerializer.Serialize(value, RoslynMcpJson.Compact);
+		
+		static string LastSegment(string path)
+		{
+			// The last part of a path, unless that is inside a brace group: *.{cs,csproj} stays whole.
+			var cut = path.LastIndexOfAny(['/', '\\']);
+			
+			return cut < 0 || path.IndexOf('{') is >= 0 and var brace && brace < cut ? path : path[(cut + 1)..];
+		}
+		
+		// ── What an argument names ───────────────────────────────────────────────────────────
+		
+		static Kinds KindOf(string value)
+		{
+			if(value.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+				
+				return Kinds.CSharp;
+			
+			if(value.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) || value.EndsWith(".props", StringComparison.OrdinalIgnoreCase) || value.EndsWith(".targets", StringComparison.OrdinalIgnoreCase))
+				
+				return Kinds.Project;
+			
+			// A brace group of extensions: *.{cs,csproj}.
+			var brace = value.LastIndexOf(".{", StringComparison.Ordinal);
+			var kinds = Kinds.None;
+			
+			if(brace >= 0 && value.EndsWith('}'))
+				foreach(var extension in value[(brace + 2)..^1].Split(','))
+					if(extension.Length > 0 && !extension.Contains('{'))
+						kinds |= KindOf("." + extension);
+			
+			return kinds;
+		}
+		
+		static void AddTarget(Stage stage, string value)
+		{
+			var kinds = KindOf(value);
+			
+			if(kinds == Kinds.None) {
+				
+				// Not a file of the kind the hint is about: for a listing, where it starts.
+				if(stage.Family == Family.List)
+					stage.Directory ??= value;
+				
+				return;
+			}
+			
+			stage.Kinds |= kinds;
+			stage.Targets.Add(value);
+		}
+		
+		static void Apply(Stage stage, Role role, string value)
+		{
+			switch(role) {
+				
+				case Role.Pattern:
+					stage.PatternUnknown |= stage.PatternGiven;
+					stage.Pattern         = stage.PatternGiven ? null : value;
+					stage.PatternGiven    = true;
+					break;
+				
+				case Role.PatternFile:
+					stage.PatternGiven   = true;
+					stage.PatternUnknown = true;
+					break;
+				
+				// rg -g '!*.cs' leaves those files out, and is no file the command is about.
+				case Role.File when !value.StartsWith('!'):
+					AddTarget(stage, value);
+					break;
+				
+				case Role.Type when value.ToLowerInvariant() is "cs" or "csharp":
+					stage.Kinds |= Kinds.CSharp;
+					stage.Glob  ??= "*.cs";
+					break;
+				
+				case Role.Type when value.Equals("msbuild", StringComparison.OrdinalIgnoreCase):
+					stage.Kinds |= Kinds.Project;
+					stage.Glob  ??= "*.{csproj,props,targets}";
+					break;
+				
+				case Role.Extension when KindOf("." + value.TrimStart('.')) is var kinds and not Kinds.None:
+					stage.Kinds |= kinds;
+					stage.Glob  ??= "*." + value.TrimStart('.');
+					break;
+				
+				case Role.Lines when int.TryParse(value, out var lines):
+					stage.Lines = lines;
+					break;
+				
+				case Role.Library when value == "inplace":
+					stage.Family = Family.Edit;
+					break;
+			}
+		}
+		
+		// ── One stage ────────────────────────────────────────────────────────────────────────
+		
+		static Stage? StageOf(List<string> tokens, int start, bool powerShell)
+		{
+			var at  = start;
+			var fed = false;
+			
+			// Variable assignments and the commands that run the command after them.
+			while(at < tokens.Count) {
+				
+				if(assignment.IsMatch(tokens[at])) {
+					
+					at++;
+					continue;
+				}
+				
+				var prefix = ProgramName(tokens[at]).ToLowerInvariant();
+				
+				if(!prefixes.Contains(prefix))
+					break;
+				
+				fed |= prefix == "xargs";
+				
+				for(at++; at < tokens.Count && tokens[at].Length > 1 && tokens[at][0] == '-'; at++)
+					if(prefixValues.Contains(tokens[at]))
+						at++;
+			}
+			
+			if(at >= tokens.Count)
+				
+				return null;
+			
+			var shown = ProgramName(tokens[at]);
+			var name  = shown.ToLowerInvariant();
+			
+			if(name == "dotnet") {
+				
+				var verb   = at + 1 < tokens.Count ? tokens[at + 1].ToLowerInvariant() : "";
+				var family = verb switch { "build" => Family.Build, "restore" => Family.Restore, "clean" => Family.Clean, _ => Family.None };
+				
+				return family == Family.None ? null : new Stage(Dotnet, name, "dotnet " + verb) { Family = family };
+			}
+			
+			if(name == "git" && at + 1 < tokens.Count && tokens[at + 1] == "grep") {
+				
+				at++;
+				name  = "grep";
+				shown = "git grep";
+			}
+			
+			// PowerShell runs Windows' find.exe for find, unless a find from elsewhere comes first on
+			// the path; only that one takes predicates.
+			var tool = name == "find" && powerShell && !tokens.Skip(at + 1).Any(token => token.StartsWith('-'))
+				? WinFind
+				: ToolFor(name, powerShell);
+			
+			if(tool is null)
+				
+				return null;
+			
+			var stage       = new Stage(tool, name, shown) { Fed = fed };
+			var positionals = new List<string>();
+			
+			switch(tool.Style) {
+				
+				case Style.Posix:      ReadPosix(stage, tokens, at + 1, positionals);                break;
+				case Style.PowerShell: ReadPowerShell(stage, tokens, at + 1, positionals);           break;
+				case Style.Slash:      ReadSlash(stage, tokens, at + 1, positionals);                break;
+				case Style.Find:       ReadFind(stage, tokens, at + 1, powerShell);                  break;
+			}
+			
+			var first = 0;
+			
+			if(tool.PatternFirst && !stage.PatternGiven && positionals.Count > 0) {
+				
+				stage.Pattern = positionals[0];
+				first         = 1;
+			}
+			
+			for(var i = first; i < positionals.Count; i++)
+				AddTarget(stage, positionals[i]);
+			
+			if(name == "sed" && (stage.Flags.Contains("-i") || stage.Flags.Contains("--in-place")))
+				stage.Family = Family.Edit;
+			
+			return stage;
+		}
+		
+		static Tool? ToolFor(string name, bool powerShell) => name switch {
+			
+			"grep" or "egrep" or "fgrep"                                => Grep,
+			"rg"                                                        => Rg,
+			"findstr"                                                   => Findstr,
+			"select-string" or "sls"                                    => SelectString,
+			"head"                                                      => Head,
+			"tail"                                                      => Tail,
+			"cat" or "type" or "gc" or "get-content" when powerShell    => GetContent,
+			"cat" or "bat" or "less" or "more" or "nl"                  => Cat,
+			"sed"                                                       => Sed,
+			"awk" or "gawk"                                             => Awk,
+			"set-content" or "add-content" when powerShell              => SetContent,
+			"out-file" when powerShell                                  => OutFile,
+			"tee"                                                       => Tee,
+			"ls" or "dir" or "gci" or "get-childitem" when powerShell   => GetChildItem,
+			"ls"                                                        => Ls,
+			"find"                                                      => Find,
+			"fd"                                                        => Fd,
+			_                                                           => null,
+		};
+		
+		// The program's name as typed, without its directory and without .exe.
+		static string ProgramName(string token)
+		{
+			var name = token[(token.LastIndexOfAny(['/', '\\']) + 1)..];
+			
+			return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+		}
+		
+		static void ReadPosix(Stage stage, List<string> tokens, int from, List<string> positionals)
+		{
+			var options = stage.Tool.Options;
+			var ended   = false;
+			
+			for(var i = from; i < tokens.Count; i++) {
+				
+				var token = tokens[i];
+				
+				if(ended || token.Length < 2 || token[0] != '-') {
+					
+					positionals.Add(token);
+					continue;
+				}
+				
+				if(token == "--") {
+					
+					ended = true;
+					continue;
+				}
+				
+				if(token.StartsWith("--", StringComparison.Ordinal)) {
+					
+					var equals = token.IndexOf('=');
+					var option = equals < 0 ? token : token[..equals];
+					
+					if(options.TryGetValue(option, out var role))
+						Apply(stage, role, equals >= 0 ? token[(equals + 1)..] : i + 1 < tokens.Count ? tokens[++i] : "");
+					else
+						stage.Flags.Add(option);
+					
+					continue;
+				}
+				
+				// head -50 is head -n 50.
+				if(stage.Tool == Head && int.TryParse(token.AsSpan(1), out var lines)) {
+					
+					stage.Lines = lines;
+					continue;
+				}
+				
+				// A cluster of short options; the first that takes a value takes the rest of the
+				// cluster, or else the next argument.
+				for(var j = 1; j < token.Length; j++) {
+					
+					var option = "-" + token[j];
+					
+					if(options.TryGetValue(option, out var role)) {
+						
+						Apply(stage, role, j + 1 < token.Length ? token[(j + 1)..] : i + 1 < tokens.Count ? tokens[++i] : "");
+						break;
+					}
+					
+					stage.Flags.Add(option);
+					
+					// sed -i.bak: what follows is a suffix, not more options.
+					if(option == stage.Tool.OptionalAttached)
+						break;
+				}
+			}
+		}
+		
+		static void ReadPowerShell(Stage stage, List<string> tokens, int from, List<string> positionals)
+		{
+			for(var i = from; i < tokens.Count; i++) {
+				
+				var token = tokens[i];
+				
+				if(token.Length < 2 || token[0] != '-' || !char.IsLetter(token[1])) {
+					
+					positionals.Add(token);
+					continue;
+				}
+				
+				var colon     = token.IndexOf(':');
+				var parameter = (colon < 0 ? token : token[..colon]).ToLowerInvariant();
+				
+				if(stage.Tool.Options.TryGetValue(parameter, out var role))
+					Apply(stage, role, colon >= 0 ? token[(colon + 1)..] : i + 1 < tokens.Count ? tokens[++i] : "");
+				else
+					stage.Flags.Add(parameter);
+			}
+		}
+		
+		static void ReadSlash(Stage stage, List<string> tokens, int from, List<string> positionals)
+		{
+			for(var i = from; i < tokens.Count; i++) {
+				
+				var token = tokens[i];
+				
+				if(token.Length < 2 || token[0] != '/' || token.Length > 2 && token[2] != ':') {
+					
+					positionals.Add(token);
+					continue;
+				}
+				
+				var option = (token.Length > 2 ? token[..3] : token).ToLowerInvariant();
+				
+				stage.Flags.Add(option);
+				
+				if(token.Length > 2 && stage.Tool.Options.TryGetValue(option, out var role))
+					Apply(stage, role, token[3..]);
+			}
+		}
+		
+		static void ReadFind(Stage stage, List<string> tokens, int from, bool powerShell)
+		{
+			var predicates = false;
+			
+			for(var i = from; i < tokens.Count; i++) {
+				
+				var token = tokens[i];
+				
+				if(token is "-exec" or "-execdir" or "-ok" or "-okdir") {
+					
+					var command = new List<string>();
+					
+					for(i++; i < tokens.Count && tokens[i] is not (";" or "+"); i++)
+						command.Add(tokens[i]);
+					
+					if(stage.Exec is null && StageOf(command, 0, powerShell) is { } exec) {
+						
+						exec.Fed   = true;
+						stage.Exec = exec;
+					}
+					
+					predicates = true;
+					continue;
+				}
+				
+				if(token is "-name" or "-iname" or "-path" or "-ipath" or "-wholename" or "-iwholename") {
+					
+					predicates = true;
+					
+					if(i + 1 < tokens.Count && KindOf(tokens[++i]) != Kinds.None) {
+						
+						if(token is "-name" or "-iname")
+							stage.ListName ??= tokens[i];
+						
+						AddTarget(stage, tokens[i]);
+					}
+					
+					continue;
+				}
+				
+				// The starting points come before the first predicate; a predicate's value (-type f)
+				// comes after one and is passed over.
+				if(token.StartsWith('-') || token == "!")
+					predicates = true;
+				
+				else if(!predicates)
+					AddTarget(stage, token);
+			}
+		}
+		
+		// ── The command line ─────────────────────────────────────────────────────────────────
+		
+		/// <summary>
+		///     The pipelines of a command line, each a list of stages, each a list of words with the
+		///     shell's quoting removed. Pipelines end at <c>&amp;&amp;</c>, <c>||</c>, <c>;</c>,
+		///     <c>&amp;</c>, a line break, a parenthesis and a block's brace; stages at <c>|</c>. A
+		///     redirection and its target are left out, as are comments and here-documents.
+		/// </summary>
+		static List<List<List<string>>> Split(string text, bool powerShell)
+		{
+			var pipelines = new List<List<List<string>>>();
+			var stages    = new List<List<string>>();
+			var words     = new List<string>();
+			var word      = new StringBuilder();
+			var inWord    = false; // a quoted empty string is a word too
+			var skipNext  = false; // the target of a redirection
+			var escape    = powerShell ? '`' : '\\';
+			
+			string? hereDocument = null;
+			
+			for(var i = 0; i < text.Length; i++) {
+				
+				var c = text[i];
+				
+				switch(c) {
+					
+					case '\'':
+						
+						inWord = true;
+						
+						for(i++; i < text.Length; i++) {
+							
+							if(text[i] == '\'') {
+								
+								// PowerShell writes a quote inside single quotes twice.
+								if(powerShell && i + 1 < text.Length && text[i + 1] == '\'') {
+									
+									word.Append('\'');
+									i++;
+									continue;
+								}
+								
+								break;
+							}
+							
+							word.Append(text[i]);
+						}
+						
+						break;
+					
+					case '"':
+						
+						inWord = true;
+						
+						for(i++; i < text.Length; i++) {
+							
+							var q = text[i];
+							
+							if(q == '"') {
+								
+								if(powerShell && i + 1 < text.Length && text[i + 1] == '"') {
+									
+									word.Append('"');
+									i++;
+									continue;
+								}
+								
+								break;
+							}
+							
+							// Inside double quotes bash's backslash escapes only these; PowerShell's
+							// backtick escapes anything.
+							if(q == escape && i + 1 < text.Length && (powerShell || text[i + 1] is '"' or '\\' or '$' or '`')) {
+								
+								word.Append(text[++i]);
+								continue;
+							}
+							
+							word.Append(q);
+						}
+						
+						break;
+					
+					case var e when e == escape:
+						
+						inWord = true;
+						
+						// An escaped line break continues the line.
+						if(i + 1 < text.Length && text[++i] is not ('\n' or '\r'))
+							word.Append(text[i]);
+						
+						break;
+					
+					case '#' when !inWord:
+						
+						while(i + 1 < text.Length && text[i + 1] != '\n')
+							i++;
+						
+						break;
+					
+					case '|':
+						
+						if(i + 1 < text.Length && text[i + 1] == '|') {
+							
+							i++;
+							EndPipeline();
+						}
+						else
+							EndStage();
+						
+						break;
+					
+					case '\n':
+						
+						EndPipeline();
+						
+						if(hereDocument is not null) {
+							
+							// The lines of a here-document are text, up to the line that ends it.
+							while(i + 1 < text.Length) {
+								
+								var end  = text.IndexOf('\n', i + 1);
+								var line = (end < 0 ? text[(i + 1)..] : text[(i + 1)..end]).Trim();
+								
+								i = end < 0 ? text.Length : end;
+								
+								if(line == hereDocument)
+									break;
+							}
+							
+							hereDocument = null;
+						}
+						
+						break;
+					
+					case '&' or ';' or '\r' or '(' or ')':
+					case '{' when !inWord && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1])):
+					case '}' when !inWord:
+						
+						EndPipeline();
+						break;
+					
+					case '<' or '>':
+						
+						// A file descriptor's number before it belongs to the redirection (2>&1).
+						if(inWord && word.ToString().All(char.IsAsciiDigit)) {
+							
+							word.Clear();
+							inWord = false;
+						}
+						else
+							EndWord();
+						
+						if(c == '<' && !powerShell && i + 1 < text.Length && text[i + 1] == '<' && (i + 2 >= text.Length || text[i + 2] != '<')) {
+							
+							hereDocument = HereDocumentEnd(text, i + 2);
+							i++;
+						}
+						
+						while(i + 1 < text.Length && text[i + 1] is '>' or '&' or '|')
+							i++;
+						
+						skipNext = true;
+						break;
+					
+					default:
+						
+						if(char.IsWhiteSpace(c))
+							EndWord();
+						
+						else {
+							
+							word.Append(c);
+							inWord = true;
+						}
+						
+						break;
+				}
+			}
+			
+			EndPipeline();
+			
+			return pipelines;
+			
+			void EndWord()
+			{
+				if(inWord) {
+					
+					if(skipNext)
+						skipNext = false;
+					else
+						words.Add(word.ToString());
+				}
+				
+				word.Clear();
+				inWord = false;
+			}
+			
+			void EndStage()
+			{
+				EndWord();
+				
+				if(words.Count > 0)
+					stages.Add(words);
+				
+				words    = [];
+				skipNext = false;
+			}
+			
+			void EndPipeline()
+			{
+				EndStage();
+				
+				if(stages.Count > 0)
+					pipelines.Add(stages);
+				
+				stages = [];
+			}
+		}
+		
+		// The word that ends a here-document begun at <<, without its quotes and the - of <<-.
+		static string HereDocumentEnd(string text, int at)
+		{
+			if(at < text.Length && text[at] == '-')
+				at++;
+			
+			while(at < text.Length && text[at] is ' ' or '\t')
+				at++;
+			
+			var end = new StringBuilder();
+			
+			for(; at < text.Length && !char.IsWhiteSpace(text[at]) && text[at] is not (';' or '|' or '&' or '<' or '>'); at++)
+				if(text[at] is not ('\'' or '"' or '\\'))
+					end.Append(text[at]);
+			
+			return end.ToString();
+		}
+	}
+}

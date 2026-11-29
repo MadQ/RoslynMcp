@@ -202,8 +202,10 @@ sealed class ClaudeCodeClient : McpServersDictClient
     static string HookSettingsPath => Path.Combine(Home, ".claude", "settings.json");
 
     // The built-in tools the hook acts on. Naming them keeps Claude Code from starting the hook
-    // process for every other tool call (Bash, MCP tools, and so on).
-    const string HookMatcher = "Read|Grep|Glob|Edit|MultiEdit|Write";
+    // process for every other tool call (MCP tools, and so on). The shell tools are among them
+    // since #553: a grep or a sed typed into the shell was the one thing the hook never saw. Each
+    // shell command now starts the hook process, about 70 ms, which a turn does not notice.
+    const string HookMatcher = "Read|Grep|Glob|Edit|MultiEdit|Write|Bash|PowerShell";
 
     // The hook answers in well under a second; Claude Code's default for a command hook is 600.
     const int HookTimeoutSeconds = 5;

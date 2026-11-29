@@ -22,8 +22,12 @@ namespace RoslynMcp.Cli;
 ///         which a hook file from before #310 still sends, is answered <c>{}</c>.
 ///     </para>
 /// </summary>
-internal static class HookCommand
+internal static partial class HookCommand
 {
+	// The shell tools of both clients: Claude Code's Bash and PowerShell, Copilot CLI's bash and
+	// powershell. Their command line is read by ShellCommand (#553).
+	static readonly HashSet<string> shellTools  = new(StringComparer.OrdinalIgnoreCase) { "bash", "powershell" };
+
 	// The built-in tools worth redirecting, grouped by what the agent is trying to do so the hint
 	// can name the roslyn_* tools for that job only (#310). Names cover both clients — Copilot CLI
 	// (view, create, edit, grep, glob) and Claude Code (Read, Grep, Glob, Edit, MultiEdit, Write);
@@ -132,9 +136,17 @@ internal static class HookCommand
 			// Where the session is working; both clients send it.
 			var workingDirectory = node["cwd"] is JsonValue cwd && cwd.GetValueKind() == JsonValueKind.String ? cwd.GetValue<string>() : null;
 
-			var suggestion = toolName is null ? null : SuggestionFor(toolName);
+			string? hint = null;
+			
+			if(toolName is not null && shellTools.Contains(toolName)) {
+				
+				if(toolArgs?["command"] is JsonValue command && command.GetValueKind() == JsonValueKind.String)
+					hint = ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase));
+			}
+			else if(toolName is not null && SuggestionFor(toolName) is { } suggestion && TargetsCsFile(toolArgs))
+				hint = $"ℹ️ RoslynMcp: for .cs files prefer {suggestion}. These use the Roslyn compiler, so results are semantically accurate.";
 
-			if(suggestion is null || !TargetsCsFile(toolArgs)) {
+			if(hint is null) {
 
 				Console.WriteLine("{}");
 				outcome = toolName is null ? "no-tool" : "pass-through";
@@ -161,8 +173,6 @@ internal static class HookCommand
 				
 				return 0;
 			}
-
-			var hint = $"ℹ️ RoslynMcp: for .cs files prefer {suggestion}. These use the Roslyn compiler, so results are semantically accurate.";
 
 			// The operation always goes ahead; the hook only adds guidance to the agent's context.
 			// Claude Code takes it under hookSpecificOutput, and no permissionDecision is sent to

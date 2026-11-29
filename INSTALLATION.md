@@ -495,7 +495,7 @@ A value that is not understood (`ROSLYNMCP_WORKSPACE=skd`, `ROSLYNMCP_DISABLE_PA
 
 ### Tool-use hooks
 
-Agents reach for their built-in file tools out of habit. RoslynMcp ships a hook that answers a built-in read, search, listing or edit of a `.cs` file with one line naming the `roslyn_*` tools for that operation. It never blocks a call and never decides a permission: the built-in tool always runs.
+Agents reach for their built-in file tools out of habit, and for the shell. RoslynMcp ships a hook that answers a built-in read, search, listing or edit of a `.cs` file with one line naming the `roslyn_*` tools for that operation. A shell command gets the same when it searches, reads, edits or lists a `.cs` file or a project or props file (`grep`, `cat`, `sed -i`, `find`, `Select-String`, …), and `dotnet build`, `restore` and `clean` get the build tools; where the command is plain, the hint carries the call that does the same. It never blocks a call and never decides a permission: the built-in tool or the command always runs.
 
 | Client | Installed by | Where | When the agent sees the hint |
 |---|---|---|---|
@@ -507,6 +507,8 @@ The two differ because the clients do. Claude Code lets a `PreToolUse` hook add 
 The hook stays silent unless a RoslynMcp server is running for the directory the session works in: a server started on that directory, on one above it, or on one inside it. A server that belongs to another project does not count, so a session without RoslynMcp is not pointed at tools it does not have.
 
 **Upgrading from a version before this one (Copilot CLI):** run `madq-roslynmcp setup-project` again in the repository and commit the result. Earlier versions wrote the hook to `.github/roslynmcp.json`, which Copilot CLI does not read, and registered it for `preToolUse`. The command writes `.github/hooks/roslynmcp.json` and takes the hook out of the old file, deleting that file when the hook was all it held.
+
+**Upgrading from a version before this one (Claude Code):** run `madq-roslynmcp setup` again. Earlier versions started the hook for the built-in file tools only; the new entry adds the shell tools (`Bash`, `PowerShell`) and keeps the hook's command as it is.
 
 `madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear.
 
