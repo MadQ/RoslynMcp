@@ -51,13 +51,13 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			if(!TryResolveTargetPath(filePath, rootPath, boundary, out var target, out var pathError))
 				
-				return scope.Failed("invalid path", new ErrorResult(pathError));
+				return scope.Error(pathError);
 			
 			fullPath = target;
 		}
 		else {
 			
-			var existing = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
+			var existing = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 			
 			if(ambiguousFile is not null)
 				

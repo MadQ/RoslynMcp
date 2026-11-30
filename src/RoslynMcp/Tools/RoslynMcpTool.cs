@@ -1152,6 +1152,62 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		};
 	
 	/// <summary>
+	///     The answer for a file path the security boundary refuses (#575): one outside the workspace
+	///     root, or one through a link inside it that leads out. "File not found" was the answer, which
+	///     is not true where the file exists, and gave an agent nothing to try next.
+	/// </summary>
+	protected static PathErrorResult OutsideWorkspaceError(string filePath)
+		=> new($"'{filePath}' is outside the workspace.", ProvidedPath: filePath)
+		{
+			Error = "path_outside_workspace",
+			Hint  = "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed."
+		};
+	
+	/// <summary>
+	///     The answer for an edit whose path names no file, where one file has the path's name
+	///     (#575). A read is answered with that file; an edit is not, since it would write a file
+	///     the path does not name (<c>nosuchdir/appsettings.json</c> for the one <c>appsettings.json</c>).
+	/// </summary>
+	static PathErrorResult NamedElsewhereError(string filePath, string found)
+		=> new($"File not found: {filePath}", ProvidedPath: filePath, FileName: Path.GetFileName(found), FoundIn: [found])
+		{
+			Error = "file_not_found",
+			Hint  = $"The only file named '{Path.GetFileName(found)}' is '{found}'. An edit takes a file by its path, or by its name alone; give that path if it is the file meant."
+		};
+	
+	/// <summary>
+	///     The syntax tree of the document a compilation holds at exactly the path named, or null
+	///     (#575). For a path the boundary refuses, where looking further by the end of the path
+	///     would answer with another file.
+	/// </summary>
+	protected static SyntaxTree? TreeAtPath(Compilation compilation, string filePath, string rootPath)
+	{
+		string named;
+		
+		try {
+			named = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, NormalizePath(filePath)));
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException) {
+			
+			return null;
+		}
+		
+		foreach(var tree in compilation.SyntaxTrees)
+			if(SecurityBoundary.PathComparer.Equals(tree.FilePath, named))
+				
+				return tree;
+		
+		return null;
+	}
+	
+	/// <summary>
+	///     What a file path is resolved for (#575). A read takes a file that only shares the path's
+	///     name, since a wrong file shows in what it answers; an edit does not, since it would write
+	///     a file nobody named and say nothing.
+	/// </summary>
+	protected enum PathUse { Read, Edit }
+	
+	/// <summary>
 	///     The <c>ambiguous_file</c> error for a <paramref name="filePath"/> that names several files of one
 	///     compilation (see <see cref="FindSyntaxTree"/>). <c>found_in</c> lists the files, not projects: a
 	///     different projectPath would not help, a longer filePath does.
@@ -1416,7 +1472,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		owner = null;
 		error = null;
 		
-		var fullPath = ResolveFilePath(filePath, root, boundary, out var ambiguous);
+		var fullPath = ResolveFilePath(filePath, root, boundary, PathUse.Read, out var ambiguous);
 		
 		if(ambiguous is not null) {
 			
@@ -1800,13 +1856,15 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     if the file isn't found there, walks subdirectories looking for a suffix match — skipping
 	///     ignored directories (see <see cref="IgnoreRules.IsPrunedFromListing"/>) unless the path
 	///     names one. Returns null if the file can't be found, and then says in
-	///     <paramref name="ambiguous"/> when that is because the path ends several files' paths
-	///     (#511): "not found" for a path that is there twice sent an agent looking for a typo.
-	///     Several files that share only the name are not that: the path names none of them.
+	///     <paramref name="failure"/> why, where the caller must stop rather than look further: the
+	///     path ends several files' paths (#511), since "not found" for a path that is there twice
+	///     sent an agent looking for a typo; the boundary refuses the path (#575); or, for an edit,
+	///     the one file the lookup found only shares the path's name (#575). Several files that share
+	///     only the name are not ambiguous: the path names none of them.
 	/// </summary>
-	protected string? ResolveFilePath(string filePath, string rootPath, SecurityBoundary boundary, out PathErrorResult? ambiguous)
+	protected string? ResolveFilePath(string filePath, string rootPath, SecurityBoundary boundary, PathUse use, out PathErrorResult? failure)
 	{
-		ambiguous = null;
+		failure = null;
 		
 		try {
 			
@@ -1816,7 +1874,14 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				var full = Path.GetFullPath(filePath)
 				;
 				
-				return boundary.IsPathAllowed(full) && File.Exists(full) ? full : null;
+				if(!boundary.IsPathAllowed(full)) {
+					
+					failure = OutsideWorkspaceError(filePath);
+					
+					return null;
+				}
+				
+				return File.Exists(full) ? full : null;
 			}
 			
 			var normalized = NormalizePath(filePath);
@@ -1827,9 +1892,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// no file under the root, and would answer a refused one with another file of the same
 			// name: a read through a link that leads out served whatever file of that name lay
 			// inside, and an edit wrote it (#574).
-			if(!boundary.IsPathAllowed(direct))
+			if(!boundary.IsPathAllowed(direct)) {
+				
+				failure = OutsideWorkspaceError(filePath);
 				
 				return null;
+			}
 			
 			if(File.Exists(direct))
 				
@@ -1905,7 +1973,16 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			if(suffixHits.Count > 1) {
 				
-				ambiguous = AmbiguousFileError(filePath, [..suffixHits.Select(hit => Path.GetRelativePath(rootPath, hit)).Order(StringComparer.Ordinal)]);
+				failure = AmbiguousFileError(filePath, [..suffixHits.Select(hit => Path.GetRelativePath(rootPath, hit)).Order(StringComparer.Ordinal)]);
+				
+				return null;
+			}
+			
+			// A match on the name alone happens only for a path with directories, since a bare name
+			// is the end of every path that has it: the directories named are not this file's.
+			if(nameHit is not null && use == PathUse.Edit) {
+				
+				failure = NamedElsewhereError(filePath, Path.GetRelativePath(rootPath, nameHit));
 				
 				return null;
 			}
@@ -2030,7 +2107,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		string rootPath,
 		SecurityBoundary boundary,
 		[System.Diagnostics.CodeAnalysis.NotNullWhen(true)]  out string? fullPath,
-		[System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? error)
+		[System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out PathErrorResult? error)
 	{
 		fullPath = null;
 		error    = null;
@@ -2043,9 +2120,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				var rootedFull = Path.GetFullPath(filePath)
 				;
 				
+				// Said as the other file tools say it (#575): "not accessible" named no way on.
 				if(!boundary.IsPathAllowed(rootedFull)) {
 					
-					error = "The specified path is not accessible.";
+					error = OutsideWorkspaceError(filePath);
 					
 					return false;
 				}
@@ -2061,7 +2139,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// Under-root guard — prevent path traversal (e.g. ../../etc/passwd).
 			if(!boundary.IsPathAllowed(candidate)) {
 				
-				error = "The specified path is not accessible.";
+				error = OutsideWorkspaceError(filePath);
 				
 				return false;
 			}
@@ -2072,7 +2150,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		}
 		catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) {
 			
-			error = "The specified path is not accessible.";
+			error = new PathErrorResult($"'{filePath}' is not a valid path: {ex.Message}", ProvidedPath: filePath) { Error = "invalid_path" };
 			
 			return false;
 		}

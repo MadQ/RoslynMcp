@@ -58,6 +58,9 @@ static class WorktreeBoundaryTests
 		fx.Write("left/Dup.json", "{ \"side\": \"left\" }\n");
 		fx.Write("right/Dup.json", "{ \"side\": \"right\" }\n");
 		
+		// One file of its name, for a path with a directory that is not its own (#575).
+		fx.Write("only/Solo.json", "{ \"solo\": true }\n");
+		
 		// An AdhocWorkspace finds its sources itself: the worktree's copy of a type would
 		// declare it twice.
 		adhoc.Write(".git/HEAD", "ref: refs/heads/main\n");
@@ -157,6 +160,25 @@ static class WorktreeBoundaryTests
 				return Verdict(read?["error"]?.GetValue<string>()?.StartsWith("File not found") == true
 					&& created?["error"] is null
 					&& File.Exists(fx.PathOf("middle/Dup.json")), new JsonArray(read?.DeepClone(), created?.DeepClone()));
+			}),
+			
+			// One file has the name of a path whose directory is not its own (#575). A read is answered
+			// with it, since a wrong file shows in what comes back. An edit is not: it would write a
+			// file the path does not name, and say nothing. It is told where the one file of that name
+			// is, and the file is untouched. By its name alone the file is still edited.
+			new("worktrees: an edit takes a file by its name alone only when the path is a bare name", async () => {
+				
+				var read     = await Call("roslyn_read_file",       new { filePath = "wrong/Solo.json", projectPath = fx.Csproj });
+				var misnamed = await Call("roslyn_replace_in_file", new { filePath = "wrong/Solo.json", pattern = "true", replacement = "false", projectPath = fx.Csproj });
+				var unedited = File.ReadAllText(fx.PathOf("only/Solo.json")).Contains("true");
+				var named    = await Call("roslyn_replace_in_file", new { filePath = "Solo.json",       pattern = "true", replacement = "false", projectPath = fx.Csproj });
+				
+				return Verdict(read?["error"] is null
+					&& misnamed?["error"]?.GetValue<string>() == "file_not_found"
+					&& misnamed["found_in"]?.AsArray().Select(file => file!.GetValue<string>().Replace('\\', '/')).SequenceEqual(["only/Solo.json"]) == true
+					&& unedited
+					&& named?["error"] is null
+					&& File.ReadAllText(fx.PathOf("only/Solo.json")).Contains("false"), new JsonArray(read?.DeepClone(), misnamed?.DeepClone(), named?.DeepClone()));
 			}),
 			
 			// Another session saves a C# file in its worktree. Here that was an unknown source

@@ -105,13 +105,9 @@ static class TrustedFileTests
 		
 		static string? ErrorOf(JsonNode? answer) => answer is null ? "no result" : answer["error"]?.GetValue<string>();
 		
-		// The boundary's answer, and not whatever else can go wrong with a call: a path outside it is
-		// a file that is not there for the tools that read or edit one, and a path that is not
-		// accessible for the one that creates one.
-		static bool Refused(JsonNode? answer)
-			=> ErrorOf(answer) is { } error
-			&& (error.Contains("not found", StringComparison.OrdinalIgnoreCase) || error.Contains("not accessible", StringComparison.OrdinalIgnoreCase))
-		;
+		// The boundary's answer, and not whatever else can go wrong with a call: every file tool says
+		// a refused path is outside the workspace (#575).
+		static bool Refused(JsonNode? answer) => ErrorOf(answer) == "path_outside_workspace";
 		
 		// One property of one project, and where the answer says it is set.
 		async Task<(string? Value, string Files, string Raw)> Evaluate(string projectFile, string property)

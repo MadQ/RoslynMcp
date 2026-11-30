@@ -47,7 +47,9 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		string      source;
 		
 		var normalized = NormalizePath(filePath);
-		var fullPath   = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousOnDisk);
+		var fullPath   = ResolveFilePath(filePath, rootPath, boundary, PathUse.Read, out var ambiguousOnDisk);
+		
+		var refused    = ambiguousOnDisk is { Error: "path_outside_workspace" } ? ambiguousOnDisk : null;
 		
 		if(fullPath is not null) {
 			
@@ -110,15 +112,32 @@ internal sealed class ReadFileTool : RoslynMcpTool
 				
 				return scope.Error(error!);
 			
-			var tree = FindSyntaxTree(compilation, filePath, projectPath, rootPath, out var ambiguous);
+			SyntaxTree? tree;
 			
-			if(ambiguous.Length > 0)
+			// A path the boundary refuses (#575) is answered from a document the workspace holds at
+			// exactly that path, as the symbol tools answer from it (a link out of the root that the
+			// workspace loaded), and from nothing else: a C# file whose path only ends the same way
+			// is another file.
+			if(refused is not null) {
 				
-				return scope.Error(AmbiguousSourceFileError(filePath, ambiguous));
-			
-			if(tree is null)
+				tree = TreeAtPath(compilation, filePath, rootPath);
 				
-				return scope.Failed("file not found", new ErrorResult($"File '{filePath}' not found in the compilation."));
+				if(tree is null)
+					
+					return scope.Error(refused);
+			}
+			else {
+				
+				tree = FindSyntaxTree(compilation, filePath, projectPath, rootPath, out var ambiguous);
+				
+				if(ambiguous.Length > 0)
+					
+					return scope.Error(AmbiguousSourceFileError(filePath, ambiguous));
+				
+				if(tree is null)
+					
+					return scope.Failed("file not found", new ErrorResult($"File '{filePath}' not found in the compilation."));
+			}
 			
 			sourceText    = await tree.GetTextAsync();
 			canonicalPath = tree.FilePath;

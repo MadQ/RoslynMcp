@@ -51,7 +51,9 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 		foreach(var filePath in paths) {
 			
 			var normalized = NormalizePath(filePath);
-			var fullPath   = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousOnDisk);
+			var fullPath   = ResolveFilePath(filePath, rootPath, boundary, PathUse.Read, out var ambiguousOnDisk);
+			
+			var refused    = ambiguousOnDisk is { Error: "path_outside_workspace" } ? ambiguousOnDisk : null;
 			
 			if(fullPath is not null) {
 				
@@ -102,6 +104,18 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 					continue;
 				}
 				
+				// A path the boundary refuses (#575) is counted only from a document the workspace
+				// holds at exactly that path: one whose path only ends the same way is another file.
+				if(refused is not null) {
+					
+					var held = TreeAtPath(compilation, filePath, rootPath);
+					
+					results.Add(held is null
+						? new LineCountEntry(filePath, null, refused.Message)
+						: new LineCountEntry(Path.GetRelativePath(rootPath, held.FilePath), (await held.GetTextAsync()).Lines.Count, null));
+					continue;
+				}
+				
 				var tree = FindSyntaxTree(compilation, filePath, entryProject, rootPath, out var ambiguous);
 				
 				if(ambiguous.Length > 0) {
@@ -125,9 +139,11 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 			
 			// A C# file was looked for in the compilation above, where a project may hold one
 			// of the files a path ends; for any other file the files on disk are all there is.
-			results.Add(new LineCountEntry(filePath, null, ambiguousOnDisk is { FoundIn: { } several }
-				? $"ambiguous: matches {string.Join(", ", several)}"
-				: "file not found on disk"));
+			results.Add(new LineCountEntry(filePath, null, refused is not null
+				? refused.Message
+				: ambiguousOnDisk is { FoundIn: { } several }
+					? $"ambiguous: matches {string.Join(", ", several)}"
+					: "file not found on disk"));
 		}
 		
 		var total      = results.Count;

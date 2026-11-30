@@ -72,6 +72,11 @@ static class LinkedWorkspaceTests
 		// the end of a path that names no file, for a history list (#574).
 		fx.Write("real/proj/nested/escape/secret.txt", Decoy + "\n");
 		
+		// The same for a C# file, which a read also looks for in the compilation, by the end of its
+		// path (#575).
+		fx.Write("outside/Shadow.cs",                "class OutsideShadow { }\n");
+		fx.Write("real/proj/nested/escape/Shadow.cs", "class NestedShadow { }\n");
+		
 		var linkAbove  = fx.PathOf("linked");
 		var linkInside = fx.PathOf("real/proj/escape");
 		var linkAlias  = fx.PathOf("real/proj/alias");
@@ -304,9 +309,31 @@ static class LinkedWorkspaceTests
 					
 					var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = "escape/secret.txt", projectPath });
 					
-					return listed?["count"]?.GetValue<int>() == 0
+					// Refused as every file tool refuses the path (#575), and so no list at all.
+					return listed?["error"]?.GetValue<string>() == "path_outside_workspace" && listed["items"] is null
 						? (true,  "PASS")
 						: (false, $"FAIL  (the refused path listed: {listed?.ToJsonString() ?? "no result"})");
+				}),
+			
+			// What a refused path is told (#575): that it is outside the workspace, not that the file is
+			// not there, which it is. A read, a C# read, which also looks in the compilation, and the
+			// creation of a file all say it, and nothing is read or created.
+			new("linked workspace: a refused path is said to be outside the workspace",
+				async () => {
+					
+					if(!linksMade)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var (_, readError)   = await ReadAsync("escape/secret.txt");
+					var (shadow, csError) = await ReadAsync("escape/Shadow.cs");
+					
+					var created = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = "escape/created.txt", content = "x\n", createNew = true, projectPath });
+					
+					return readError == "path_outside_workspace" && shadow is null && csError == "path_outside_workspace"
+						&& created?["error"]?.GetValue<string>() == "path_outside_workspace" && !File.Exists(fx.PathOf("outside/created.txt"))
+						? (true,  "PASS")
+						: (false, $"FAIL  (read: {readError}; C# read: {shadow ?? csError}; create: {created?.ToJsonString() ?? "no result"})");
 				}),
 			
 			// The same refused path for an edit (#574). The lookup by name that answered it is shared
