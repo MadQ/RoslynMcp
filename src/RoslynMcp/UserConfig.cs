@@ -6,8 +6,9 @@ namespace RoslynMcp;
 ///     The user's own server configuration: <c>config.json</c> in the server's per-user data directory
 ///     (<c>%LOCALAPPDATA%\RoslynMcp</c>, beside the logs and backups), for settings wanted in every
 ///     workspace. <c>ROSLYNMCP_USER_CONFIG</c> names another file, which the harness uses so a
-///     developer's own file never reaches a test server. Read once per process, unlike
-///     <see cref="ProjectConfig"/>, which is read again when it changes (#545): editing it takes a restart. A missing file is <see cref="Empty"/>.
+///     developer's own file never reaches a test server. Read once per process, so editing this
+///     file takes a restart; <see cref="ProjectConfig"/>, by contrast, is read again when it
+///     changes (#545). A missing file is <see cref="Empty"/>.
 ///     It is the user's own file, so unlike the committed project file it may name assembly paths
 ///     without a trust gate. Only the <c>codeActions</c> section is read today.
 /// </summary>

@@ -51,7 +51,12 @@ internal sealed class GetTriviaTool : RoslynMcpTool
 
             return scope.Error(new ErrorResult("filePath is required unless using listSyntaxKinds or listTriviaKinds"));
 
-        if(!string.IsNullOrEmpty(triviaKind) && !IsTriviaKind(triviaKind))
+        // An empty filter is no filter: compared with each trivia's kind, it would leave nothing,
+        // and an empty answer reads as a file without trivia.
+        if(triviaKind is "")
+            triviaKind = null;
+
+        if(triviaKind is not null && !IsTriviaKind(triviaKind))
 
             return scope.Error(new GetTriviaNoMatchResult(
                 $"Unknown trivia kind '{triviaKind}'.",

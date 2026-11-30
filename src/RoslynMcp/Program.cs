@@ -138,8 +138,9 @@ static int PrintHelp()
           A committed .madq_roslynmcp.json at the repo root (written by 'setup-project')
           can set elicit, workspace, vsVersion, solution (which of several solutions
           beside it is the default workspace), ignore (directory names and paths
-          to skip, with '!' exceptions), and codeActions per project. Explicit settings always win:
-          CLI arg > env var > project file > user file > built-in default.
+          to skip, with '!' exceptions), and codeActions per project. Explicit
+          settings always win: CLI arg > env var > project file > user file >
+          built-in default.
 
         User config:
           %LOCALAPPDATA%\RoslynMcp\config.json (or ROSLYNMCP_USER_CONFIG) holds settings for

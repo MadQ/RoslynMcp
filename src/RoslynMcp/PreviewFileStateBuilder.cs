@@ -9,8 +9,8 @@ namespace RoslynMcp;
 ///     hashes and intended bytes that <see cref="PhysicalSolutionApplyPlan"/> needs to safely apply
 ///     a previewed change later. Shared across every two-step preview/apply workflow (code fix,
 ///     refactoring, rename, signature change) since the underlying Solution-diff-to-bytes logic is
-///     generic; workflow-specific restrictions (what a code action may create, delete or change,
-///     <see cref="CodeActionChangeValidator"/>) live outside it, not here.
+///     generic; workflow-specific restrictions live outside it (e.g. what a code action may create,
+///     delete or change, <see cref="CodeActionChangeValidator"/>).
 /// </summary>
 internal static class PreviewFileStateBuilder
 {

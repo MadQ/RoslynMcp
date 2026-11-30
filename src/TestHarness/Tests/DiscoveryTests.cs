@@ -98,7 +98,15 @@ static class DiscoveryTests
 				() => ctx.RunTestAsync(
 					"roslyn_get_trivia",
 					new { filePath = "Program.cs", triviaKind = "SingleLineCommentTrivia", take = 5, projectPath = ctx.TargetPath },
-					data => data?["error"] is null)),
+					data => data?["error"] is null && data?["results"]?.AsArray().Count > 0)),
+			
+			// An empty filter compared with each trivia's kind left nothing, the same misleading empty
+			// answer; a caller passing "" means no filter.
+			new("roslyn_get_trivia: an empty triviaKind is no filter",
+				() => ctx.RunTestAsync(
+					"roslyn_get_trivia",
+					new { filePath = "Program.cs", triviaKind = "", take = 5, projectPath = ctx.TargetPath },
+					data => data?["error"] is null && data?["results"]?.AsArray().Count > 0)),
 			
 			new("roslyn_get_usings: extract using directives from Program.cs",
 				() => ctx.RunTestAsync(
