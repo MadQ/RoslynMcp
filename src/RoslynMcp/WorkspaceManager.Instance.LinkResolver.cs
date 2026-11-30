@@ -86,6 +86,27 @@ internal sealed partial class WorkspaceManager
 						return true;
 					}
 					
+					// On Windows the root can be spelled in a way no link accounts for, a substituted
+					// or mapped drive (#335), while a junction below it names the real drive: what it
+					// leads to is then under no directory above as text, though it lies in the
+					// workspace. Left in the real spelling it matched no document, and the tracked
+					// file kept its old text after a write through the junction. So both are asked
+					// where they really are, and what follows the directory is spelled through it.
+					if(OperatingSystem.IsWindows() && SecurityBoundary.FinalForm(resolved) is { } final)
+						for(var above = (string?) rootPath; above is not null; above = Path.GetDirectoryName(above)) {
+							
+							if(FileIdentity.FinalPath(above) is not { } finalAbove
+								|| !SecurityBoundary.IsUnderDirectory(final, finalAbove))
+								continue;
+							
+							var below     = final[Path.TrimEndingDirectorySeparator(finalAbove).Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+							var respelled = below.Length == 0 ? above : Path.Combine(above, below);
+							
+							target = SecurityBoundary.PathComparer.Equals(respelled, fullPath) ? null : respelled;
+							
+							return true;
+						}
+					
 					target = SecurityBoundary.PathComparer.Equals(resolved, fullPath) ? null : resolved;
 					
 					return true;

@@ -526,6 +526,13 @@ internal sealed class PhysicalSolutionApplier
 			if(!directories.TryGetValue(directory, out var resolved)) {
 				
 				resolved = SecurityBoundary.ResolveLinks(directory) ?? directory;
+				
+				// On Windows a directory has spellings no link accounts for, a substituted or
+				// mapped drive among them (#335): one file reached through a junction, which
+				// names the real drive, and directly was taken for two.
+				if(OperatingSystem.IsWindows())
+					resolved = SecurityBoundary.FinalForm(resolved) ?? resolved;
+				
 				directories.Add(directory, resolved);
 			}
 			
@@ -537,12 +544,14 @@ internal sealed class PhysicalSolutionApplier
 			var file = plan.Files[index];
 			var path = Path.GetFullPath(file.Path);
 			
-			// A document that is itself a link is judged below, by where it leads; what has to be
-			// allowed for it here is the directory it sits in, since a link that leads out is
-			// replaced there.
-			var isLink = file.Operation == PhysicalFileOperation.Write && FileWriter.IsLink(path);
+			// A document that is itself a link and leads out is still one the change may touch:
+			// a write replaces it where it sits and a delete removes the link, neither reaches
+			// where it leads. What has to be allowed for it is the directory it sits in. The path
+			// itself is asked first, since a file trusted by itself (#568) can be a link in a
+			// directory that is not trusted.
+			var isLink = file.Operation != PhysicalFileOperation.Create && FileWriter.IsLink(path);
 			
-			if(!boundary.IsPathAllowed(isLink ? Path.GetDirectoryName(path) ?? path : path)) {
+			if(!boundary.IsPathAllowed(path) && !(isLink && Path.GetDirectoryName(path) is { } sitsIn && boundary.IsPathAllowed(sitsIn))) {
 				
 				(refused ??= []).Add(file.Path);
 				
@@ -555,7 +564,7 @@ internal sealed class PhysicalSolutionApplier
 			var follows  = false;
 			var replaces = false;
 			
-			if(isLink) {
+			if(isLink && file.Operation == PhysicalFileOperation.Write) {
 				
 				// One resolution decides and is kept: the boundary hands back the place the link
 				// leads to with every link along the way followed, and that path — which has
@@ -601,7 +610,8 @@ internal sealed class PhysicalSolutionApplier
 			throw new PhysicalApplyPlanException(
 				$"The change includes {(refused.Count == 1 ? "a file" : $"{refused.Count} files")} outside the workspace, which cannot be written: " +
 				$"{string.Join(", ", refused.Take(5).Select(file => $"'{file}'"))}{(refused.Count > 5 ? $" and {refused.Count - 5} more" : "")}. " +
-				"A file is outside when its path lies under no directory the workspace trusts, or passes through a link that leads out of them.");
+				"A file is outside when its path lies under no directory the workspace trusts, or passes through a link that leads out of them. " +
+				"Nothing was changed. To make the change, open the workspace at a directory that holds these files as well, or make it by hand.");
 		
 		return targets;
 	}

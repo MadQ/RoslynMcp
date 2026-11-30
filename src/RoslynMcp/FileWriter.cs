@@ -153,7 +153,8 @@ internal static class FileWriter
     /// <summary>
     ///     The Unix permission bits of the content at <paramref name="path"/>, or null on Windows
     ///     and when there is nothing there. Read through a symbolic link: a link has permission
-    ///     bits of its own, wide open, that say nothing about the file behind it.
+    ///     bits of its own, wide open, that say nothing about the file behind it. Owner-only for a
+    ///     link that cannot be followed.
     ///     <para>
     ///         Pass the result to <see cref="WriteAllBytes(string, byte[], UnixFileMode?)"/> when
     ///         writing a copy of a file — a backup, a snapshot — so the copy is never readable by
@@ -165,7 +166,19 @@ internal static class FileWriter
         if(OperatingSystem.IsWindows())
             return null;
 
-        var target = FollowLink(path);
+        string target;
+
+        try {
+            target = FollowLink(path);
+        }
+        catch(IOException) {
+
+            // A link that cannot be followed to its file (#335): what the file's bits are is not
+            // known, and a copy of it must not be readable by more people than the file, so the
+            // answer is the narrowest. No reason to fail: the caller is writing a backup, or the
+            // regular file such a link is replaced by.
+            return UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
 
         return File.Exists(target) ? File.GetUnixFileMode(target) : null;
     }

@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 ///     text, and every file behind a link inside such a workspace was refused, though it lies in the
 ///     workspace. The boundary now asks the system where both really are before it refuses.
 ///     <para>
-///         Two things are pinned, through <c>roslyn_replace_in_file</c> on the real server, because
+///         Three things are pinned, through <c>roslyn_replace_in_file</c> on the real server, because
 ///         an edit asks the boundary both whether the path is allowed and where to write:
 ///     </para>
 ///     <list type="bullet">
@@ -16,6 +16,12 @@ using System.Text.Json.Nodes;
 ///             A file behind a junction that leads to a directory <b>inside</b> the workspace is
 ///             edited, and the file at the real path has the new text. <c>ws/shared</c> is a
 ///             junction to <c>ws/store</c>, made with the real path as its target.
+///         </item>
+///         <item>
+///             A source file edited through the junction is the <b>document</b> it is under its own
+///             path: the workspace's text of <c>store/Tracked.cs</c> has the edit at once. The
+///             server finds the documents of a written file by re-spelling where the write landed
+///             through the workspace root, and the real drive's spelling matched none.
 ///         </item>
 ///         <item>
 ///             A junction that leads <b>out</b> of the workspace is still refused, and the file
@@ -41,6 +47,8 @@ static class SubstDriveTests
 
 		fx.Write("ws/Probe.cs", "class SubstProbe { }\n");
 
+		fx.Write("ws/store/Tracked.cs", "class SubstTracked\n{\n\tint before;\n}\n");
+		
 		var note   = fx.Write("ws/store/note.txt", "behind the junction\n");
 		var secret = outside.Write("secret.txt", "outside the workspace\n");
 		// With the system's separators throughout: mklink reads a forward slash as a switch.
@@ -96,6 +104,28 @@ static class SubstDriveTests
 						: (false, $"FAIL  (file at the real path: {content.Trim()}; result: {result?.ToJsonString() ?? "none"})");
 				}),
 
+			// The file is a document of the workspace under its own path, store/Tracked.cs; the
+			// walk for sources does not enter a junction, so shared/Tracked.cs is none. After a
+			// write through the junction the server has to find the document the file is, which it
+			// knows by the substituted spelling while the junction names the real drive. The outline
+			// is asked at once: it comes from the workspace's text, and with the document not
+			// found it shows the old field until the file watcher catches up.
+			new("subst drive: a source file edited through a junction is current under its own path",
+				async () => {
+					
+					if(Unavailable() is { } skip)
+						
+						return skip;
+					
+					var result  = await Replace("shared/Tracked.cs", "before", "after");
+					var outline = await ctx.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = "store/Tracked.cs", projectPath });
+					var fields  = outline?["types"]?[0]?["members"]?["field"]?.ToJsonString() ?? "";
+					
+					return result?["error"] is null && fields.Contains("after") && !fields.Contains("before")
+						? (true,  "PASS")
+						: (false, $"FAIL  (fields of the document: {fields}; edit: {result?.ToJsonString() ?? "none"}; outline: {outline?.ToJsonString() ?? "none"})");
+				}),
+			
 			new("subst drive: a junction that leads out of the workspace is still refused",
 				async () => {
 

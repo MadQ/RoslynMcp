@@ -450,7 +450,7 @@ internal sealed partial class SecurityBoundary
 	// The system's final path of a path whose end may not exist yet, a file about to be created:
 	// that of the deepest directory that exists, and the names below it as written, which name
 	// nothing and so lead nowhere else. Null when a part that exists cannot be opened.
-	static string? FinalForm(string path)
+	internal static string? FinalForm(string path)
 	{
 		var existing = path;
 		
