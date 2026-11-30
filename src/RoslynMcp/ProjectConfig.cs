@@ -40,6 +40,9 @@ internal sealed class ProjectConfig
 	// Committed config files should be tiny; anything bigger is suspect and skipped.
 	const long maxFileSizeBytes = 64 * 1024;
 	
+	/// <summary>The most bytes a config file may have to be read: for a tool that writes the file (#545), which must not edit one the server makes nothing of.</summary>
+	public const long MaxFileSize = maxFileSizeBytes;
+	
 	// Entries evicted above this to prevent unbounded growth in long-running server sessions.
 	const int cacheMaxSize = 500;
 	
@@ -249,9 +252,13 @@ internal sealed class ProjectConfig
 			var known = false;
 			
 			(ProjectConfig Config, string File, long Stamp, long CheckedAt) cached;
+			long asOf;
 			
-			lock(cacheLock)
+			lock(cacheLock) {
+				
 				known = cache.TryGetValue(startDir, out cached);
+				asOf  = forgotten;
+			}
 			
 			if(known && now - cached.CheckedAt < recheckAfterMs)
 				
@@ -261,6 +268,7 @@ internal sealed class ProjectConfig
 			var stamp = file.Length == 0 ? 0 : StampOf(file);
 			
 			ProjectConfig config;
+			var           unreadable = false;
 			
 			if(known && stamp == cached.Stamp && SecurityBoundary.PathComparer.Equals(file, cached.File))
 				
@@ -273,12 +281,26 @@ internal sealed class ProjectConfig
 			
 			else
 				// A file that cannot be read or parsed at this moment may be one an editor is half
-				// way through saving. What it said before stays in effect; its stamp is still
-				// taken, so that it is read again when it changes and not once a second.
-				config = Parse(file, logger)
+				// way through saving. What it said before stays in effect.
+				config = Parse(file, logger, out unreadable)
 					?? (known && SecurityBoundary.PathComparer.Equals(file, cached.File) ? cached.Config : Empty);
 			
+			// A file that did not parse is read again when it changes, so its stamp is kept. One
+			// that could not be read at all, held by another process without sharing, may be
+			// complete on disk already: its stamp will not move again, and keeping it would pin
+			// what the file said before for good. It gets a stamp nothing matches, and is tried
+			// again at the next look.
+			if(unreadable)
+				stamp = long.MinValue;
+			
 			lock(cacheLock) {
+				
+				// Forgotten since this lookup began: what was read may be the file from before the
+				// write that asked for it. It answers this call and is not kept, so the next one
+				// reads the file as it is now.
+				if(asOf != forgotten)
+					
+					return config;
 				
 				// Another thread may have loaded the same dir while we walked; don't double-track
 				// it in cacheOrder, which would desync the queue from the dictionary.
@@ -321,8 +343,14 @@ internal sealed class ProjectConfig
 			
 			cache.Clear();
 			cacheOrder.Clear();
+			
+			forgotten++;
 		}
 	}
+	
+	// Counts the calls of Forget, under cacheLock: a lookup that began before one must not put
+	// what it read into the cache after it.
+	static long forgotten;
 
 	// Last-write ticks mixed with the length, as IgnoreRules stamps a .gitignore; 0 for a file that
 	// cannot be looked at, which is then compared as changed against any stamp it had.
@@ -376,10 +404,13 @@ internal sealed class ProjectConfig
 	
 	// Parses one config file with strict per-key validation. Unknown keys are ignored;
 	// machine-specific key names get a logged warning to aid debugging. A file that is not to
-	// be used (a link, a root that is no object) is Empty; one that could not be read or parsed
-	// is null, which the caller tells apart for a file it has read before.
-	static ProjectConfig? Parse(string filePath, FileLogger logger)
+	// be used (a link, a root that is no object, a file past the size limit) is Empty; one that
+	// could not be read or parsed is null, which the caller tells apart for a file it has read
+	// before, and 'unreadable' says which of the two it was.
+	static ProjectConfig? Parse(string filePath, FileLogger logger, out bool unreadable)
 	{
+		unreadable = false;
+		
 		try {
 			
 			var info = new FileInfo(filePath);
@@ -570,7 +601,17 @@ internal sealed class ProjectConfig
 			
 			return config;
 		}
+		catch(FileTooLargeException ex) {
+			
+			logger.LogInfo("ProjectConfig", $"WARN: '{filePath}' is not used: {ex.Message}");
+			
+			return Empty;
+		}
 		catch(Exception ex) {
+			
+			unreadable = ex is IOException or UnauthorizedAccessException;
+			
+			
 			
 			logger.LogInfo("ProjectConfig", $"WARN: failed to read '{filePath}': {ex.Message} — ignored");
 			

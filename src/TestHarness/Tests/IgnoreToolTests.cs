@@ -55,6 +55,11 @@ static class IgnoreToolTests
 		
 		fx.Write(".gitignore", "dist/\n");
 		
+		// A source file in a directory that is hidden later: the workspace of this root holds
+		// it as a document, and the rules steer walks of the directories, not what a workspace
+		// compiles.
+		fx.Write("docs/api/Api.cs", "class ApiTypeOfIgnoreTool { }\n");
+		
 		var configPath = fx.Write(ConfigName, "{\n  \"elicit\": true,\n  \"ignore\": [\"old\"],\n  \"workspace\": \"adhoc\"\n}\n");
 		
 		// ── The override fixture ────────────────────────────────────────────
@@ -82,6 +87,10 @@ static class IgnoreToolTests
 			set.Write($"{name}/P/P.csproj", Project);
 			set.Write($"{name}/P/{name}.cs", $"namespace {name};\n\npublic class {name}Type {{ }}\n");
 		}
+		
+		// The root is a repository that ignores a repository in it by name, as such roots do. That
+		// has no say over what a set lists, and the tool must not report it as a rule in effect.
+		set.Write(".gitignore", "Alpha/\n");
 		
 		static string Log(string label) => Path.Combine(TestFixtures.TempRoot, "logs", $"ignoretool-{label}-{Guid.NewGuid():N}.log");
 		
@@ -171,7 +180,9 @@ static class IgnoreToolTests
 			// The headline: a path is added and the very next listing leaves the directory out,
 			// in the same server process. The file must still have its three keys in their order,
 			// with the new entry behind the old one, and the answer must carry the token that
-			// undoes the write.
+			// undoes the write. It must not promise more than the rules do: the source file in
+			// the directory is a document of the loaded workspace, a search of C# source still
+			// finds it, and the answer has to say that such files are still searched.
 			new("ignore tool: an added path hides its directory at once and keeps the rest of the file", async () => {
 				
 				var sw     = Stopwatch.StartNew();
@@ -179,9 +190,11 @@ static class IgnoreToolTests
 				var result = await Ignore(main!, new { action = "add", entry = "docs/api" });
 				var after  = await ListedAsync(main!, fx.Dir);
 				var disk   = OnDisk(configPath);
+				var source = await main!.CallToolJsonAsync("roslyn_search_files", new { projectPath = fx.Dir, pattern = "ApiTypeOfIgnoreTool" });
 				
 				return Verdict(
 					before.Contains("docs/api/a.txt") && !after.Contains("docs/api/a.txt") && after.Contains("docs/guide/g.txt")
+					&& source?["files"]?.AsArray().Count == 1 && result?["_caution"]?.GetValue<string>().Contains("still searched") == true
 					&& result?["applied"]?.GetValue<bool>() == true && result["backup_token"] is not null
 					&& disk.Ignore.SequenceEqual(["old", "docs/api"]) && disk.Keys.SequenceEqual(["elicit", "ignore", "workspace"]),
 					$"listed before: {before.Contains("docs/api/a.txt")}, after: {after.Contains("docs/api/a.txt")}; ignore on disk: {string.Join(", ", disk.Ignore)}; keys: {string.Join(", ", disk.Keys)}; answer: {Show(result)}", sw);
@@ -340,6 +353,45 @@ static class IgnoreToolTests
 					$"answer: {Show(result)}; file: {text}", sw);
 			}),
 			
+			// The file as people leave it. An entry written './docs/api' is dropped by the server's
+			// parser, so it is not there: adding 'docs/api' must write the entry and hide the
+			// directory, where it once answered "already in the list". Taking the last entry out
+			// takes the key out with it. And a file that is no JSON, or has its 'ignore' twice, is
+			// refused as it is, byte for byte, with the code for a file to be corrected by hand.
+			new("ignore tool: a hand-written file is read as the server reads it, and a broken one is left alone", async () => {
+				
+				var sw = Stopwatch.StartNew();
+				
+				File.WriteAllText(configPath, "{ \"ignore\": [\"./docs/api\"] }\n");
+				
+				var added   = await Ignore(main!, new { action = "add", entry = "docs/api" });
+				var hidden  = !(await ListedAsync(main!, fx.Dir)).Contains("docs/api/a.txt");
+				
+				File.WriteAllText(configPath, "{ \"elicit\": true, \"ignore\": [\"only\"] }\n");
+				
+				var removed = await Ignore(main!, new { action = "remove", entry = "only" });
+				var keys    = OnDisk(configPath).Keys;
+				
+				const string broken = "{ \"ignore\": [\"a\" \n", twice = "{ \"ignore\": [\"a\"], \"ignore\": [\"b\"] }\n";
+				
+				File.WriteAllText(configPath, broken);
+				
+				var onBroken   = await Ignore(main!, new { action = "add", entry = "docs/guide" });
+				var brokenKept = File.ReadAllText(configPath) == broken;
+				
+				File.WriteAllText(configPath, twice);
+				
+				var onTwice   = await Ignore(main!, new { action = "add", entry = "docs/guide" });
+				var twiceKept = File.ReadAllText(configPath) == twice;
+				
+				return Verdict(
+					added?["applied"]?.GetValue<bool>() == true && hidden
+					&& removed?["applied"]?.GetValue<bool>() == true && keys.SequenceEqual(["elicit"])
+					&& onBroken?["error"]?.GetValue<string>() == "config_unreadable" && brokenKept
+					&& onTwice?["error"]?.GetValue<string>() == "config_unreadable" && twiceKept,
+					$"add beside './docs/api': {Show(added)}, hidden: {hidden}; remove of the last entry: {Show(removed)}, keys left: {string.Join(", ", keys)}; broken: {Show(onBroken)}; twice: {Show(onTwice)}", sw);
+			}),
+			
 			// With ROSLYNMCP_IGNORE set the file's list is not in effect. An entry saved there
 			// would be reported as added and change nothing, so the change is refused, the file
 			// is untouched, and the list says that the file's entries do not count.
@@ -378,11 +430,20 @@ static class IgnoreToolTests
 			// A root of several solutions is no workspace, so the write goes through the root
 			// itself, and the solutions the server found below it were found before the change.
 			// After Beta is ignored the server must not name its solution any more, and must
-			// still know Alpha's.
+			// still know Alpha's. Before that, the root's .gitignore, which names Alpha: a set
+			// lists Alpha all the same, so the tool must call it visible and list no rule from
+			// that file.
 			new("ignore tool: a name added at a root of several solutions takes its solution out of the set", async () => {
 				
 				var sw     = Stopwatch.StartNew();
 				var before = Show((await setServer!.CallToolJsonAsync("roslyn_info", new { }))?["default_workspace"]);
+				var alpha  = await Ignore(setServer!, new { action = "list", path = "Alpha" });
+				var rules  = Show(await Ignore(setServer!, new { action = "list" }));
+				
+				if(alpha?["state"]?.GetValue<string>() != "visible" || rules.Contains(".gitignore ("))
+					
+					return Verdict(false, $"expected Alpha visible and no .gitignore group at a root of several solutions; Alpha: {Show(alpha)}; list: {rules}", sw);
+				
 				var result = await Ignore(setServer!, new { action = "add", entry = "Beta" });
 				var after  = Show((await setServer!.CallToolJsonAsync("roslyn_info", new { }))?["default_workspace"]);
 				

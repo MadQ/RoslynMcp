@@ -35,7 +35,10 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		this.backups = backups;
 	}
 	
-	[McpServerTool(Name = "roslyn_ignore", Title = "Ignore Rules", OpenWorld = false, ReadOnly = false, Destructive = false, Idempotent = true)]
+	// Destructive, though two of its three actions only read: the flag is per tool, add and
+	// remove rewrite a committed file, and a client that asks its user before a destructive call
+	// is the one guard the user sees against an agent that hides a directory by itself.
+	[McpServerTool(Name = "roslyn_ignore", Title = "Ignore Rules", OpenWorld = false, Destructive = true)]
 	[Description(
 		"Lists, adds and removes the rules for the directories the server stays out of: the ones roslyn_list_files, roslyn_search_files and the lookup of a file by its name do not enter. " +
 		"action 'list' returns every rule in effect for the workspace root, grouped by where it comes from (built-in, build output, the config file, the command line or environment, the root .gitignore, a linked git worktree) and what it applies to. " +
@@ -44,6 +47,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		"An entry with a leading '!' ('!Packages/Wanted') is an exception: it brings one directory back, whatever rule hides it. " +
 		"action 'remove' with entry takes an entry out again. " +
 		"add and remove are saved to the 'ignore' list of .madq_roslynmcp.json in the workspace root, take effect at once, and hold for the next session and for everyone who shares the file. " +
+		"The rules decide what a walk of the directories finds: a source file that a loaded project compiles is still searched and analysed, whatever directory it is in. " +
 		"Only add or remove when the user asks for it: an ignored directory makes every later search cover less without saying so, and the file is committed. A noisy search result is a reason to narrow the search (filePattern), not to ignore a directory. " +
 		"Refused, with the reason: an entry outside the root ('..', a rooted path), an exception for .git, .vs, node_modules, bin or obj, a config file that lies above the root, and any change while --ignore or ROSLYNMCP_IGNORE replaces the file's list.")]
 	public async Task<object> Ignore(
@@ -84,10 +88,14 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	
 	// ── list ────────────────────────────────────────────────────────────────
 	
-	const string AppliesEverywhere = "everything: listing, search, file lookup, the solutions below a root, file watching and an AdhocWorkspace's sources";
-	const string AppliesToOutput   = "listing, search, file lookup, the solutions below a root and an AdhocWorkspace's sources; still watched";
-	const string AppliesToPaths    = "listing, search, file lookup and the solutions below a root; never file watching or source discovery";
-	const string AppliesToListing  = "listing, search and file lookup only";
+	// "The search of files on disk", not "search": a search of C# source goes through the
+	// documents a loaded workspace holds and asks no rule, so a file a project compiles is found
+	// wherever it lies. Saying "search" told an agent that a directory was out of reach of one.
+	const string Walks             = "listing, the search of files on disk, file lookup";
+	const string AppliesEverywhere = $"everything a walk of the directories does: {Walks}, the solutions below a root, file watching and an AdhocWorkspace's sources";
+	const string AppliesToOutput   = $"{Walks}, the solutions below a root and an AdhocWorkspace's sources; still watched";
+	const string AppliesToPaths    = $"{Walks} and the solutions below a root; never file watching or source discovery";
+	const string AppliesToListing  = "listing, the search of files on disk and file lookup only";
 	
 	IgnoreListResult ListRules(string rootPath, bool isSet)
 	{
@@ -114,10 +122,12 @@ internal sealed class IgnoreTool : RoslynMcpTool
 				AppliesToPaths,
 				sources.PathEntries));
 		
-		if(sources.GitIgnoreNames.Length > 0)
+		// Not at a root of several solutions (#501), where the root's own .gitignore has no say:
+		// such a root often ignores the very repositories it is made of.
+		if(sources.GitIgnoreNames.Length > 0 && !isSet)
 			groups.Add(new(".gitignore (a name, at any depth)", AppliesToListing, sources.GitIgnoreNames));
 		
-		if(sources.GitIgnorePaths.Length > 0)
+		if(sources.GitIgnorePaths.Length > 0 && !isSet)
 			groups.Add(new(".gitignore (a path from the root)", AppliesToListing, sources.GitIgnorePaths));
 		
 		if(sources.Worktrees.Length > 0)
@@ -129,7 +139,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			notes.Add($"The 'ignore' list of {fileLabel} is not in effect: --ignore or ROSLYNMCP_IGNORE replaces it as a whole.");
 		
 		if(isSet)
-			notes.Add("This root holds several solutions: each directory directly below it is also listed by its own .gitignore, which is not shown here.");
+			notes.Add("This root holds several solutions: its own .gitignore has no say here, and each directory directly below it goes by a .gitignore and a config file of its own, which are not shown. Pass path for what applies to one directory.");
 		
 		notes.Add("Pass path to be told what the rules make of one directory.");
 		
@@ -152,8 +162,14 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		
 		var rules   = IgnoreRules.ForRoot(rootPath, logger);
 		var sources = rules.Sources;
-		var listing = rules.StateOf(IgnoreRules.Tier.Listing, relative);
+		var listing = isSet ? StateInSet(rootPath, relative) : rules.StateOf(IgnoreRules.Tier.Listing, relative);
 		var working = rules.StateOf(IgnoreRules.Tier.Excluded, relative);
+		
+		// At a root of several solutions the .gitignore that counts for a directory is the one of
+		// the directory directly below the root that it lies in, with paths from there.
+		var first    = relative.IndexOf('/') is var cut and >= 0 ? relative[..cut] : relative;
+		var ownGit   = isSet ? IgnoreRules.ForRoot(System.IO.Path.Combine(rootPath, first), logger).Sources : sources;
+		var gitStart = isSet ? first.Length + 1 : 0;
 		var names   = StringComparer.OrdinalIgnoreCase;
 		var paths   = IgnoreRules.PathNameComparer;
 		
@@ -186,11 +202,17 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			if(sources.Configured.Contains(name, names))
 				matches.Add(new(here, ServerArgs.Current.IgnoreSpecified ? "--ignore / ROSLYNMCP_IGNORE" : "config file", name));
 			
-			if(sources.GitIgnoreNames.Contains(name, paths))
-				matches.Add(new(here, ".gitignore", name));
-			
-			if(sources.GitIgnorePaths.Contains(here, paths))
-				matches.Add(new(here, ".gitignore", "/" + here));
+			if(from >= gitStart) {
+				
+				var gitSource = isSet ? $"{first}/.gitignore" : ".gitignore";
+				var gitHere   = here[gitStart..];
+				
+				if(ownGit.GitIgnoreNames.Contains(name, paths))
+					matches.Add(new(here, gitSource, name));
+				
+				if(ownGit.GitIgnorePaths.Contains(gitHere, paths))
+					matches.Add(new(here, gitSource, "/" + gitHere));
+			}
 			
 			if(sources.Worktrees.Contains(here, paths))
 				matches.Add(new(here, "linked git worktree", here));
@@ -218,7 +240,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		// answer says how far the hiding goes.
 		var hiddenFrom = listing == IgnoreRules.PathState.Visible ? "nothing"
 			: working == IgnoreRules.PathState.Visible           ? AppliesToListing
-			: "everything a walk from the root finds: listing, search, file lookup and the solutions below a root";
+			: $"everything a walk from the root finds: {Walks} and the solutions below a root";
 		
 		var notes = new List<string>();
 		
@@ -232,6 +254,10 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			notes.Add("The list in effect comes from --ignore or ROSLYNMCP_IGNORE and is changed where that is set, not with this tool.");
 		else if(found.Length > 0 && !SecurityBoundary.PathComparer.Equals(System.IO.Path.GetDirectoryName(found), rootPath))
 			notes.Add($"The config file in effect is '{found}', above the workspace root: its 'ignore' list is edited by hand, with entries relative to its own directory.");
+		else if(listing != IgnoreRules.PathState.Visible && matches.FirstOrDefault(match => match.Source is "config file" or "config file (path)") is { } own)
+			
+			// The config file's own entry hides it: the entry is taken out, not excepted from.
+			notes.Add($"To bring it back, when the user asks: roslyn_ignore with action 'remove' and entry '{own.Entry}'.");
 		else if(listing == IgnoreRules.PathState.Visible)
 			notes.Add($"To hide it, when the user asks: roslyn_ignore with action 'add' and entry '{relative}'{(relative.Contains('/') ? "" : $" hides every directory named '{relative}', at any depth")}.");
 		else if(IgnoreRules.TryNormalizePathEntry("!" + relative, out var exception, out var whyNot))
@@ -240,9 +266,33 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			notes.Add($"It cannot be brought back by an exception: {whyNot}.");
 		
 		if(isSet)
-			notes.Add("This root holds several solutions: a directory below one of its directories is also listed by that directory's own .gitignore, which is not looked at here.");
+			notes.Add("This root holds several solutions: its own .gitignore has no say, and a directory is judged by the .gitignore of the directory directly below the root that it lies in.");
 		
 		return new IgnoreExplainResult(relative, StateText(listing), hiddenFrom, [..matches], exists) { Hint = string.Join(" ", notes) };
+	}
+	
+	// What a listing over a root of several solutions makes of a directory: the walk that
+	// SolutionSet.Listing steers, one directory after another from the root, with the root's
+	// own .gitignore left out at the top and each tree's own rules below it.
+	IgnoreRules.PathState StateInSet(string rootPath, string relative)
+	{
+		var set = new SolutionSet.Listing(rootPath, logger);
+		
+		for(var from = 0; from < relative.Length; ) {
+			
+			var to = relative.IndexOf('/', from);
+			
+			if(to < 0)
+				to = relative.Length;
+			
+			if(set.IsPruned(from == 0 ? [] : relative.AsSpan(0, from - 1), relative.AsSpan(from, to - from)))
+				
+				return IgnoreRules.PathState.Hidden;
+			
+			from = to + 1;
+		}
+		
+		return set.HidesFilesOf(relative) ? IgnoreRules.PathState.Passage : IgnoreRules.PathState.Visible;
 	}
 	
 	static string StateText(IgnoreRules.PathState state) => state switch {
@@ -270,7 +320,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 				$"The ignore list of this server comes from --ignore or ROSLYNMCP_IGNORE ({string.Join(", ", ServerArgs.Current.IgnoreNames)}), which replaces the 'ignore' list of {ProjectConfig.FileName} as a whole. Nothing was written.",
 				$"Change the list where it is set, in the client's server configuration, or take it out there and restart the server; then the file's list is in effect and roslyn_ignore can change it.");
 		
-		if(!TryNormalizeEntry(entry, out var normalized, out var isPath, out var reason))
+		if(!TryNormalizeEntry(entry, asWritten: false, out var normalized, out var isPath, out var reason))
 			
 			return new IgnoreRefusal("invalid_entry",
 				$"'{entry}' cannot be an ignore entry: {reason}. Nothing was written.",
@@ -304,7 +354,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 				return new IgnoreRefusal("config_is_link", $"{ProjectConfig.FileName} in the workspace root is a symbolic link or another reparse point. The server does not read such a file, and does not write through it. Nothing was written.", null);
 			
 			if(info.Exists)
-				original = await FileReader.ReadAllTextAsync(configPath, FileReader.ConfigLimit);
+				original = await FileReader.ReadAllTextAsync(configPath, ProjectConfig.MaxFileSize);
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			
@@ -312,42 +362,51 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		}
 		
 		JsonObject root;
+		JsonArray  list;
 		
 		try {
 			
-			var parsed = original is null ? new JsonObject() : JsonNode.Parse(original, documentOptions: Lenient);
+			// An empty file is no config to the server, and an object without keys to this write.
+			var parsed = string.IsNullOrWhiteSpace(original) ? new JsonObject() : JsonNode.Parse(original, documentOptions: Lenient);
 			
 			if(parsed is not JsonObject asObject)
 				
 				return Unreadable("its root is not a JSON object");
 			
 			root = asObject;
-		}
-		catch(JsonException ex) {
 			
-			return Unreadable(ex.Message);
+			// The first look at a key is where a JsonObject finds out that the text has one
+			// twice, and throws: inside the try, or the call ends as an error of the server.
+			if(root["ignore"] is not null and not JsonArray)
+				
+				return Unreadable("its 'ignore' is not an array");
+			
+			list = root["ignore"] as JsonArray ?? [];
+		}
+		catch(Exception ex) when(ex is JsonException or ArgumentException) {
+			
+			return Unreadable(ex is JsonException ? ex.Message : "it has a key twice");
 		}
 		
-		if(root["ignore"] is not null and not JsonArray)
-			
-			return Unreadable("its 'ignore' is not an array");
-		
-		var list    = root["ignore"] as JsonArray ?? [];
-		var same    = isPath ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+		// Paths as the rules match them, by the file system's rule for case; names without
+		// regard to case, as the rules take them everywhere.
+		var same    = isPath ? IgnoreRules.PathNameComparer : StringComparer.OrdinalIgnoreCase;
 		var present = false;
 		var count   = 0;
 		
-		// Compared as the parser reads them: an entry written 'docs\api\' in the file is 'docs/api'.
+		// Compared as the parser reads them: an entry written 'docs\api\' in the file is 'docs/api',
+		// and one written './docs/api' is none, since the parser drops it. Counting that one as
+		// present answered "already there" for a directory that stayed listed.
 		for(var index = list.Count - 1; index >= 0; index--) {
 			
 			var text = list[index] is JsonValue value && value.TryGetValue<string>(out var written) ? written : null;
 			
-			if(!TryNormalizeEntry(text, out var existing, out var existingIsPath, out _) || existingIsPath != isPath)
+			if(!TryNormalizeEntry(text, asWritten: true, out var existing, out var existingIsPath, out _) || existingIsPath != isPath)
 				continue;
 			
 			count++;
 			
-			if(!string.Equals(existing, normalized, same))
+			if(!same.Equals(existing, normalized))
 				continue;
 			
 			present = true;
@@ -414,7 +473,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		logger.LogInfo("Ignore", $"{(add ? "Added" : "Removed")} '{normalized}' {(add ? "to" : "from")} the ignore list of {configPath}");
 		
 		var cautions = new List<string>();
-		var effect   = Effect(add, normalized, isPath, rootPath, cautions);
+		var effect   = Effect(add, normalized, isPath, rootPath, workspace.SolutionSetContext(projectPath) is not null, cautions);
 		
 		if(original is not null && HasCommentsOrTrailingCommas(original))
 			cautions.Add($"{fileLabel} had comments or trailing commas, which a rewrite of the file does not keep; the backup token restores the file as it was.");
@@ -458,9 +517,11 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	/// <summary>
 	///     An entry as the config parser reads it: a path (<see cref="IgnoreRules.TryNormalizePathEntry(string?, out string, out string)"/>)
 	///     or a bare name. A leading <c>./</c> is taken off first, since "ignore ./docs/api" is how
-	///     a directory is named in conversation, and a <c>.</c> part is otherwise refused.
+	///     a directory is named in conversation, and a <c>.</c> part is otherwise refused. Not
+	///     with <paramref name="asWritten"/>, for an entry already in the file, which counts as
+	///     the parser takes it and not as the tool would have written it.
 	/// </summary>
-	static bool TryNormalizeEntry(string? entry, out string normalized, out bool isPath, out string reason)
+	static bool TryNormalizeEntry(string? entry, bool asWritten, out string normalized, out bool isPath, out string reason)
 	{
 		normalized = "";
 		isPath     = false;
@@ -476,7 +537,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		if(negated)
 			text = text[1..];
 		
-		while(text.StartsWith("./", StringComparison.Ordinal) || text.StartsWith(".\\", StringComparison.Ordinal))
+		while(!asWritten && (text.StartsWith("./", StringComparison.Ordinal) || text.StartsWith(".\\", StringComparison.Ordinal)))
 			text = text[2..];
 		
 		if(negated)
@@ -527,18 +588,28 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	
 	// What the change did, said from the rules as they are after it, not from the entry alone:
 	// an entry can be saved and still change nothing a walk sees.
-	string Effect(bool add, string normalized, bool isPath, string rootPath, List<string> cautions)
+	string Effect(bool add, string normalized, bool isPath, string rootPath, bool isSet, List<string> cautions)
 	{
 		var rules  = IgnoreRules.ForRoot(rootPath, logger);
 		var loaded = workspace.DescribeWatching();
+		var hides  = add && !normalized.StartsWith('!');
+		
+		// A walk of the directories is what the rules steer. The documents of a loaded workspace
+		// are not found by one: a search of C# source and every symbol tool go on answering from
+		// a file a project compiles, wherever it lies.
+		if(hides && loaded.Length > 0)
+			cautions.Add("Source files that a loaded project compiles are still searched and analysed: the entry decides what a walk of the directories finds, not what a project compiles.");
 		
 		if(!isPath) {
 			
 			if(loaded.Length > 0)
 				cautions.Add($"A workspace that is already loaded keeps its rules for names: it {(add ? "still watches such directories, and an AdhocWorkspace still holds their sources" : "does not watch such directories yet")}, until roslyn_reload.");
 			
+			if(isSet)
+				cautions.Add($"A directory directly below this root that has a {ProjectConfig.FileName} of its own goes by that file's list inside it, not by this one.");
+			
 			return add
-				? $"Every directory named '{normalized}' below the root, at any depth, is now left out of listing, search and file lookup, and of a workspace loaded from now on."
+				? $"Every directory named '{normalized}' below the root, at any depth, is now left out of {Walks}, and of a workspace loaded from now on."
 				: $"Directories named '{normalized}' are no longer ignored by this entry; another rule may still hide one (action 'list' with path).";
 		}
 		
@@ -547,24 +618,23 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			var inside = normalized == "*" ? "the root" : $"'{normalized[..^2]}'";
 			
 			return add
-				? $"Every directory directly inside {inside} is now hidden from listing, search, file lookup and the solutions below the root, except one an exception names."
+				? $"Every directory directly inside {inside} is now hidden from {Walks} and the solutions below the root, except one an exception names."
 				: $"The directories directly inside {inside} are no longer hidden by this entry; another rule may still hide one (action 'list' with path).";
 		}
 		
 		var directory = normalized.TrimStart('!');
 		var full      = Path.Combine(rootPath, directory);
-		var state     = StateText(rules.StateOf(IgnoreRules.Tier.Listing, directory));
+		var state     = StateText(isSet ? StateInSet(rootPath, directory) : rules.StateOf(IgnoreRules.Tier.Listing, directory));
 		
 		if(!Directory.Exists(full))
 			cautions.Add($"'{directory}' names no directory at present.");
 		
 		// A solution loaded from inside a directory that is now hidden stays loaded: nothing
 		// unloads a workspace for a rule, and its files can still be named by their paths.
-		if(add && !normalized.StartsWith('!')
-			&& loaded.Any(held => SecurityBoundary.IsUnderDirectory(held.Root, full)))
+		if(hides && loaded.Any(held => SecurityBoundary.IsUnderDirectory(held.Root, full)))
 			cautions.Add($"A workspace loaded from inside '{directory}' stays loaded until it is pushed out of the cache or roslyn_reload is called.");
 		
-		return $"'{directory}' is now {state} for listing, search, file lookup and the solutions below the root.";
+		return $"'{directory}' is now {state} for {Walks} and the solutions below the root.";
 	}
 	
 	// ── paths ───────────────────────────────────────────────────────────────
