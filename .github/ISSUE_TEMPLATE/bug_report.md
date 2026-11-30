@@ -29,7 +29,7 @@ What actually happened.
 ## Environment
 
 - **Affected tool(s):** (for example: `roslyn_get_diagnostics`, `roslyn_build_project`, `roslyn_debug_attach`)
-- **RoslynMcp version:** (`madq-roslynmcp --version`, or `dotnet madq-roslynmcp --version` for a local tool install; or the commit hash if built from `dev`)
+- **RoslynMcp version:** (`madq-roslynmcp --version`, or `dotnet tool run madq-roslynmcp --version` for a local tool install; or the commit hash if built from `dev`)
 - **.NET SDK version:** (`dotnet --version`)
 - **OS:** (e.g., Windows 11, macOS 14, Ubuntu 22.04)
 - **MCP Client:** (e.g., GitHub Copilot, Claude Desktop)
