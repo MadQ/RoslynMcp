@@ -77,8 +77,10 @@ internal class SetupProjectCommand : CliCommand
 			Console.WriteLine("  Note: --elicit/--workspace/--vs-version/--code-actions args in an agent's global MCP config (written by");
 			Console.WriteLine("  '" + ToolCommand.Name + " setup') override the project file. Precedence:");
 			Console.WriteLine("  CLI arg > env var > project file > default. Running servers read the file");
-			Console.WriteLine("  again when it changes, except for workspace and vsVersion: MSBuild is set up");
-			Console.WriteLine("  once per process, so a change to either takes a restart of the server.");
+			Console.WriteLine("  again when it changes, except for workspace and vsVersion, which apply when a");
+			Console.WriteLine("  workspace is next loaded (roslyn_reload). MSBuild is set up once per process,");
+			Console.WriteLine("  so moving between sdk and vs, or changing vsVersion once MSBuild is running,");
+			Console.WriteLine("  takes a restart of the server.");
 		}
 		
 		if(ExecutablePath is null) {
