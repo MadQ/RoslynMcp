@@ -340,7 +340,8 @@ internal sealed class PhysicalSolutionApplier
 	/// <summary>
 	///     Why <paramref name="plan"/> cannot be applied because of how its files are linked, or
 	///     null when nothing stands in the way: two documents that are one file on disk, with
-	///     different contents proposed for them. Nothing is written.
+	///     different contents proposed for them, or a file the workspace boundary does not allow
+	///     (#335). Nothing is written.
 	///     <para>
 	///         Asked before anything is spent on the change — by the preview tools before they
 	///         hand out a token, and by the apply tools before they prepare backups — so that a
@@ -499,13 +500,20 @@ internal sealed class PhysicalSolutionApplier
 	///         would otherwise see the first write and report a partial apply that did not
 	///         happen. A later one with different content cannot be applied at all.
 	///     </para>
+	///     <para>
+	///         Every entry, a delete included, must be a path the boundary allows (#335); for a
+	///         document that is itself a link, the directory it sits in. A plan with one that is
+	///         not cannot be applied at all.
+	///     </para>
 	/// </summary>
-	/// <exception cref="PhysicalApplyPlanException">Two entries propose different contents for one file.</exception>
+	/// <exception cref="PhysicalApplyPlanException">Two entries propose different contents for one file, or an entry is outside the workspace boundary.</exception>
 	static WriteTarget?[] ResolveWriteTargets(PhysicalSolutionApplyPlan plan, SecurityBoundary boundary)
 	{
 		var targets     = new WriteTarget?[plan.Files.Length];
 		var writers     = new Dictionary<string, PhysicalFilePlan>(SecurityBoundary.PathComparer);
 		var directories = new Dictionary<string, string>(SecurityBoundary.PathComparer);
+		
+		List<string>? refused = null;
 		
 		// Where a file really is: its directory with every link followed, and its own name. The
 		// directory is resolved once per directory — a change touches many files in few of them.
@@ -527,15 +535,27 @@ internal sealed class PhysicalSolutionApplier
 		for(var index = 0; index < plan.Files.Length; index++) {
 			
 			var file = plan.Files[index];
+			var path = Path.GetFullPath(file.Path);
+			
+			// A document that is itself a link is judged below, by where it leads; what has to be
+			// allowed for it here is the directory it sits in, since a link that leads out is
+			// replaced there.
+			var isLink = file.Operation == PhysicalFileOperation.Write && FileWriter.IsLink(path);
+			
+			if(!boundary.IsPathAllowed(isLink ? Path.GetDirectoryName(path) ?? path : path)) {
+				
+				(refused ??= []).Add(file.Path);
+				
+				continue;
+			}
 			
 			if(file.Operation == PhysicalFileOperation.Delete)
 				continue;
 			
-			var path     = Path.GetFullPath(file.Path);
 			var follows  = false;
 			var replaces = false;
 			
-			if(file.Operation == PhysicalFileOperation.Write && FileWriter.IsLink(path)) {
+			if(isLink) {
 				
 				// One resolution decides and is kept: the boundary hands back the place the link
 				// leads to with every link along the way followed, and that path — which has
@@ -571,6 +591,17 @@ internal sealed class PhysicalSolutionApplier
 			
 			targets[index] = new WriteTarget(path, follows, replaces, shared);
 		}
+		
+		// Every entry is asked, not only a document that is itself a link (#335): a regular file
+		// below a linked directory that leads out was written where the directory led, and a
+		// source file a package brought in was edited in the package folder, while every other
+		// write tool refused the same path. The change is refused whole: written without those
+		// files it would leave the code half changed.
+		if(refused is not null)
+			throw new PhysicalApplyPlanException(
+				$"The change includes {(refused.Count == 1 ? "a file" : $"{refused.Count} files")} outside the workspace, which cannot be written: " +
+				$"{string.Join(", ", refused.Take(5).Select(file => $"'{file}'"))}{(refused.Count > 5 ? $" and {refused.Count - 5} more" : "")}. " +
+				"A file is outside when its path lies under no directory the workspace trusts, or passes through a link that leads out of them.");
 		
 		return targets;
 	}

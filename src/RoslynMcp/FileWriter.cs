@@ -269,11 +269,20 @@ internal static class FileWriter
             var info = new FileInfo(target);
 
             // LinkTarget is null for anything that is not a link, a missing file included.
-            // A chain that cannot be followed to its end — it loops, or is too deep — throws,
-            // and the write fails. Settling for one hop would overwrite another link, or the
-            // link itself when it points at itself.
-            if(info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } final)
-                target = final.FullName;
+            // A chain that cannot be followed to its end — it loops, or is too deep — fails the
+            // write. Settling for one hop would overwrite another link, or the link itself when
+            // it points at itself.
+            //
+            // Followed one part of the path at a time, as the workspace boundary follows a
+            // link (#335). Asking the system for the final target and taking its name collapses
+            // ".." as text, while the kernel applies ".." to the place a link leads to: for
+            // "config -> d/../x" with d itself a link, the write landed in another file than
+            // the one the link names. A target the boundary's walk refuses to guess at is
+            // refused here too. Strict below the file's directory: a link there whose target
+            // cannot be read is no place to write.
+            if(info.LinkTarget is not null)
+                target = SecurityBoundary.ResolveLinks(target, Path.GetDirectoryName(target) ?? target)
+                    ?? throw new IOException($"The link '{target}' could not be followed to the file it leads to: its chain loops, a target cannot be read, or a target has '..' after a name.");
         }
 
         return target;
