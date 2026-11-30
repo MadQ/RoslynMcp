@@ -662,8 +662,8 @@ internal sealed partial class WorkspaceManager
 						}
 						catch(Exception ex) when(ex is not OperationCanceledException) {
 							
-							// A project file that cannot be opened, or one the workspace holds under
-							// another spelling of its path. The rest of the solution still loads.
+							// A project file that cannot be opened. The rest of the solution still
+							// loads.
 							log?.LogInfo("Load", $"Skipped {Path.GetFileName(projectPath)}: {ex.GetType().Name}: {ex.Message}")
 							;
 						}

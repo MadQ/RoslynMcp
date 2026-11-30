@@ -22,7 +22,8 @@ using System.Text.Json.Nodes;
 ///             A project that an earlier one brought in as its reference is <b>not opened again</b>:
 ///             the log has no <c>Skipped</c> line for <c>SlnLoadLib.csproj</c>, which the solution
 ///             lists after <c>SlnLoadApp.csproj</c>, its referrer. The check requires the log line
-///             of this load that names the project, so a log without the load cannot pass it.
+///             of this load in which the referrer holds the library as a project, so neither a log
+///             without the load nor a load that did not resolve the reference can pass it.
 ///         </item>
 ///     </list>
 ///     <para>
@@ -42,7 +43,7 @@ static class SolutionLoadTests
 		fx.Write("Lib/SlnLoadLib.csproj", project);
 		fx.Write("Lib/LibThing.cs", "public class SlnLoadLibThing { }\n");
 		fx.Write("App/SlnLoadApp.csproj", project.Replace("</Project>", "  <ItemGroup>\n    <ProjectReference Include=\"../Lib/SlnLoadLib.csproj\" />\n  </ItemGroup>\n</Project>"));
-		fx.Write("App/AppThing.cs", "public class SlnLoadAppThing : SlnLoadLibThing { }\n");
+		fx.Write("App/AppThing.cs", "public class SlnLoadAppThing { }\n");
 		fx.Write("Client/SlnLoadCommon.csproj", project);
 		fx.Write("Client/ClientThing.cs", "public class SlnLoadClientThing { }\n");
 		fx.Write("Server/SlnLoadCommon.csproj", project);
@@ -74,12 +75,17 @@ static class SolutionLoadTests
 
 						return Task.FromResult((false, failure));
 
-					var loaded  = lines.Any(line => line.Contains("metadata references per project") && line.Contains("SlnLoadLib"));
-					var skipped = lines.Where(line => line.Contains("Skipped SlnLoad")).ToArray();
+					// The load's own line, which must also show that the referrer holds the library
+					// as a project ("SlnLoadApp 0 (+1 project)"): where that reference did not
+					// resolve, the library was never loaded ahead of its entry, and no skip could
+					// have been logged with or without the fix.
+					var counts   = lines.LastOrDefault(line => line.Contains("metadata references per project") && line.Contains("SlnLoadLib")) ?? "";
+					var referred = System.Text.RegularExpressions.Regex.IsMatch(counts, @"SlnLoadApp \d+ \(\+1 project\)");
+					var skipped  = lines.Where(line => line.Contains("Skipped SlnLoad")).ToArray();
 
-					return Task.FromResult(loaded && skipped.Length == 0
+					return Task.FromResult(referred && skipped.Length == 0
 						? (true,  "PASS")
-						: (false, $"FAIL  (load line found: {loaded}; skipped lines: {string.Join(" | ", skipped)})"));
+						: (false, $"FAIL  (the referrer holds the library as a project: {referred}; load line: {counts}; skipped lines: {string.Join(" | ", skipped)})"));
 				}),
 		};
 
