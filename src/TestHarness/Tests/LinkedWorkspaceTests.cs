@@ -68,6 +68,10 @@ static class LinkedWorkspaceTests
 		// escape served it, and the tests of a link passed whatever the boundary decided.
 		fx.Write("real/proj/decoy/secret.txt", Decoy + "\n");
 		
+		// A file whose path ends as the refused escape/secret.txt does. Its backups are matched by
+		// the end of a path that names no file, for a history list (#574).
+		fx.Write("real/proj/nested/escape/secret.txt", Decoy + "\n");
+		
 		var linkAbove  = fx.PathOf("linked");
 		var linkInside = fx.PathOf("real/proj/escape");
 		var linkAlias  = fx.PathOf("real/proj/alias");
@@ -280,6 +284,29 @@ static class LinkedWorkspaceTests
 					return text is null && error?.Contains(Secret) != true
 						? (true,  "PASS")
 						: (false, $"FAIL  (a file was served for the refused path: {text ?? error})");
+				}),
+			
+			// The same refused path for a history list (#574). Its path as written has no backups,
+			// and those of nested/escape/secret.txt end the same way: matched without asking the
+			// boundary first, the list named that file's history, whose tokens restore it.
+			new("linked workspace: a history list through a link that leads out lists no other file's",
+				async () => {
+					
+					if(!linksMade)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = "nested/escape/secret.txt", content = Decoy + " rewritten\n", projectPath });
+					
+					if(written?["error"] is { } error)
+						
+						return (false, $"FAIL  (the backup the test needs was not made: {error})");
+					
+					var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = "escape/secret.txt", projectPath });
+					
+					return listed?["count"]?.GetValue<int>() == 0
+						? (true,  "PASS")
+						: (false, $"FAIL  (the refused path listed: {listed?.ToJsonString() ?? "no result"})");
 				}),
 			
 			// The same refused path for an edit (#574). The lookup by name that answered it is shared

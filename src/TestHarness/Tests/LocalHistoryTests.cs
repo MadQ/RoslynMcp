@@ -133,6 +133,16 @@ static class LocalHistoryTests
 					: (false, $"FAIL  ({listed?.ToJsonString() ?? "no result"})");
 			}),
 			
+			// After the test above, sub/deep-gone.txt has backups. A path with another directory is
+			// not that file, and may not list its history, whose tokens would restore it: matched
+			// by the name alone, it did. A refused path is the other such case; it takes a link to
+			// reach, and is in Linked Workspace.
+			new("roslyn_local_history: a mistyped directory lists no other file's history",
+				() => ctx.RunTestAsync(
+					"roslyn_local_history",
+					new { action = "list", filePath = "wrong/deep-gone.txt", projectPath = fx.Csproj },
+					data => data?["count"]?.GetValue<int>() == 0)),
+			
 			new("roslyn_local_history: preview backup token",
 				() => ctx.RunTestAsync(
 					"roslyn_local_history",

@@ -75,6 +75,7 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 			
 			absolutePath = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
 			
+			
 			// Without a path the list is every file's: an ambiguous one must not widen it to that.
 			if(ambiguousFile is not null)
 				
@@ -96,29 +97,36 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 				
 				// A file named relative to its project (Foo.cs, Proj/Foo.cs) is found by the lookup
 				// above only while it exists, and its backups are kept under the full path it had.
-				// When the path as written has none, the stored paths inside the boundary are
-				// matched as the lookup matches files: by the end of the path, then by its name.
-				// One is the answer and several are named; the list never widens past one file.
-				if(!Path.IsPathRooted(filePath) && backups.List(absolutePath).Count == 0) {
+				// When the path as written has none, the stored paths are matched by the end of the
+				// path, as the lookup matches files; a bare name is matched that way too. Not by the
+				// name alone, which would answer a mistyped directory with another file, and not for
+				// a path the boundary refuses, which the lookup answers with no file either: a list
+				// for it would name another file's history, and its tokens restore that file. One
+				// match is the answer, several are named, and the list never widens past one file.
+				if(!Path.IsPathRooted(filePath) && boundary.IsPathAllowed(absolutePath)) {
 					
-					var normalized = NormalizePath(filePath);
-					var suffix     = Path.DirectorySeparatorChar + normalized;
-					var fileName   = Path.GetFileName(normalized);
+					var written = absolutePath;
+					var stored  = backups.List();
 					
-					// Every workspace's backups are in the one store: only this one's are candidates.
-					string[] stored = [..backups.List().Select(entry => entry.Meta.AbsolutePath).Distinct(SecurityBoundary.PathComparer).Where(boundary.IsPathAllowed)];
-					
-					string[] matches = [..stored.Where(path => path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))];
-					
-					if(matches.Length == 0)
-						matches = [..stored.Where(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase))];
-					
-					if(matches is [var only])
-						absolutePath = only;
-					
-					else if(matches.Length > 1)
+					if(!stored.Any(entry => SecurityBoundary.PathComparer.Equals(entry.Meta.AbsolutePath, written))) {
 						
-						return AmbiguousFileError(filePath, [..matches.Select(path => Path.GetRelativePath(rootPath, path)).Order(StringComparer.Ordinal)]);
+						var suffix = Path.DirectorySeparatorChar + NormalizePath(filePath);
+						
+						// Every workspace's backups are in the one store: only this one's are candidates,
+						// and the boundary is asked about the few that end in the path, not all of them.
+						string[] matches = [..stored
+							.Select(entry => entry.Meta.AbsolutePath)
+							.Where(path => path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+							.Distinct(SecurityBoundary.PathComparer)
+							.Where(boundary.IsPathAllowed)];
+						
+						if(matches is [var only])
+							absolutePath = only;
+						
+						else if(matches.Length > 1)
+							
+							return AmbiguousFileError(filePath, [..matches.Select(path => Path.GetRelativePath(rootPath, path)).Order(StringComparer.Ordinal)]);
+					}
 				}
 			}
 		}
