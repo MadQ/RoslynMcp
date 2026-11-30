@@ -615,8 +615,9 @@ internal sealed class PhysicalSolutionApplier
 	/// <summary>
 	///     Where one entry is written or deleted, or null when the boundary does not allow it. One
 	///     resolution decides both: the boundary hands back the entry's place with every link
-	///     along the way followed, and that path, which has no link left in it, is where the entry
-	///     goes (#334 for a document that is a link, #583 for every entry).
+	///     along the way followed, and that path, which has no link left below its root, is where
+	///     the entry goes (#334 for a document that is a link, #583 for every entry). A link above
+	///     the root is where the user put the workspace and can remain in it.
 	///     <para>
 	///         A link that is not followed is met where it sits: a write replaces it by a file
 	///         and a delete removes the link, neither reaches where it leads. Its place is the

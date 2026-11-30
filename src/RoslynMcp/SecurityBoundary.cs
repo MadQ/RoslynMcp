@@ -495,6 +495,12 @@ internal sealed partial class SecurityBoundary
 	///         and it is the very path the answer was given for — write to it, and the two
 	///         cannot come apart (#334).
 	///     </para>
+	///     <para>
+	///         One path comes back as it was written: a path with no link below its root, where
+	///         the root lies below a link that cannot be worked out. The links above a root are
+	///         where the user put the workspace (#330) and are not judged, so such a path is
+	///         allowed, and nothing below the root leads it anywhere else.
+	///     </para>
 	/// </summary>
 	public string? ResolveAllowed(string requestedPath)
 	{
@@ -543,8 +549,20 @@ internal sealed partial class SecurityBoundary
 	/// </summary>
 	public bool IsUnderARoot(string path)
 	{
+		string normalized;
+		
+		// Normalized as IsPathAllowed and ResolveAllowed normalize, so that the three answer for
+		// one spelling of a path.
+		try {
+			normalized = Path.GetFullPath(path);
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) {
+			
+			return false;
+		}
+		
 		foreach(var root in trusted.Roots.AsSpan())
-			if(IsUnderDirectory(path, root))
+			if(IsUnderDirectory(normalized, root))
 				
 				return true;
 		
