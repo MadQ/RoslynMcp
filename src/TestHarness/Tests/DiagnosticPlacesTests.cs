@@ -100,10 +100,10 @@ static class DiagnosticPlacesTests
 				return Verdict(answer?["total"]?.GetValue<int>() == 3 && answer["files"] is null && answer["general"] is null, answer);
 			}),
 			
-			// The counts are the project's whatever is listed (#579). Counted after the filter,
-			// 'warnings' answered "0 errors" here, where there is one, and an agent took it for the
-			// project's. The summary says what the list holds.
-			new("diagnostic severities: the counts are the project's, whatever is listed", async () => {
+			// The counts are of everything diagnosed, here the file, whatever is listed (#579).
+			// Counted after the filter, 'warnings' answered "0 errors" here, where there is one, and
+			// an agent took it for the file's. The summary says what the list holds.
+			new("diagnostic severities: the counts are of what was diagnosed, whatever is listed", async () => {
 				
 				var answer = await Diagnose(new { filePath = "Places.cs", severity = "warnings", projectPath = fx.Csproj });
 				
@@ -146,9 +146,17 @@ static class DiagnosticPlacesTests
 				var narrow = await Diagnose(new { filePath = "Places.cs", includeAnalyzers = true, projectPath = fx.Csproj });
 				var wide   = await Diagnose(new { filePath = "Places.cs", includeAnalyzers = true, severity = "all", projectPath = fx.Csproj });
 				
-				return Verdict(narrow?["hint"]?.GetValue<string>() is { } hint && hint.Contains("leaves out") && hint.Contains("'all'")
-					&& wide?["hint"]?.GetValue<string>()?.Contains("leaves out") != true
-					&& wide?["returned"]?.GetValue<int>() > 3, new JsonArray(narrow?.DeepClone(), wide?.DeepClone()));
+				// The note counts what 'all' then adds, no more: a count over the whole project's
+				// analyzer output, generated files included, promised findings no level would list.
+				static int Counted(string hint, string level)
+					=> System.Text.RegularExpressions.Regex.Match(hint, $@"(\d+) {level}\b") is { Success: true } match ? int.Parse(match.Groups[1].Value) : 0;
+				
+				var hint  = narrow?["hint"]?.GetValue<string>() ?? "";
+				var added = (wide?["total"]?.GetValue<int>() ?? 0) - (narrow?["total"]?.GetValue<int>() ?? 0);
+				
+				return Verdict(hint.Contains("leave out") && hint.Contains("'all'")
+					&& added > 0 && Counted(hint, "info") + Counted(hint, "hidden") == added
+					&& wide?["hint"]?.GetValue<string>()?.Contains("leave out") != true, new JsonArray(narrow?.DeepClone(), wide?.DeepClone()));
 			}),
 		};
 		

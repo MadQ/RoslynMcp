@@ -7,7 +7,7 @@ departs from this plan: the deny list matches the stem of a provider's type name
 turned out to be whatever the author typed (`Invert If Code Action Provider`); a name-only document rename
 (Move type's "Rename file to match type") is refused by the validator, since the diff would show nothing.
 Beyond the plan: Roslyn's IDE analyzers run with `includeAnalyzers` and under the code-fix preview, so the
-IDE0xxx fixers have diagnostics to fix (`severity: "info"` / `"hidden"` show them; a fixer that answers to a
+IDE0xxx fixers have diagnostics to fix (`severity: "all"` shows them; a fixer that answers to a
 companion diagnostic, like the unnecessary-using one, is found through the companions at the position), and
 `setup-project` prompts for the `codeActions` section.
 
