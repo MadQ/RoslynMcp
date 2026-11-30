@@ -151,6 +151,11 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 				: scope.Outcome(stop.Detail, stop.Answer)
 			;
 		
+		// Whether the edit separated a doc comment or attributes from their declaration (#578). A
+		// replacement is never moved: it may have meant to drop or rewrite them.
+		if(tree is not null && DocAttachment.Check(tree, plan.Changes, new bool[plan.Changes.Length]).Caution is { } detached)
+			modeCaution = modeCaution is null ? detached : $"{modeCaution} {detached}";
+		
 		var newContent = EditPlan.Apply(originalContent, plan.Changes);
 		
 		// Before the dry-run exit, so that a dry run's verdict is the write's (#267).

@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using System.ComponentModel;
 using ModelContextProtocol.Server;
@@ -175,6 +176,25 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		
 		var (lines, newLines, insertIndex, eol) = (plan.Lines, plan.NewLines, plan.InsertIndex, plan.Eol);
 		
+		// An insertion that would separate a declaration from its doc comment or attributes goes
+		// above them, and is said; any other separation is said (#578).
+		string? caution = null;
+		
+		var physical = boundary.ResolveAllowed(fullPath) ?? fullPath;
+		
+		if(IsCSharpSourcePath(physical)) {
+			
+			var tree = CSharpSyntaxTree.ParseText(SourceText.From(rawContent), ParseOptionsOf(projectPath, fullPath, physical), fullPath);
+			
+			var (placed, detached) = DocAttachment.Check(tree, plan.Changes, [true]);
+			
+			caution = detached;
+			
+			// The lines are written from the line the change now begins on.
+			if(placed[0].Span.Start != plan.Changes[0].Span.Start)
+				insertIndex = rawContent.AsSpan(0, placed[0].Span.Start).Count('\n');
+		}
+		
 		// The whole file is written again from its lines, as this tool always did: the result ends
 		// in a line break and has one line-ending style. A batch inserts the plan's change into
 		// the text as it is instead.
@@ -188,7 +208,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new InsertLinesResult(false, insertIndex + 1, newLines.Length, Enumerable.Range(insertIndex + 1, newLines.Length),
-				message: $"Dry run: {newLines.Length} line(s) would be inserted at line {insertIndex + 1}."));
+				message: $"Dry run: {newLines.Length} line(s) would be inserted at line {insertIndex + 1}.") { Caution = caution });
 		
 		// Preserve the file's original line-ending style — computed once, used for backup,
 		// write, and post-write verification.
@@ -232,7 +252,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 			
 			return scope.Error(NamingBackup(truncErr, backupToken));
 		
-		return scope.Outcome("inserted", new InsertLinesResult(true, insertIndex + 1, newLines.Length, Enumerable.Range(insertIndex + 1, newLines.Length), backupToken: backupToken));
+		return scope.Outcome("inserted", new InsertLinesResult(true, insertIndex + 1, newLines.Length, Enumerable.Range(insertIndex + 1, newLines.Length), backupToken: backupToken) { Caution = caution });
 	}
 }
 

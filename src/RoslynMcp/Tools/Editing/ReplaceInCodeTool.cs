@@ -141,9 +141,14 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		var newRoot = plan.NewRoot!;
 		var newText = plan.NewText!;
 		
+		// Whether the edit separated a doc comment or attributes from their declaration (#578): a
+		// node replaced keeps its comments, but one deleted leaves them behind for the next.
+		var detached = DocAttachment.Check(syntaxTree, plan.Changes, new bool[plan.Changes.Length]).Caution;
+		var caution  = detached is null ? plan.Caution : plan.Caution is null ? detached : $"{plan.Caution} {detached}";
+		
 		if(dryRun)
 			
-			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.") { Caution = plan.Caution });
+			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.") { Caution = caution });
 		
 		var newBytes = FileWriter.Utf8NoBom.GetBytes(newText);
 		
@@ -186,7 +191,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			}
 		}
 		
-		return scope.Outcome(plan.Detail, new ReplaceInCodeResult(true, plan.Count, plan.Nodes) { BackupToken = backupToken, Caution = plan.Caution });
+		return scope.Outcome(plan.Detail, new ReplaceInCodeResult(true, plan.Count, plan.Nodes) { BackupToken = backupToken, Caution = caution });
 	}
 	
 	/// <summary>
