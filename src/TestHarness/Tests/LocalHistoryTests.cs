@@ -82,6 +82,67 @@ static class LocalHistoryTests
 					new { action = "list", filePath = tempHistoryFile, projectPath = fx.Csproj },
 					data => data?["items"]?.AsArray().Count > 0 && data?["count"]?.GetValue<int>() > 0)),
 			
+			// A path that names no file listed every file's history: the filter was the resolved
+			// path, and nothing resolved. A refused path no longer resolves to a file of its name
+			// (#574), so more paths came this way. The list holds history.txt's backup by now.
+			new("roslyn_local_history: a path that names no file lists no history",
+				() => ctx.RunTestAsync(
+					"roslyn_local_history",
+					new { action = "list", filePath = "no/such/file.txt", projectPath = fx.Csproj },
+					data => data?["count"]?.GetValue<int>() == 0)),
+			
+			// The other side of the same rule: a file deleted since its backup still lists its
+			// history by its path, which is what the history is for.
+			new("roslyn_local_history: a deleted file still lists its history", async () => {
+				
+				const string gone = "gone.txt";
+				
+				fx.Write(gone, "// before\n");
+				
+				await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = gone, content = "// after\n", projectPath = fx.Csproj });
+				
+				File.Delete(fx.PathOf(gone));
+				
+				var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = gone, projectPath = fx.Csproj });
+				var items  = listed?["items"]?.AsArray();
+				
+				return items is { Count: > 0 } && items.All(item => string.Equals(item?["absolutePath"]?.GetValue<string>(), fx.PathOf(gone), StringComparison.OrdinalIgnoreCase))
+					? (true, "PASS")
+					: (false, $"FAIL  ({listed?.ToJsonString() ?? "no result"})");
+			}),
+			
+			// The same for a deleted file named as agents name files: by its name, without the
+			// directories from the root. Its backups are kept under the full path, which the name
+			// taken against the root misses; the stored paths are matched as the file lookup
+			// matches files.
+			new("roslyn_local_history: a deleted file named without its directories still lists its history", async () => {
+				
+				const string deep = "sub/deep-gone.txt";
+				
+				fx.Write(deep, "// before\n");
+				
+				await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = deep, content = "// after\n", projectPath = fx.Csproj });
+				
+				File.Delete(fx.PathOf(deep));
+				
+				var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = "deep-gone.txt", projectPath = fx.Csproj });
+				var items  = listed?["items"]?.AsArray();
+				
+				return items is { Count: > 0 } && items.All(item => string.Equals(item?["absolutePath"]?.GetValue<string>(), Path.GetFullPath(fx.PathOf(deep)), StringComparison.OrdinalIgnoreCase))
+					? (true, "PASS")
+					: (false, $"FAIL  ({listed?.ToJsonString() ?? "no result"})");
+			}),
+			
+			// After the test above, sub/deep-gone.txt has backups. A path with another directory is
+			// not that file, and may not list its history, whose tokens would restore it: matched
+			// by the name alone, it did. A refused path is the other such case; it takes a link to
+			// reach, and is in Linked Workspace.
+			new("roslyn_local_history: a mistyped directory lists no other file's history",
+				() => ctx.RunTestAsync(
+					"roslyn_local_history",
+					new { action = "list", filePath = "wrong/deep-gone.txt", projectPath = fx.Csproj },
+					data => data?["count"]?.GetValue<int>() == 0)),
+			
 			new("roslyn_local_history: preview backup token",
 				() => ctx.RunTestAsync(
 					"roslyn_local_history",

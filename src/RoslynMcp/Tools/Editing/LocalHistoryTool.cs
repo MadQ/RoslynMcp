@@ -79,6 +79,55 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 			if(ambiguousFile is not null)
 				
 				return ambiguousFile;
+			
+			// Nor a path that resolves to no file: one deleted since its backups were taken, or one
+			// the boundary refuses, which no longer falls back to a file of its name (#574). It is
+			// taken as written, against the root, so a deleted file still lists its own history and
+			// any other path lists none.
+			if(absolutePath is null) {
+				
+				try {
+					absolutePath = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, NormalizePath(filePath)));
+				}
+				catch(Exception ex) when(ex is ArgumentException or NotSupportedException) {
+					
+					return new ErrorResult($"Invalid path: {filePath}");
+				}
+				
+				// A file named relative to its project (Foo.cs, Proj/Foo.cs) is found by the lookup
+				// above only while it exists, and its backups are kept under the full path it had.
+				// When the path as written has none, the stored paths are matched by the end of the
+				// path, as the lookup matches files; a bare name is matched that way too. Not by the
+				// name alone, which would answer a mistyped directory with another file, and not for
+				// a path the boundary refuses, which the lookup answers with no file either: a list
+				// for it would name another file's history, and its tokens restore that file. One
+				// match is the answer, several are named, and the list never widens past one file.
+				if(!Path.IsPathRooted(filePath) && boundary.IsPathAllowed(absolutePath)) {
+					
+					var written = absolutePath;
+					var stored  = backups.List();
+					
+					if(!stored.Any(entry => SecurityBoundary.PathComparer.Equals(entry.Meta.AbsolutePath, written))) {
+						
+						var suffix = Path.DirectorySeparatorChar + NormalizePath(filePath);
+						
+						// Every workspace's backups are in the one store: only this one's are candidates,
+						// and the boundary is asked about the few that end in the path, not all of them.
+						string[] matches = [..stored
+							.Select(entry => entry.Meta.AbsolutePath)
+							.Where(path => path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+							.Distinct(SecurityBoundary.PathComparer)
+							.Where(boundary.IsPathAllowed)];
+						
+						if(matches is [var only])
+							absolutePath = only;
+						
+						else if(matches.Length > 1)
+							
+							return AmbiguousFileError(filePath, [..matches.Select(path => Path.GetRelativePath(rootPath, path)).Order(StringComparer.Ordinal)]);
+					}
+				}
+			}
 		}
 		
 		else if(token is not null) {

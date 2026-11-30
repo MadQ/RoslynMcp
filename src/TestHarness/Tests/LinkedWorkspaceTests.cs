@@ -21,7 +21,9 @@ using System.Text.Json.Nodes;
 ///         <c>..</c>. A sixth, where a directory can be case-sensitive, links to a directory whose
 ///         name differs from the root's in case alone. A seventh goes through <c>sealed</c>, a link
 ///         out of the workspace whose target the server cannot read (#570), where a system has
-///         such a link, and an eighth opens a workspace below one.
+///         such a link, and an eighth opens a workspace below one. Inside the workspace lies a decoy of
+///         the escaped file's name: a refused path used to fall back to a lookup by name, which
+///         served the decoy and let the tests of a link pass whatever the boundary decided (#574).
 ///     </para>
 ///     <para>
 ///         The fixture builds all three on any operating system instead of relying on the
@@ -45,6 +47,7 @@ using System.Text.Json.Nodes;
 static class LinkedWorkspaceTests
 {
 	const string Secret = "outside-the-workspace";
+	const string Decoy  = "the-decoy-inside-the-workspace";
 	
 	internal static TestGroup Build(TestContext ctx)
 	{
@@ -59,6 +62,15 @@ static class LinkedWorkspaceTests
 		fx.Write("real/proj/Notes.txt",  "inside-the-workspace\n");
 		fx.Write("outside/secret.txt",   Secret + "\n");
 		fx.Write("real/proj/lib/Inner.txt", "reached-through-the-alias\n");
+		
+		// A file of the refused file's name inside the workspace. A refused path used to fall back to
+		// a lookup by name, which answered escape/secret.txt with this file (#574): the read of the
+		// escape served it, and the tests of a link passed whatever the boundary decided.
+		fx.Write("real/proj/decoy/secret.txt", Decoy + "\n");
+		
+		// A file whose path ends as the refused escape/secret.txt does. Its backups are matched by
+		// the end of a path that names no file, for a history list (#574).
+		fx.Write("real/proj/nested/escape/secret.txt", Decoy + "\n");
 		
 		var linkAbove  = fx.PathOf("linked");
 		var linkInside = fx.PathOf("real/proj/escape");
@@ -271,7 +283,51 @@ static class LinkedWorkspaceTests
 					
 					return text is null && error?.Contains(Secret) != true
 						? (true,  "PASS")
-						: (false, $"FAIL  (the file outside the workspace was served: {text ?? error})");
+						: (false, $"FAIL  (a file was served for the refused path: {text ?? error})");
+				}),
+			
+			// The same refused path for a history list (#574). Its path as written has no backups,
+			// and those of nested/escape/secret.txt end the same way: matched without asking the
+			// boundary first, the list named that file's history, whose tokens restore it.
+			new("linked workspace: a history list through a link that leads out lists no other file's",
+				async () => {
+					
+					if(!linksMade)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = "nested/escape/secret.txt", content = Decoy + " rewritten\n", projectPath });
+					
+					if(written?["error"] is { } error)
+						
+						return (false, $"FAIL  (the backup the test needs was not made: {error})");
+					
+					var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = "escape/secret.txt", projectPath });
+					
+					return listed?["count"]?.GetValue<int>() == 0
+						? (true,  "PASS")
+						: (false, $"FAIL  (the refused path listed: {listed?.ToJsonString() ?? "no result"})");
+				}),
+			
+			// The same refused path for an edit (#574). The lookup by name that answered it is shared
+			// by every file tool, and for an edit it wrote a file nobody named.
+			new("linked workspace: an edit through a link that leads out edits no other file",
+				async () => {
+					
+					if(!linksMade)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var edited = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new {
+						filePath = "escape/secret.txt", pattern = "workspace", replacement = "edited", projectPath
+					});
+					
+					var decoy   = File.ReadAllText(fx.PathOf("real/proj/decoy/secret.txt"));
+					var outside = File.ReadAllText(fx.PathOf("outside/secret.txt"));
+					
+					return edited?["error"] is not null && decoy.Contains(Decoy) && outside.Contains(Secret)
+						? (true,  "PASS")
+						: (false, $"FAIL  (answer: {edited?.ToJsonString() ?? "no result"}; decoy now: {decoy.Trim()}; outside now: {outside.Trim()})");
 				}),
 			
 			// The same escape for a write. The link's target does not exist, so there is nothing

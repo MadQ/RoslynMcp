@@ -1822,7 +1822,16 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var normalized = NormalizePath(filePath);
 			var direct     = Path.GetFullPath(Path.Combine(rootPath, normalized));
 			
-			if(File.Exists(direct) && boundary.IsPathAllowed(direct))
+			// A path the boundary refuses is refused, whether a file is there or not (behind a link
+			// whose target cannot be read, none is seen). The lookup below is for a path that names
+			// no file under the root, and would answer a refused one with another file of the same
+			// name: a read through a link that leads out served whatever file of that name lay
+			// inside, and an edit wrote it (#574).
+			if(!boundary.IsPathAllowed(direct))
+				
+				return null;
+			
+			if(File.Exists(direct))
 				
 				return direct;
 			
