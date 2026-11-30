@@ -93,6 +93,33 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 					
 					return new ErrorResult($"Invalid path: {filePath}");
 				}
+				
+				// A file named relative to its project (Foo.cs, Proj/Foo.cs) is found by the lookup
+				// above only while it exists, and its backups are kept under the full path it had.
+				// When the path as written has none, the stored paths inside the boundary are
+				// matched as the lookup matches files: by the end of the path, then by its name.
+				// One is the answer and several are named; the list never widens past one file.
+				if(!Path.IsPathRooted(filePath) && backups.List(absolutePath).Count == 0) {
+					
+					var normalized = NormalizePath(filePath);
+					var suffix     = Path.DirectorySeparatorChar + normalized;
+					var fileName   = Path.GetFileName(normalized);
+					
+					// Every workspace's backups are in the one store: only this one's are candidates.
+					string[] stored = [..backups.List().Select(entry => entry.Meta.AbsolutePath).Distinct(SecurityBoundary.PathComparer).Where(boundary.IsPathAllowed)];
+					
+					string[] matches = [..stored.Where(path => path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))];
+					
+					if(matches.Length == 0)
+						matches = [..stored.Where(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase))];
+					
+					if(matches is [var only])
+						absolutePath = only;
+					
+					else if(matches.Length > 1)
+						
+						return AmbiguousFileError(filePath, [..matches.Select(path => Path.GetRelativePath(rootPath, path)).Order(StringComparer.Ordinal)]);
+				}
 			}
 		}
 		

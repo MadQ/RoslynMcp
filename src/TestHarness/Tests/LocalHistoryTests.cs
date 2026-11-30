@@ -106,7 +106,29 @@ static class LocalHistoryTests
 				var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = gone, projectPath = fx.Csproj });
 				var items  = listed?["items"]?.AsArray();
 				
-				return items is { Count: > 0 } && items.All(item => item?["absolutePath"]?.GetValue<string>().EndsWith(gone, StringComparison.OrdinalIgnoreCase) == true)
+				return items is { Count: > 0 } && items.All(item => string.Equals(item?["absolutePath"]?.GetValue<string>(), fx.PathOf(gone), StringComparison.OrdinalIgnoreCase))
+					? (true, "PASS")
+					: (false, $"FAIL  ({listed?.ToJsonString() ?? "no result"})");
+			}),
+			
+			// The same for a deleted file named as agents name files: by its name, without the
+			// directories from the root. Its backups are kept under the full path, which the name
+			// taken against the root misses; the stored paths are matched as the file lookup
+			// matches files.
+			new("roslyn_local_history: a deleted file named without its directories still lists its history", async () => {
+				
+				const string deep = "sub/deep-gone.txt";
+				
+				fx.Write(deep, "// before\n");
+				
+				await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = deep, content = "// after\n", projectPath = fx.Csproj });
+				
+				File.Delete(fx.PathOf(deep));
+				
+				var listed = await ctx.CallToolJsonAsync("roslyn_local_history", new { action = "list", filePath = "deep-gone.txt", projectPath = fx.Csproj });
+				var items  = listed?["items"]?.AsArray();
+				
+				return items is { Count: > 0 } && items.All(item => string.Equals(item?["absolutePath"]?.GetValue<string>(), Path.GetFullPath(fx.PathOf(deep)), StringComparison.OrdinalIgnoreCase))
 					? (true, "PASS")
 					: (false, $"FAIL  ({listed?.ToJsonString() ?? "no result"})");
 			}),
