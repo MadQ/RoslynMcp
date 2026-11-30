@@ -251,7 +251,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			summary += $"; listing {Describe(levels)}: {total}";
 		
 		// The analyzers' findings at the levels the list leaves out, counted over what the list is
-		// drawn from (the files diagnosed, without generated ones, each finding once): a list that is
+		// drawn from (the files diagnosed, each finding once): a list that is
 		// partial must say so, or it reads as complete, and a count of anything else promised what no
 		// level would list. With 'hidden' meaning hidden only, an agent told to pass it for the IDE
 		// findings would otherwise lose the info ones unseen. Only where the analyzers ran: the
