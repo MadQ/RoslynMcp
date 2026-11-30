@@ -237,7 +237,9 @@ internal abstract partial class RoslynMcpTool
 		
 		string[] holding = [..found.Select(entry => entry.Solution).Distinct(SecurityBoundary.PathComparer)];
 		
-		if(holding.Length > 1)
+		// A call that searches every solution holding the project (#555) starts in the first and
+		// goes on in the others, so there is nothing to choose.
+		if(holding.Length > 1 && CallLanding.Current is not { AllSolutions: true })
 			
 			return (resolved, new PathErrorResult(
 				$"'{symbolName}' is declared in {Path.GetFileName(projects[0].Project)}, which {holding.Length} loaded solutions hold ({coverage}). The answer differs by solution, so none is picked.",
@@ -245,8 +247,16 @@ internal abstract partial class RoslynMcpTool
 				FoundSolutions: [..holding.Select(Relative)])
 			{
 				Error = "symbol_in_shared_project",
-				Hint  = "Pass one of found_solutions as projectPath: the solution whose uses of the symbol are meant.",
+				Hint  = "Pass one of found_solutions as projectPath: the solution whose uses of the symbol are meant. roslyn_find_references, roslyn_find_callers and roslyn_find_implementations search all of them with allSolutions: true.",
 			});
+		
+		// Of several, which only a search across all of them gets here with, the project's own
+		// solution where it is among them: the answer starts where the symbol lives, whatever
+		// the names of the others sort to.
+		if(holding.Length > 1
+			&& SolutionSet.Above(projects[0].Project, root, IgnoreRules.ForRoot(root, logger), out _) is { } above
+			&& holding.FirstOrDefault(solution => SecurityBoundary.PathComparer.Equals(solution, Path.GetFullPath(above))) is { } own)
+			holding = [own];
 		
 		if(CallLanding.Current is { } landing)
 			(landing.ReportRoot, landing.Solution) = (root, holding[0]);
@@ -414,7 +424,8 @@ internal abstract partial class RoslynMcpTool
 	{
 		try {
 			
-			if(workspace.SolutionSetRoot is not { } root || CallLanding.Current is not { Solution: { } solution } landing)
+			// A search that goes on in the other solutions (#555) says per solution what it did.
+			if(workspace.SolutionSetRoot is not { } root || CallLanding.Current is not { Solution: { } solution, AllSolutions: false } landing)
 				
 				return;
 			
@@ -466,7 +477,7 @@ internal abstract partial class RoslynMcpTool
 			
 			activeScope.Value?.AddCaution(changes
 				? $"This change to {asked} is made in {here} only. {named} is also a project of {also}: code there that uses the symbol is not changed, and may no longer compile once this is applied."
-				: $"The search for {asked} covers {here} only. {named} is also a project of {also}: uses there are not in this answer. Ask again with one of them as projectPath.");
+				: $"The search for {asked} covers {here} only. {named} is also a project of {also}: uses there are not in this answer. Ask again with allSolutions: true to search them too, or with one of them as projectPath.");
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			

@@ -16,8 +16,9 @@ namespace RoslynMcp.Analyzers;
 /// <remarks>
 ///     RMCP007 — The tool method itself is missing a <c>[Description]</c> attribute.
 ///     RMCP008 — A parameter on the tool method is missing a <c>[Description]</c> attribute
-///               (<c>CancellationToken</c> and <c>McpServer</c> parameters are exempt — SDK-injected
-///               infrastructure, never surfaced in the agent-facing tool schema).
+///               (<c>CancellationToken</c>, <c>McpServer</c> and <c>IProgress&lt;ProgressNotificationValue&gt;</c>
+///               parameters are exempt — SDK-injected infrastructure, never surfaced in the agent-facing
+///               tool schema).
 ///     RMCP009 — A <c>projectPath</c> parameter is not declared <c>string? projectPath = null</c> with
 ///               <c>OptionalProjectPathDescription</c>: it is required, lacks the <c>= null</c> default, or
 ///               describes itself inline.
@@ -51,7 +52,7 @@ public sealed class ToolDescriptionAnalyzer : DiagnosticAnalyzer
 		isEnabledByDefault: true,
 		description:
 			"Every parameter on a [McpServerTool] method must have a [Description] attribute. " +
-			"CancellationToken and McpServer parameters are exempt — they are SDK-injected infrastructure " +
+			"CancellationToken, McpServer and IProgress<ProgressNotificationValue> parameters are exempt — they are SDK-injected infrastructure " +
 			"and are not surfaced in the agent's tool schema. All other parameters require a description."
 	);
 	
@@ -278,6 +279,7 @@ public sealed class ToolDescriptionAnalyzer : DiagnosticAnalyzer
 		
 		return typeInfo.Type?.ToDisplayString()
 			is "System.Threading.CancellationToken"
-			or "ModelContextProtocol.Server.McpServer";
+			or "ModelContextProtocol.Server.McpServer"
+			or "System.IProgress<ModelContextProtocol.ProgressNotificationValue>";
 	}
 }

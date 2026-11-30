@@ -995,6 +995,136 @@ internal sealed partial class WorkspaceManager : IDisposable
 	}
 	
 
+	// ── A solution for one search (#555) ─────────────────────────────────
+	
+	/// <summary>How a borrowed solution came to be loaded.</summary>
+	internal enum BorrowKind
+	{
+		/// <summary>The cache held it already.</summary>
+		Loaded,
+		
+		/// <summary>Loaded for the borrower and kept: the cache had a free place.</summary>
+		Kept,
+		
+		/// <summary>Loaded for the borrower alone, and unloaded when it is given back.</summary>
+		Unloaded,
+	}
+	
+	/// <summary>
+	///     A solution to search, how it was had, and whether its workspace loaded without the
+	///     problems that leave a search of it short (<see cref="WorkspaceHealth.IsHealthy"/>).
+	///     Disposed when the search is over, which unloads a workspace that was loaded for it alone.
+	/// </summary>
+	internal sealed class Borrowed(Solution solution, BorrowKind kind, bool healthy, Action? giveBack) : IDisposable
+	{
+		public Solution   Solution => solution;
+		public BorrowKind Kind     => kind;
+		public bool       Healthy  => healthy;
+		
+		public void Dispose() => Interlocked.Exchange(ref giveBack, null)?.Invoke();
+	}
+	
+	/// <summary>
+	///     The solution of a solution file, for a search across the solutions of a set (#555),
+	///     without the cache paying for it: a loaded workspace is read where it is, and one that is
+	///     not loaded is loaded and never pushes another out. #501 left a search over every
+	///     solution out because loading twenty one after another empties the cache of what the
+	///     session works on; a load that is given back does not.
+	///     <para>
+	///         A workspace loaded here is kept when the cache has a free place: a search cut short
+	///         by its time limit then gets further when it is asked again, where it would start
+	///         over each time. It is kept as the one used longest ago, so that it is the first to
+	///         go when a call needs the place. With no place free it is retired as soon as it is
+	///         loaded (its watchers and reloads serve nobody) and disposed when it is given back;
+	///         the solution it was loaded into is a snapshot, and is read after that.
+	///     </para>
+	///     <para>
+	///         Such a load is in nobody's way but the MSBuild gate's, which every load takes. It
+	///         is not entered in <see cref="pendingLoads"/>: a call that waited on it would be
+	///         handed an instance this method disposes. A load of the same solution that another
+	///         call has started is waited for instead, and is that call's to store.
+	///     </para>
+	/// </summary>
+	public Borrowed Borrow(string solutionPath)
+	{
+		var (cacheKey, load) = PlanLoad(Path.GetFullPath(solutionPath));
+		
+		WorkspaceInstance? held;
+		bool               loading;
+		
+		// Not marked as used: the search is not what the session works on, and must not decide
+		// which workspace goes next.
+		lock(cacheLock) {
+			
+			held    = cache.TryGetValue(cacheKey, out var entry) ? entry.Instance : null;
+			loading = held is null && pendingLoads.ContainsKey(cacheKey);
+		}
+		
+		if(held is null && loading)
+			held = GetOrLoadInstance(cacheKey);
+		
+		if(held is not null)
+			
+			return new(held.GetSolution(), BorrowKind.Loaded, held.Health.IsHealthy, null);
+		
+		var instance = load();
+		var kept     = false;
+		
+		lock(cacheLock) {
+			
+			// Loaded by another call in the meantime: that one is the workspace, and this one goes.
+			held = cache.TryGetValue(cacheKey, out var entry) ? entry.Instance : null;
+			
+			if(held is null && cache.Count < maxCachedWorkspaces && !pendingLoads.ContainsKey(cacheKey)) {
+				
+				// A project another loaded solution holds stays answered from there: this load
+				// was asked for by a search, not by a call that works in the solution.
+				foreach(var csproj in instance.ProjectPaths)
+					projectToCacheKey.TryAdd(csproj, cacheKey);
+				
+				cache[cacheKey] = new CacheEntry(cacheKey, instance, instance.Boundary, DateTime.MinValue);
+				kept            = true;
+			}
+		}
+		
+		if(kept) {
+			
+			logger.LogInfo("Load", $"Kept {cacheKey}, loaded for a search across solutions: the server keeps {maxCachedWorkspaces} workspaces and had a place free.");
+			
+			return new(instance.GetSolution(), BorrowKind.Kept, instance.Health.IsHealthy, null);
+		}
+		
+		if(held is not null) {
+			
+			DisposeDetached([instance]);
+			
+			return new(held.GetSolution(), BorrowKind.Loaded, held.Health.IsHealthy, null);
+		}
+		
+		Solution solution;
+		bool     healthy;
+		
+		try {
+			
+			solution = instance.PeekSolution();
+			healthy  = instance.Health.IsHealthy;
+			instance.Retire();
+		}
+		catch {
+			
+			DisposeDetached([instance]);
+			
+			throw;
+		}
+		
+		return new(solution, BorrowKind.Unloaded, healthy, () => {
+			
+			DisposeDetached([instance]);
+			logger.LogInfo("Load", $"Unloaded {cacheKey} again, loaded for a search across solutions: the server keeps {maxCachedWorkspaces} workspaces and had no place free.");
+		});
+	}
+	
+	
 	public void Dispose()
 	{
 		// Snapshot under the lock, tear down outside it — the same rule as eviction (#277).

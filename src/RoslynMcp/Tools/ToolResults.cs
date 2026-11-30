@@ -69,6 +69,11 @@ internal sealed record FindReferencesResult(
 	[JsonPropertyName("declarations")]
 	[JsonPropertyOrder(-1)]
 	public DeclaredAt[] Declarations { get; init; } = [];
+	
+	/// <summary>What a search across solutions did with each solution (#555); absent for a search of one.</summary>
+	[JsonPropertyName("solutions")]
+	[JsonPropertyOrder(-1)]
+	public SolutionSearched[]? Solutions { get; init; }
 }
 
 /// <summary>
@@ -181,7 +186,13 @@ internal sealed record FindImplementationsResult(
 	[property: JsonPropertyName("implementations")]       ImplementationEntry[] Implementations,
 	[property: JsonPropertyName("page_token")]            string?  PageToken = null,
 	[property: JsonPropertyName("has_more")]              bool     HasMore   = false
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>What a search across solutions did with each solution (#555); absent for a search of one.</summary>
+	[JsonPropertyName("solutions")]
+	[JsonPropertyOrder(-1)]
+	public SolutionSearched[]? Solutions { get; init; }
+}
 
 internal sealed record FindOverridesResult(
 	[property: JsonPropertyName("symbol_type")]     string   SymbolType,
@@ -192,7 +203,13 @@ internal sealed record FindOverridesResult(
 	[property: JsonPropertyName("overrides")]       ImplementationEntry[] Overrides,
 	[property: JsonPropertyName("page_token")]      string?  PageToken = null,
 	[property: JsonPropertyName("has_more")]        bool     HasMore   = false
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>What a search across solutions did with each solution (#555); absent for a search of one.</summary>
+	[JsonPropertyName("solutions")]
+	[JsonPropertyOrder(-1)]
+	public SolutionSearched[]? Solutions { get; init; }
+}
 
 /// <summary>
 ///     One implementing type or overriding method (#487): what it is, and where it is declared,
@@ -229,7 +246,13 @@ internal sealed record FindCallersResult(
 	[property: JsonPropertyName("callers")]         SearchFileGroup[] Callers,
 	[property: JsonPropertyName("page_token")]      string?       PageToken,
 	[property: JsonPropertyName("has_more")]        bool          HasMore
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>What a search across solutions did with each solution (#555); absent for a search of one.</summary>
+	[JsonPropertyName("solutions")]
+	[JsonPropertyOrder(-1)]
+	public SolutionSearched[]? Solutions { get; init; }
+}
 
 /// <summary>
 ///     One call in the method a call graph was asked for: what is called, the line and its text.
@@ -871,7 +894,42 @@ internal sealed record SearchFileGroup(
 	[property: JsonPropertyName("source")]
 	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source,
 	[property: JsonPropertyName("in")]   SearchDeclarationGroup[] In
-);
+)
+{
+	/// <summary>
+	///     In a search across solutions (#555), the solutions the file's places were seen from,
+	///     when that is not every solution searched: a file of the shared project is seen from
+	///     all of them, and saying so on every file would say nothing.
+	/// </summary>
+	[JsonPropertyName("solutions")]
+	[JsonPropertyOrder(1)]
+	public string[]? Solutions { get; init; }
+}
+
+/// <summary>
+///     What a search across solutions (#555) did with one solution of the set: <c>searched</c>,
+///     <c>skipped</c>, <c>failed</c> or <c>not reached</c>, with the reason for all but the first.
+///     <see cref="Loaded"/> is set when the solution was loaded for the search, and says whether
+///     it was kept. <see cref="Found"/> counts what the search of that solution found, before
+///     the places several solutions share are listed once.
+/// </summary>
+internal sealed record SolutionSearched(
+	[property: JsonPropertyName("solution")] string Solution,
+	[property: JsonPropertyName("state")]    string State
+)
+{
+	[JsonPropertyName("found")]
+	public int? Found { get; init; }
+	
+	[JsonPropertyName("loaded")]
+	public string? Loaded { get; init; }
+	
+	[JsonPropertyName("ms")]
+	public long? Ms { get; init; }
+	
+	[JsonPropertyName("reason")]
+	public string? Reason { get; init; }
+}
 
 /// <summary>
 ///     The files a search over disk files did not search (#327), by reason. A count that is zero is

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FindSymbols;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using RoslynSymbolFinder = Microsoft.CodeAnalysis.FindSymbols.SymbolFinder;
 
@@ -25,6 +26,8 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		"fails with the candidates and their projects, never a union across them. " +
 		"By default returns only direct callers (isDirect=true); set isDirect=false to also include indirect " +
 		"calls via interface dispatch or delegates. " +
+		"In a session whose root holds several solutions the search covers the solution the call lands in; allSolutions: true goes on " +
+		"in the other solutions that hold the symbol's project and answers once for all (solutions[] says what was done with each). " +
 		"Results are paged; pass page_token from a previous response to get subsequent pages. " +
 		"Pass filePath+line (and optional column) to resolve the callee at an exact source position instead of " +
 		"by name — the precise way to target one specific overload. " +
@@ -32,6 +35,7 @@ internal sealed class FindCallersTool : RoslynMcpTool
 	public async Task<object> FindCallers(
 		[Description("Symbol name to find callers of, e.g. 'GetCompilation', 'ProcessOrder'.")] string symbolName,
 		CancellationToken cancellationToken,
+		IProgress<ProgressNotificationValue> progress,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional containing type to disambiguate when multiple types share a method name, e.g. 'WorkspaceManager'.")] string? containingType = null,
 		[Description("When true (default), returns only direct callers. Set false to include indirect calls via interface dispatch or delegates.")] bool isDirect = true,
@@ -40,9 +44,14 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		[Description(PageTokenDescription)] string? page_token = null,
 		[Description("Optional relative file path for position-based resolution, e.g. 'Core/Foo.cs'. Required when line is specified.")] string? filePath = null,
 		[Description("Optional 1-based line number. When > 0, resolves the symbol at filePath:line:column instead of by name.")] int line = 0,
-		[Description("1-based column for position-based resolution. Default: 1.")] int column = 1)
+		[Description("1-based column for position-based resolution. Default: 1.")] int column = 1,
+		[Description(AllSolutionsDescription)] bool allSolutions = false,
+		[Description(MaxSecondsDescription)] int maxSeconds = 60)
 	{
-		using var scope = BeginTool("roslyn_find_callers", symbolName, new { projectPath, containingType, isDirect, skip, take, filePath, line, column });
+		using var scope = BeginTool("roslyn_find_callers", symbolName, new { projectPath, containingType, isDirect, skip, take, filePath, line, column, allSolutions, maxSeconds });
+		
+		if(CallLanding.Current is { } landing)
+			landing.AllSolutions = allSolutions;
 		
 		if(!TryStripChatSymbolRef(ref symbolName, out var refError) || !TryStripChatSymbolRefOptional(ref containingType, out refError))
 			
@@ -100,26 +109,46 @@ internal sealed class FindCallersTool : RoslynMcpTool
 			
 			return scope.Failed("symbol not found", SymbolNotFoundError(symbolName, projectPath));
 		
-		var allCallers = new List<SourcePlace>();
+		// The position was found against the call's own root; the places are reported against this one.
+		rootPath = ReportRootFor(allSolutions, rootPath);
 		
-		foreach(var sym in symbols) {
-			
-			var callerInfos = await RoslynSymbolFinder.FindCallersAsync(sym, solution, cancellationToken);
-			
-			// The caller is not kept by name: the declaration a calling line is in is the caller,
-			// and the answer names it once for all its calls (#487).
-			allCallers.AddRange(
-				callerInfos
-					.Where(c => !isDirect || c.IsDirect)
-					.SelectMany(c => c.Locations)
-					.Select(location => SourcePlace.Of(location, rootPath, cancellationToken))
-			);
-		}
-		
-		var allResults = SourcePlace.Sorted(allCallers);
+		var allResults = await CallersAsync(symbols, solution, isDirect, rootPath, cancellationToken);
 		
 		// In the page shape, so that a later page cut from the kept result says it too.
 		var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
+		
+		if(allSolutions) {
+			
+			var across = await SearchOtherSolutionsAsync(
+				symbols, solution,
+				(same, other, token) => CallersAsync(same, other, isDirect, rootPath, token),
+				maxSeconds, progress, cancellationToken);
+			
+			caution = JoinCautions(caution, across.Note);
+			
+			// Not kept between calls: nothing watches a solution that was loaded for the search, so
+			// a page cut from a kept result could not be known to still stand.
+			if(across.Applied) {
+				
+				var (places, seenFrom) = Merge(allResults, across);
+				
+				skip = Math.Clamp(skip, 0, places.Length);
+				take = take <= 0 ? 50 : Math.Min(take, 200);
+				
+				var page = places[skip..Math.Min(skip + take, places.Length)];
+				var more = skip + page.Length < places.Length;
+				
+				scope.Record(SourcePlace.GroupingNote(page, "calling line(s)"));
+				
+				return scope.Outcome($"{page.Length}/{places.Length} calling line(s) across {1 + across.Found.Length} solution(s)",
+					new FindCallersResult(symbolName, places.Length, skip, take, GroupAcross(page, seenFrom), null, more) {
+						
+						Solutions = across.ReportWith(allResults.Length),
+						Caution   = caution,
+						Hint      = more ? AcrossPagingHint : null,
+					});
+			}
+		}
 		
 		if(allResults.Length == 0)
 			
@@ -141,6 +170,28 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		scope.Record(SourcePlace.GroupingNote(result.Items, "calling line(s)"));
 		
 		return scope.Outcome($"{result.Items.Length}/{result.Total} calling line(s)", shape(result));
+	}
+	
+	/// <summary>Every line that calls one of the symbols in a solution, as places sorted by file and line.</summary>
+	static async Task<SourcePlace[]> CallersAsync(ISymbol[] symbols, Solution solution, bool isDirect, string rootPath, CancellationToken cancellationToken)
+	{
+		var allCallers = new List<SourcePlace>();
+		
+		foreach(var sym in symbols) {
+			
+			var callerInfos = await RoslynSymbolFinder.FindCallersAsync(sym, solution, cancellationToken);
+			
+			// The caller is not kept by name: the declaration a calling line is in is the caller,
+			// and the answer names it once for all its calls (#487).
+			allCallers.AddRange(
+				callerInfos
+					.Where(c => !isDirect || c.IsDirect)
+					.SelectMany(c => c.Locations)
+					.Select(location => SourcePlace.Of(location, rootPath, cancellationToken))
+			);
+		}
+		
+		return SourcePlace.Sorted(allCallers);
 	}
 	
 	// Builds every page of one query, first and cached alike. A static factory taking plain values, so

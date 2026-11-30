@@ -215,6 +215,11 @@ internal sealed class WorkspaceResolver
 		=> manager.Holds(solutionPath, projectFile)
 	;
 	
+	/// <summary>A solution to search without the workspace cache paying for it; see <see cref="WorkspaceManager.Borrow"/>.</summary>
+	public WorkspaceManager.Borrowed Borrow(string solutionPath)
+		=> manager.Borrow(solutionPath)
+	;
+	
 	/// <summary>The root of the session's solution set, or <see langword="null"/>.</summary>
 	public string? SolutionSetRoot
 		=> manager.SolutionSetRoot

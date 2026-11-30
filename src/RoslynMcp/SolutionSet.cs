@@ -253,6 +253,14 @@ internal sealed class CallLanding
 	/// <summary>The symbol the call, or this part of it, asked for by name: for a note that names it.</summary>
 	public string? Symbol { get; set; }
 	
+	/// <summary>
+	///     Whether the call asked for every solution that holds the symbol's project (#555). It is
+	///     then not refused for a project several loaded solutions hold, and not told where its
+	///     search stopped: the search goes on in those solutions. The call's own, so it outlives
+	///     <see cref="Clear"/>.
+	/// </summary>
+	public bool AllSolutions { get; set; }
+	
 	/// <summary>Forgets all of it, before the next file or name of a call that names several.</summary>
 	public void Clear() => (Solution, ReportRoot, Symbol) = (null, null, null);
 }

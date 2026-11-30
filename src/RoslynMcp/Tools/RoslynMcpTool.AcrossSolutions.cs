@@ -1,0 +1,448 @@
+using System.Diagnostics;
+using Microsoft.CodeAnalysis;
+using ModelContextProtocol;
+
+namespace RoslynMcp.Tools;
+
+// One search across the solutions of a set that hold a symbol's project (#555).
+internal abstract partial class RoslynMcpTool
+{
+	protected const string AllSolutionsDescription =
+		"In a session whose root holds several solutions: true also searches the other solutions that hold the symbol's project, " +
+		"one after another, and answers once for all of them, each place listed once. A solution that is not loaded is loaded for " +
+		"the search when its project files name the project and its source mentions the symbol's name, and is unloaded again unless " +
+		"the server has a place free for it. The answer's solutions[] says what was done with each: searched, skipped and why, " +
+		"failed, or not reached. Slow: every load is a design-time build. Default: false.";
+	
+	protected const string MaxSecondsDescription =
+		"With allSolutions: how many seconds the search across the other solutions may take before no further solution is started " +
+		"(1 to 600). A solution not reached is named in solutions[]; asking again gets further when the server kept what it loaded. Default: 60.";
+	
+	/// <summary>
+	///     The root the places of a call are reported against: the root of the set for a search
+	///     across solutions, whatever the call named, since a place in another solution has no
+	///     path below the one the call was answered from.
+	/// </summary>
+	protected string ReportRootFor(bool allSolutions, string rootPath)
+		=> allSolutions && workspace.SolutionSetRoot is { } root ? root : rootPath
+	;
+	
+	/// <summary>
+	///     The places of the solution a call was answered from and of the others, each once, in an
+	///     answer's order, and for each file the solutions it was seen from where that is not all
+	///     of them. <paramref name="across"/> names the call's own solution first in its report.
+	/// </summary>
+	protected static (SourcePlace[] Places, Dictionary<string, string[]> SeenFrom) Merge(SourcePlace[] here, Across<SourcePlace> across)
+	{
+		if(across.Report.Length == 0)
+			
+			return (here, []);
+		
+		var perFile = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+		
+		void Seen(string solution, SourcePlace[] places)
+		{
+			foreach(var file in places.Select(place => place.File).Distinct(StringComparer.Ordinal)) {
+				
+				if(!perFile.TryGetValue(file, out var from))
+					perFile[file] = from = [];
+				
+				from.Add(solution);
+			}
+		}
+		
+		Seen(across.Report[0].Solution, here);
+		
+		foreach(var found in across.Found)
+			Seen(found.Solution, found.Items);
+		
+		var searched = 1 + across.Found.Length;
+		
+		return (
+			SourcePlace.Sorted([..here, ..across.Found.SelectMany(found => found.Items)]),
+			perFile.Where(entry => entry.Value.Count < searched).ToDictionary(entry => entry.Key, entry => entry.Value.ToArray(), StringComparer.Ordinal));
+	}
+	
+	/// <summary>A page of merged places as an answer lists them, each file with the solutions it was seen from where <see cref="Merge"/> kept them.</summary>
+	protected static SearchFileGroup[] GroupAcross(IReadOnlyList<SourcePlace> page, Dictionary<string, string[]> seenFrom)
+		=> [..SourcePlace.Group(page, sayDeclares: false).Select(group => seenFrom.TryGetValue(group.File, out var from) ? group with { Solutions = from } : group)]
+	;
+	
+	/// <summary>What an answer across solutions says in place of a page token.</summary>
+	protected const string AcrossPagingHint =
+		"A search across solutions has no page token: for the next places pass skip with the same arguments, which runs the search again " +
+		"(a solution the server kept loaded answers at once), or ask one solution alone with it as projectPath.";
+	
+	// What the search of a solution that was started is given at least, whatever is left of the call's time.
+	static readonly TimeSpan StartedGrace = TimeSpan.FromSeconds(10);
+	
+	/// <summary>What a search across solutions found in one of them, named as the report names it.</summary>
+	protected sealed record FoundIn<T>(string Solution, T[] Items);
+	
+	/// <summary>
+	///     The outcome of a search across solutions: what each other solution added, what was done
+	///     with every solution of the set that came into question (empty where the search did not
+	///     apply at all), and what the answer has to say about it: why it did not apply, or that
+	///     the choice of solutions was made from files not all read.
+	/// </summary>
+	protected sealed record Across<T>(FoundIn<T>[] Found, SolutionSearched[] Report, string? Note)
+	{
+		public static Across<T> None(string why) => new([], [], why);
+		
+		/// <summary>Whether the other solutions were searched at all; the answer is that of one solution otherwise.</summary>
+		public bool Applied => Report.Length > 0;
+		
+		/// <summary>The report with what the call's own solution found, which the search of the others does not know.</summary>
+		public SolutionSearched[] ReportWith(int foundHere) => [Report[0] with { Found = foundHere }, ..Report[1..]];
+	}
+	
+	/// <summary>
+	///     Searches the other solutions of the session's set that hold the project
+	///     <paramref name="symbols"/> are declared in, one after another, with
+	///     <paramref name="search"/>, which is handed the same symbols as each solution has them.
+	///     <para>
+	///         Which solutions is decided without loading any. A loaded one says whether it holds
+	///         the project. One that is not loaded is taken when its solution file lists the
+	///         project or a project, props or targets file of it names the project's file
+	///         (<see cref="SolutionsNamingProject"/>), and when its source mentions the symbol's
+	///         name: loading the twelve consumers of a library for a type three of them use is
+	///         what made #501 leave this out. Both are text, so each can be wrong in one
+	///         direction, and the report says for every solution what was decided and why: one
+	///         that mentions the name without naming the project is listed as skipped, with the
+	///         way to search it.
+	///     </para>
+	///     <para>
+	///         A symbol is found again in another solution by its documentation id in the project
+	///         of the same file. That leaves out what has none (a local, a parameter), which is
+	///         used in its own member only, and a symbol of a referenced assembly, which every
+	///         solution holds.
+	///     </para>
+	///     <para>
+	///         The time limit is looked at before each solution: a load is not interrupted, since
+	///         the design-time build it waits for takes no token. The search of a solution that
+	///         was started gets what is left of the time and ten seconds at least: a solution that
+	///         was loaded and then not searched was paid for with nothing to show, and where the
+	///         server has no place to keep it, the next call would pay the same again.
+	///     </para>
+	/// </summary>
+	protected async Task<Across<T>> SearchOtherSolutionsAsync<T>(
+		ISymbol[] symbols,
+		Solution home,
+		Func<ISymbol[], Solution, CancellationToken, Task<T[]>> search,
+		int maxSeconds,
+		IProgress<ProgressNotificationValue>? progress,
+		CancellationToken cancellationToken)
+	{
+		if(workspace.SolutionSetRoot is not { } root || workspace.SolutionSetContext(root) is not { } set)
+			
+			return Across<T>.None("allSolutions applies in a session whose root holds several solutions; this one has a single workspace, which was searched.");
+		
+		if((CallLanding.Current?.Solution ?? home.FilePath) is not { } here)
+			
+			return Across<T>.None("allSolutions was not applied: the call was not answered from a solution of the set.");
+		
+		// What to look for elsewhere: the documentation id of each symbol, and the one project
+		// file all of them are declared in.
+		var ids      = new List<string>();
+		var projects = new HashSet<string>(SecurityBoundary.PathComparer);
+		var names    = new HashSet<string>(StringComparer.Ordinal);
+		
+		foreach(var symbol in symbols) {
+			
+			if(DocumentationCommentId.CreateDeclarationId(symbol) is not { } id || home.GetProject(symbol.ContainingAssembly)?.FilePath is not { } declaredIn)
+				continue;
+			
+			ids.Add(id);
+			projects.Add(Path.GetFullPath(declaredIn));
+			
+			// A constructor is written with its type's name, and an attribute without its suffix.
+			var name = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } ? symbol.ContainingType.Name : symbol.Name;
+			
+			names.Add(name);
+			
+			if(name.Length > "Attribute".Length && name.EndsWith("Attribute", StringComparison.Ordinal))
+				names.Add(name[..^"Attribute".Length]);
+		}
+		
+		// An operator, a conversion or an indexer is used without its name being written, so a
+		// search of the source for the name says nothing about where it is used.
+		var unwritten = symbols.Any(symbol => symbol is IPropertySymbol { IsIndexer: true }
+			or IMethodSymbol { MethodKind: not (MethodKind.Ordinary or MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.ReducedExtension) });
+		
+		if(ids.Count == 0)
+			
+			return Across<T>.None("allSolutions was not applied: the symbol is a local or a parameter, used in its own member only, or is declared in a referenced assembly and not in a project.");
+		
+		if(projects.Count > 1)
+			
+			return Across<T>.None("allSolutions was not applied: the symbols of this name are declared in several projects. Name one with containingType, or with filePath and line.");
+		
+		var project = projects.First();
+		var named   = Path.GetFileName(project);
+		var started = Stopwatch.GetTimestamp();
+		var limit   = TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 1, 600));
+		
+		string Relative(string path) => Path.GetRelativePath(root, path);
+		
+		// The solutions in question, in the order they are searched: the loaded ones that hold the
+		// project, which cost a search and no load, then the ones to load.
+		var loaded     = new List<string>();
+		var notLoaded  = new List<string>();
+		
+		foreach(var member in workspace.SolutionSetMembers()) {
+			
+			if(SecurityBoundary.PathComparer.Equals(member, here))
+				continue;
+			
+			if(workspace.Holds(member, project))
+				loaded.Add(member);
+			
+			else if(!workspace.IsLoaded(member))
+				notLoaded.Add(member);
+		}
+		
+		var report  = new List<SolutionSearched>();
+		var skipped = new List<SolutionSearched>();
+		var toLoad  = new List<string>();
+		var note   = (string?) null;
+		
+		if(notLoaded.Count > 0) {
+			
+			var (naming, namingCut) = SolutionsNamingProject(root, set.Boundary, project, cancellationToken);
+			
+			// Every solution that is not asked about is one the scan need not read.
+			string[] apart = [..workspace.SolutionSetMembers().Except(notLoaded, SecurityBoundary.PathComparer)];
+			
+			var mentioning = new HashSet<string>(SecurityBoundary.PathComparer);
+			var mentionCut = (string?) null;
+			
+			foreach(var name in names) {
+				
+				var (hits, cut) = SolutionsMentioning(root, set.Boundary, name, apart, cancellationToken);
+				
+				mentioning.UnionWith(hits);
+				mentionCut ??= cut;
+			}
+			
+			var asked = string.Join(" or ", names.Select(name => $"'{name}'"));
+			
+			foreach(var member in notLoaded) {
+				
+				var holds    = naming.Contains(member) || workspace.ProjectsListedBy(member).Contains(project, SecurityBoundary.PathComparer);
+				var mentions = mentioning.Contains(member);
+				
+				// A scan that did not read everything proves no absence: the solution is searched.
+				// Nor does a name that source does not write.
+				if((holds || namingCut is not null) && (mentions || mentionCut is not null || unwritten))
+					toLoad.Add(member);
+				
+				else if(holds)
+					skipped.Add(new(Relative(member), "skipped") { Reason = $"its project files name {named}, but no source file of it mentions {asked}" });
+				
+				else if(mentions)
+					skipped.Add(new(Relative(member), "skipped") { Reason = $"its source mentions {asked}, but neither its solution file nor a project, props or targets file of it names {named}; pass it as projectPath to search it" });
+			}
+			
+			if((namingCut ?? mentionCut) is { } cutShort)
+				note = $"Which of the solutions not loaded to search was decided from files that were not all read ({cutShort}), so the solutions in doubt were searched.";
+		}
+		
+		string[] order = [..loaded, ..toLoad];
+		var found      = new List<FoundIn<T>>();
+		
+		for(var index = 0; index < order.Length; index++) {
+			
+			cancellationToken.ThrowIfCancellationRequested();
+			
+			var member = order[index];
+			var spent  = Stopwatch.GetElapsedTime(started);
+			
+			if(spent >= limit) {
+				
+				foreach(var late in order[index..])
+					report.Add(new(Relative(late), "not reached") { Reason = $"the {limit.TotalSeconds:N0} seconds of maxSeconds ran out" });
+				
+				break;
+			}
+			
+			progress?.Report(new() { Progress = index, Total = order.Length, Message = $"Searching {Relative(member)} ({index + 1} of {order.Length})" });
+			
+			var began = Stopwatch.GetTimestamp();
+			
+			try {
+				
+				using var borrowed = workspace.Borrow(member);
+				
+				var how = borrowed.Kind switch {
+					
+					WorkspaceManager.BorrowKind.Kept     => "for this search, and kept",
+					WorkspaceManager.BorrowKind.Unloaded => "for this search, and unloaded again",
+					_                                    => null,
+				};
+				
+				// A multi-targeted project is one project per framework: the first, as a search of one solution takes it.
+				if(borrowed.Solution.Projects.FirstOrDefault(candidate => candidate.FilePath is { } file && SecurityBoundary.PathComparer.Equals(Path.GetFullPath(file), project)) is not { } there) {
+					
+					report.Add(new(Relative(member), "skipped") { Loaded = how, Ms = Elapsed(began), Reason = $"it does not hold {named}" });
+					
+					continue;
+				}
+				
+				using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+				
+				var left = limit - Stopwatch.GetElapsedTime(started);
+				
+				timed.CancelAfter(left > StartedGrace ? left : StartedGrace);
+				
+				try {
+					
+					if(await there.GetCompilationAsync(timed.Token) is not { } compilation) {
+						
+						report.Add(new(Relative(member), "failed") { Loaded = how, Ms = Elapsed(began), Reason = $"{named} has no compilation there" });
+						
+						continue;
+					}
+					
+					ISymbol[] same = [..ids.SelectMany(id => DocumentationCommentId.GetSymbolsForDeclarationId(id, compilation)).Distinct<ISymbol>(SymbolEqualityComparer.Default)];
+					
+					if(same.Length == 0) {
+						
+						report.Add(new(Relative(member), "failed") { Loaded = how, Ms = Elapsed(began), Reason = $"the symbol was not found in {named} as that solution has it" });
+						
+						continue;
+					}
+					
+					var items = await search(same, borrowed.Solution, timed.Token);
+					
+					found.Add(new(Relative(member), items));
+					report.Add(new(Relative(member), "searched") {
+						
+						Loaded = how, Ms = Elapsed(began), Found = items.Length,
+						
+						// A project that lost its references is not seen to use the symbol at all (#550).
+						Reason = borrowed.Healthy ? null : "its workspace loaded with problems, so uses there may be missing: roslyn_check_drift with it as projectPath says which",
+					});
+				}
+				catch(OperationCanceledException) when(!cancellationToken.IsCancellationRequested) {
+					
+					report.Add(new(Relative(member), "not reached") { Loaded = how, Ms = Elapsed(began), Reason = $"the {limit.TotalSeconds:N0} seconds of maxSeconds ran out, and its search took more than the {StartedGrace.TotalSeconds:N0} seconds a started one is given" });
+				}
+			}
+			catch(Exception ex) when(ex is not OperationCanceledException && !IsFatal(ex)) {
+				
+				// One solution that does not load must not cost the answer of the others.
+				logger.LogInfo("AcrossSolutions", $"{member}: {ex.GetType().Name}: {ex.Message}");
+				report.Add(new(Relative(member), "failed") { Ms = Elapsed(began), Reason = $"{ex.GetType().Name}: {ex.Message}" });
+			}
+		}
+		
+		progress?.Report(new() { Progress = order.Length, Total = order.Length, Message = "Searched" });
+		
+		activeScope.Value?.Record($"across solutions: {found.Count} searched of {order.Length}, {skipped.Count + report.Count(entry => entry.State == "skipped")} skipped, {Stopwatch.GetElapsedTime(started).TotalMilliseconds:N0} ms");
+		
+		// The call's own solution, then the others in the order they were taken, then the ones not taken.
+		return new([..found], [new(Relative(here), "searched"), ..report, ..skipped], note);
+		
+		static long Elapsed(long began) => (long) Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+	}
+	
+	/// <summary>
+	///     The solutions of the set that a project file is named in: by a project file of theirs,
+	///     or by a props or targets file such a project file leads to. Text alone, and nothing is
+	///     loaded or evaluated. A solution's own file is not enough: a consumer that pulls a
+	///     shared project in through a <c>ProjectReference</c>, in its project file or behind a
+	///     props file, does not list it (#551).
+	///     <para>
+	///         Followed by name: a file that names the project hands its own name on when it is a
+	///         props or targets file, three times at most, so a project that imports
+	///         <c>Shared.props</c>, which references the project, counts. A
+	///         <c>Directory.Build.props</c>, <c>Directory.Build.targets</c> or
+	///         <c>Directory.Packages.props</c> is imported by no name, so one that names the
+	///         project counts for every solution at or below its directory. A name in a comment
+	///         or behind a condition counts too: too many solutions cost a load each, too few an
+	///         answer that reads as complete.
+	///     </para>
+	///     <c>CutShort</c> is why not every file was read, or null when all were.
+	/// </summary>
+	(HashSet<string> Solutions, string? CutShort) SolutionsNamingProject(string root, SecurityBoundary boundary, string project, CancellationToken cancellationToken)
+	{
+		var started = Stopwatch.GetTimestamp();
+		var listing = new SolutionSet.Listing(root, logger);
+		var rules   = IgnoreRules.ForRoot(root, logger);
+		var files   = new List<(string Path, string Text)>();
+		var cut     = (string?) null;
+		var unread  = 0;
+		
+		try {
+			
+			foreach(var file in WorkspaceWalker.EnumerateFiles(root, ["*.csproj", "*.props", "*.targets"], recursive: true,
+				(ref System.IO.Enumeration.FileSystemEntry directory) => listing.IsPruned(WorkspaceWalker.RelativeParent(ref directory), directory.FileName))) {
+				
+				cancellationToken.ThrowIfCancellationRequested();
+				
+				if(Stopwatch.GetElapsedTime(started) > MentionBudget) {
+					
+					cut = $"the {MentionBudget.TotalSeconds:N0} seconds it is given ran out";
+					
+					break;
+				}
+				
+				if(!boundary.IsPathAllowed(file))
+					continue;
+				
+				try {
+					files.Add((file, FileReader.ReadAllText(file, FileReader.ConfigLimit)));
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+					unread++;
+				}
+			}
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			unread++;
+		}
+		
+		if(unread > 0)
+			cut = cut is null ? $"{unread} file(s) or directories could not be read" : $"{cut}, and {unread} file(s) or directories could not be read";
+		
+		var carriers  = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFileName(project) };
+		var naming    = new HashSet<string>(SecurityBoundary.PathComparer);
+		var solutions = new HashSet<string>(SecurityBoundary.PathComparer);
+		
+		for(var round = 0; round < 3; round++) {
+			
+			var handedOn = false;
+			
+			foreach(var (path, text) in files) {
+				
+				if(naming.Contains(path) || !carriers.Any(carrier => text.Contains(carrier, StringComparison.OrdinalIgnoreCase)))
+					continue;
+				
+				naming.Add(path);
+				
+				var name = Path.GetFileName(path);
+				
+				if(name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) {
+					
+					if(SolutionSet.Above(path, root, rules, out _) is { } above)
+						solutions.Add(Path.GetFullPath(above));
+				}
+				else if(name.StartsWith("Directory.", StringComparison.OrdinalIgnoreCase)) {
+					
+					var directory = Path.GetDirectoryName(path)!;
+					
+					foreach(var member in workspace.SolutionSetMembers())
+						if(SecurityBoundary.StartsWithPath(member, directory))
+							solutions.Add(member);
+				}
+				else
+					handedOn |= carriers.Add(name);
+			}
+			
+			if(!handedOn)
+				break;
+		}
+		
+		return (solutions, cut);
+	}
+}
