@@ -28,7 +28,7 @@ internal sealed class ReloadTool : RoslynMcpTool
 		"Returns the workspaces that were unloaded (unloaded: the solution, project or directory each was loaded from). " +
 		"Nothing has to be waited for and the server keeps running: the next call simply takes as long as a first load. " +
 		"Files on disk are not touched, and a preview token from before the reload can still be applied. Page tokens re-run their query. " +
-		"Not a restart of the server: its settings and the configuration file are not read again, and a new build of the server is not loaded. " +
+		"Not a restart of the server: its settings are not read again, and a new build of the server is not loaded. " +
 		"For those the server is restarted from the client.")]
 	public object Reload()
 	{

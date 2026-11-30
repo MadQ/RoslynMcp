@@ -281,6 +281,18 @@ internal sealed class WorkspaceResolver
 	
 
 	/// <summary>
+	///     After the server wrote the project's config file (#545): every cached config is read
+	///     again at its next use, the default workspace is looked for again, and no page kept
+	///     under the old rules is served.
+	/// </summary>
+	public void ConfigChanged()
+	{
+		ProjectConfig.Forget();
+		manager.ForgetDefault();
+		paginationCache.InvalidateAll();
+	}
+	
+	/// <summary>
 	///     Unloads every workspace (#554) and the pages kept from them. Returns the paths the
 	///     workspaces were loaded from.
 	/// </summary>

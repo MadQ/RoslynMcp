@@ -333,6 +333,13 @@ internal sealed partial class WorkspaceManager
 	}
 	
 	/// <summary>
+	///     Forgets the default workspace and what its search kept, for a change of the ignore
+	///     rules made through the server (#545): a directory that is hidden or shown again can
+	///     hold a solution of the set, or the one the default was.
+	/// </summary>
+	public void ForgetDefault() => ForgetDefaultWorkspace();
+	
+	/// <summary>
 	///     Forgets the default workspace and what the search for it kept, so that the next call looks
 	///     again as the first call of a new server would (#554): a solution made since, or another
 	///     set of solutions below the root.

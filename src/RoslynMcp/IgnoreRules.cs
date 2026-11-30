@@ -86,6 +86,56 @@ internal sealed class IgnoreRules
 		pathRules   = pathEntries.Length == 0
 			? PathRules.None
 			: PathRules.Create(pathEntries, pathDirectory, rootPath, name => excluded.Contains(name));
+		
+		Sources = new(neverInputNames, buildOutputNames, configuredNames, gitIgnoredNames, gitIgnoredPaths, worktrees.RelativePaths, pathEntries, pathDirectory);
+	}
+	
+	/// <summary>
+	///     What these rules were made from, each list as its source gave it (#545): an agent that
+	///     asks why a directory is not listed is answered from here, and so is a refusal to remove
+	///     a rule that no config file holds. <paramref name="PathEntries"/> are relative to
+	///     <paramref name="PathDirectory"/>, the config file's directory, which may lie above the root.
+	/// </summary>
+	internal sealed record RuleSources(string[] BuiltIn, string[] BuildOutput, string[] Configured, string[] GitIgnoreNames, string[] GitIgnorePaths, string[] Worktrees, string[] PathEntries, string PathDirectory);
+	
+	/// <inheritdoc cref="RuleSources"/>
+	internal RuleSources Sources { get; }
+	
+	/// <summary>The comparison the root's own paths and names are matched with: git's, which follows the file system.</summary>
+	internal static StringComparer PathNameComparer => gitComparer;
+	
+	/// <summary>
+	///     What a walk of <paramref name="tier"/> makes of a directory given relative to the root,
+	///     worked out from the root down as the walks do: for the answer to "is this directory
+	///     listed, and if not, is it entered at all" (#545). The root itself is visible.
+	/// </summary>
+	internal PathState StateOf(Tier tier, string relativeDirectory)
+	{
+		var path = relativeDirectory.Replace('\\', '/').Trim('/');
+		
+		if(path.Length == 0 || path == ".")
+			
+			return PathState.Visible;
+		
+		if(pathRules.Any)
+			
+			return pathRules.StateOf(this, tier, path);
+		
+		for(var from = 0; from < path.Length; ) {
+			
+			var to = path.IndexOf('/', from);
+			
+			if(to < 0)
+				to = path.Length;
+			
+			if(IgnoredIn(tier, from == 0 ? [] : path.AsSpan(0, from - 1), path.AsSpan(from, to - from)))
+				
+				return PathState.Hidden;
+			
+			from = to + 1;
+		}
+		
+		return PathState.Visible;
 	}
 	
 	static FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Lookup(string[] names, StringComparer comparer) =>
@@ -459,12 +509,31 @@ internal sealed class IgnoreRules
 	///     is refused, not guessed at.
 	/// </summary>
 	public static bool TryNormalizePathEntry(string? entry, out string normalized)
+		=> TryNormalizePathEntry(entry, out normalized, out _)
+	;
+
+	/// <summary>
+	///     <see cref="TryNormalizePathEntry(string?, out string)"/>, saying why an entry is not
+	///     taken: for a tool that adds one (#545), whose refusal must say what to write instead.
+	/// </summary>
+	public static bool TryNormalizePathEntry(string? entry, out string normalized, out string reason)
 	{
 		normalized = "";
+		reason     = "";
 		
-		if(string.IsNullOrWhiteSpace(entry) || entry.Length > MaxPathLength)
+		if(string.IsNullOrWhiteSpace(entry)) {
+			
+			reason = "it is empty";
 			
 			return false;
+		}
+		
+		if(entry.Length > MaxPathLength) {
+			
+			reason = $"it is longer than {MaxPathLength} characters";
+			
+			return false;
+		}
 		
 		var text    = entry.Trim();
 		var negated = text.StartsWith('!');
@@ -474,44 +543,69 @@ internal sealed class IgnoreRules
 		
 		text = text.Replace('\\', '/');
 		
-		if(text.StartsWith('/'))
+		if(text.StartsWith('/') || text.Contains(':')) {
+			
+			reason = "it is a rooted path, and an entry is a path below the config file's directory";
 			
 			return false;
+		}
 		
 		text = text.TrimEnd('/');
 		
-		if(text.Length == 0 || text.Contains(':'))
+		if(text.Length == 0) {
+			
+			reason = "it names no directory";
 			
 			return false;
+		}
 		
 		var parts = text.Split('/');
 		
-		if(parts.Length > MaxPathParts)
+		if(parts.Length > MaxPathParts) {
+			
+			reason = $"it has more than {MaxPathParts} parts";
 			
 			return false;
+		}
 		
 		for(var index = 0; index < parts.Length; index++) {
 			
 			var part = parts[index];
 			
-			if(part.Length == 0 || part == "." || part == ".." || part != part.Trim())
+			if(part.Length == 0 || part == "." || part == ".." || part != part.Trim()) {
+				
+				reason = part == ".."
+					? "it has a '..' part, and an entry cannot name a place outside the config file's directory"
+					: "it has an empty part, a '.' part, or a part with a blank at its start or end";
 				
 				return false;
+			}
 			
 			var wild = part.Contains('*') || part.Contains('?');
 			
-			if(wild && (part != "*" || index != parts.Length - 1 || negated))
+			if(wild && (part != "*" || index != parts.Length - 1 || negated)) {
+				
+				reason = negated
+					? "an exception names one directory and takes no wildcard"
+					: "a wildcard is taken only as a whole last part ('a/*': every directory directly inside a)";
 				
 				return false;
+			}
 			
-			if(negated && neverExcepted.Contains(part, StringComparer.OrdinalIgnoreCase))
+			if(negated && neverExcepted.Contains(part, StringComparer.OrdinalIgnoreCase)) {
+				
+				reason = $"no exception is taken for a directory named '{part}': {string.Join(", ", neverExcepted)} hold tooling and build output and stay hidden";
 				
 				return false;
+			}
 		}
 		
-		if(!negated && parts.Length == 1 && parts[0] != "*")
+		if(!negated && parts.Length == 1 && parts[0] != "*") {
+			
+			reason = "it is a name, not a path";
 			
 			return false;
+		}
 		
 		normalized = (negated ? "!" : "") + string.Join('/', parts);
 		
