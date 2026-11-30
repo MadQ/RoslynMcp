@@ -504,6 +504,8 @@ Agents reach for their built-in file tools out of habit, and for the shell. Rosl
 
 The two differ because the clients do. Claude Code lets a `PreToolUse` hook add context. Copilot CLI's `preToolUse` hook can only allow, deny or ask, so the hint goes out from `postToolUse`, where Copilot appends a hook's `additionalContext` to the tool's result.
 
+**The Copilot CLI hook is experimental.** It is built from Copilot CLI's hook documentation and tested against events in the documented format, but it has not been run under Copilot CLI itself. If it stays silent there, please open an issue with the hook file and the Copilot CLI version.
+
 The hook stays silent unless a RoslynMcp server is running for the directory the session works in: a server started on that directory, on one above it, or on one inside it. A server that belongs to another project does not count, so a session without RoslynMcp is not pointed at tools it does not have.
 
 **Upgrading from a version before this one (Copilot CLI):** run `madq-roslynmcp setup-project` again in the repository and commit the result. Earlier versions wrote the hook to `.github/roslynmcp.json`, which Copilot CLI does not read, and registered it for `preToolUse`. The command writes `.github/hooks/roslynmcp.json` and takes the hook out of the old file, deleting that file when the hook was all it held.
