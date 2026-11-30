@@ -343,11 +343,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide and [CODE_OF_CONDUCT.m
 
 ## Stability before 1.0
 
-RoslynMcp is still `0.x`, but what you configure once and forget does not break without notice:
+RoslynMcp is still `0.x`, but from `0.9.0` on, what you configure once and forget does not break without notice:
 
-- the tool names and their parameters;
-- the command-line flags and the `ROSLYNMCP_*` environment variables, except the ones that exist for the test harness (`ROSLYNMCP_HEARTBEAT_PATH`, `ROSLYNMCP_TEST_CODE_FIXES`);
-- the package id `MadQ.RoslynMcp`, the `madq-roslynmcp` command and its subcommands `setup`, `setup-project` and `hook` (`setup` and `setup-project` write the `hook` command line into your client's settings);
+- the tool names, their parameters, and the values a parameter accepts by name (an `action`, a `mode`, a `severity` level): a word keeps its meaning;
+- the command-line flags and the `ROSLYNMCP_*` environment variables documented in [INSTALLATION.md](INSTALLATION.md);
+- the package id `MadQ.RoslynMcp`, the `madq-roslynmcp` command and its subcommands `setup`, `setup-project`, `hook`, `list`, `verify` and `update` (`setup` and `setup-project` write the `hook` command line into your client's settings, so that command line stays, also where what the hook does is experimental);
 - the format of `.madq_roslynmcp.json` and of the user config `config.json`.
 
 A patch release changes none of these. A minor release may remove or rename one only after the previous minor release deprecated it: the changelog lists it under *Deprecated*, the tool or parameter description says so, and where it can, the old name keeps working until it is removed. New tools, parameters, flags and keys can come in any release.

@@ -216,7 +216,7 @@ If a critical bug is found post-release:
 
 **Pre-1.0 conventions (current):**
 
-From `0.9.0` on, what [*Stability before 1.0*](../../README.md#stability-before-10) in `README.md` lists breaks only after a deprecation: never in a PATCH release, and in a MINOR release only when the previous MINOR release listed it under *Deprecated* in the changelog. Before cutting a release, check the *Removed* and *Changed* entries against that list. Everything else may change in any release. Use MINOR bumps (`0.X`) for anything notable enough to call out in release notes; use PATCH (`0.0.X`) for bug fixes and small enhancements.
+From `0.9.0` on, what [*Stability before 1.0*](../../README.md#stability-before-10) in `README.md` lists breaks only after a deprecation: never in a PATCH release, and in a MINOR release only when the previous MINOR release listed it under *Deprecated* in the changelog. Before cutting a release, check the *Removed* and *Changed* entries against that list; the one exception is a fix to the security boundary that nothing else could make, and its entry says so. Everything else may change in any release. Use MINOR bumps (`0.X`) for anything notable enough to call out in release notes; use PATCH (`0.0.X`) for bug fixes and small enhancements.
 
 Guidelines for what gets which bump:
 - New tools or significant new surface area → MINOR (`0.X.0`)
