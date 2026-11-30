@@ -155,8 +155,49 @@ static class LinkedWorkspaceTests
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 		
-		var sealedSkip = Seal(linkSealed, fx.PathOf("outside"));
-		var gateSkip   = Seal(linkGate,   fx.PathOf("behind"));
+		// The same once more with a link that can be read above the one that cannot (#586): lane
+		// leads to yard, and yard/gate to hidden. The workspace is opened as lane/gate/proj. On
+		// macOS every fixture is in this state by itself, since /var is a link to /private/var,
+		// which is how this was found; built here, the state is the same on Windows.
+		var linkLane     = Path.GetFullPath(fx.PathOf("lane"));
+		var linkYardGate = Path.GetFullPath(fx.PathOf("yard/gate"));
+		var linkLaneFar  = fx.PathOf("hidden/proj/far");
+		
+		// A second link, whose target names the workspace as the walk has it once lane is followed,
+		// yard/gate/proj: the form a tool writes that resolved the links it could. On macOS the
+		// walk has also followed /var, so yard is spelled the way the system resolves it.
+		var linkLaneWalked = fx.PathOf("hidden/proj/farwalked");
+		var yardWalked     = Path.GetFullPath(fx.PathOf("yard"));
+		
+		// And one that leads out of that workspace, which stays refused in this state as in every
+		// other. It does not pin how far the rule for the two above reaches: a target outside is
+		// refused whatever parts of it are trusted.
+		var linkLaneOut = fx.PathOf("hidden/proj/out");
+		
+		fx.Write("outside/lane-secret.txt", "outside-the-lane\n");
+		
+		fx.Write("hidden/proj/Probe.cs",      "class HiddenProbe { }\n");
+		fx.Write("hidden/proj/lib/Inner.txt", "reached-below-the-lane\n");
+		Directory.CreateDirectory(fx.PathOf("yard"));
+		
+		try {
+			
+			if(linksMade) {
+				
+				if(!OperatingSystem.IsWindows() && TestFixtures.RunTool("realpath", yardWalked) is (true, var resolvedYard) && resolvedYard.Trim() is { Length: > 0 } real)
+					yardWalked = real;
+				
+				Directory.CreateSymbolicLink(linkLane,       yardWalked);
+				Directory.CreateSymbolicLink(linkLaneFar,    Path.Combine(linkLane, "gate", "proj", "lib"));
+				Directory.CreateSymbolicLink(linkLaneWalked, Path.Combine(yardWalked, "gate", "proj", "lib"));
+				Directory.CreateSymbolicLink(linkLaneOut,    Path.GetFullPath(fx.PathOf("outside")));
+			}
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+		
+		var sealedSkip = Seal(linkSealed,   fx.PathOf("outside"));
+		var gateSkip   = Seal(linkGate,     fx.PathOf("behind"));
+		var laneSkip   = Seal(linkYardGate, fx.PathOf("hidden"));
 		
 		// Makes a directory link nobody may open, or says why the tests that need it are skipped.
 		Func<(bool, string)>? Seal(string link, string target)
@@ -541,6 +582,55 @@ static class LinkedWorkspaceTests
 					
 					return (true, "PASS  (through a link with a relative target, and through one whose target names the workspace as opened)");
 				}),
+			
+			// The link names the workspace as it was opened, lane/gate/proj, and lane can be read.
+			// By the time the walk stands at the link, lane has been followed, so the path so far
+			// is yard/gate/proj/far and is not below the workspace as written. The link was taken
+			// for one outside the workspace, sent back the strict way, and refused at the gate.
+			new("linked workspace: the same below a link that can be read above the one that cannot",
+				async () => {
+					
+					if(laneSkip is not null)
+						
+						return laneSkip();
+					
+					// The readable link is made apart from the sealed one, and without it nothing
+					// below could be told from a system that does not read through a sealed link.
+					if(new DirectoryInfo(linkLane).LinkTarget is null || new DirectoryInfo(linkLaneOut).LinkTarget is null)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var behind = Path.Combine(linkLane, "gate", "proj");
+					
+					if(!File.Exists(Path.Combine(behind, "lib", "Inner.txt")))
+						
+						return OperatingSystem.IsWindows()
+							? Skip.SetupUnavailable("the link nobody may open is not traversed either")
+							: Skip.NotApplicable("this system does not read through a link whose target cannot be read");
+					
+					// The header of the answer, and the text of the file when the read worked.
+					async Task<(string Head, string? Text)> Read(string relative)
+					{
+						await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call",
+							@params = new { name = "roslyn_read_file", arguments = new { filePath = Path.Combine(behind, relative), projectPath = behind } } });
+						
+						var resp = await ctx.ReceiveAsync();
+						
+						return (resp?["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? "no response",
+							resp?["result"]?["content"] is JsonArray { Count: > 1 } blocks ? blocks[1]?["text"]?.GetValue<string>() : null);
+					}
+					
+					foreach(var link in new[] { "far", "farwalked" })
+						if(await Read(Path.Combine(link, "Inner.txt")) is var (head, text) && text?.Contains("reached-below-the-lane") != true)
+							
+							return (false, $"FAIL  ({link}/Inner.txt was not read: {head})");
+					
+					var (refusal, leaked) = await Read(Path.Combine("out", "lane-secret.txt"));
+					
+					return leaked is null && refusal.Contains("path_outside_workspace")
+						? (true,  "PASS  (a target that names the workspace as opened, one that names it as the links resolve, and a link out refused)")
+						: (false, $"FAIL  (the link out of the workspace was not refused: {refusal}; text: {leaked ?? "none"})");
+				}),
 		};
 		
 		return new TestGroup($"Linked Workspace ({tests.Count} tests)", tests, Teardown: () => {
@@ -550,11 +640,12 @@ static class LinkedWorkspaceTests
 				
 				TestFixtures.RunTool("icacls", linkSealed, "/L", "/reset");
 				TestFixtures.RunTool("icacls", linkGate,   "/L", "/reset");
+				TestFixtures.RunTool("icacls", linkYardGate, "/L", "/reset");
 			}
 			
 			// The links first, and only the links: deleting the tree through them would reach
 			// into their targets.
-			foreach(var link in new[] { linkNear, linkFar, linkGate, linkSealed, linkCased, linkAlias, linkInside, linkAbove })
+			foreach(var link in new[] { linkLaneFar, linkLaneWalked, linkLaneOut, linkYardGate, linkLane, linkNear, linkFar, linkGate, linkSealed, linkCased, linkAlias, linkInside, linkAbove })
 				try {
 					if(Directory.Exists(link))
 						Directory.Delete(link);
