@@ -1151,6 +1151,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			Hint  = "Pass filePath relative to the workspace root, or enough of its directories to name one file (e.g. 'src/App/App.csproj')."
 		};
 	
+	/// <summary>The error code of <see cref="OutsideWorkspaceError"/>, which a caller tells a refusal by.</summary>
+	protected const string OutsideWorkspace = "path_outside_workspace";
+	
+	/// <summary>The error code of <see cref="NamedElsewhereError"/>: the path names no file.</summary>
+	protected const string NamedElsewhere = "file_not_found";
+	
 	/// <summary>
 	///     The answer for a file path the security boundary refuses (#575): one outside the workspace
 	///     root, or one through a link inside it that leads out. "File not found" was the answer, which
@@ -1159,7 +1165,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	protected static PathErrorResult OutsideWorkspaceError(string filePath)
 		=> new($"'{filePath}' is outside the workspace.", ProvidedPath: filePath)
 		{
-			Error = "path_outside_workspace",
+			Error = OutsideWorkspace,
 			Hint  = "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed."
 		};
 	
@@ -1171,34 +1177,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	static PathErrorResult NamedElsewhereError(string filePath, string found)
 		=> new($"File not found: {filePath}", ProvidedPath: filePath, FileName: Path.GetFileName(found), FoundIn: [found])
 		{
-			Error = "file_not_found",
+			Error = NamedElsewhere,
 			Hint  = $"The only file named '{Path.GetFileName(found)}' is '{found}'. An edit takes a file by its path, or by its name alone; give that path if it is the file meant."
 		};
-	
-	/// <summary>
-	///     The syntax tree of the document a compilation holds at exactly the path named, or null
-	///     (#575). For a path the boundary refuses, where looking further by the end of the path
-	///     would answer with another file.
-	/// </summary>
-	protected static SyntaxTree? TreeAtPath(Compilation compilation, string filePath, string rootPath)
-	{
-		string named;
-		
-		try {
-			named = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, NormalizePath(filePath)));
-		}
-		catch(Exception ex) when(ex is ArgumentException or NotSupportedException) {
-			
-			return null;
-		}
-		
-		foreach(var tree in compilation.SyntaxTrees)
-			if(SecurityBoundary.PathComparer.Equals(tree.FilePath, named))
-				
-				return tree;
-		
-		return null;
-	}
 	
 	/// <summary>
 	///     What a file path is resolved for (#575). A read takes a file that only shares the path's
@@ -1903,6 +1884,14 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				return direct;
 			
+			// The path as the lookup takes it, with '.' and '..' collapsed: './Foo.cs' and 'a/../Foo.cs'
+			// end what 'Foo.cs' ends, and kept as written they ended nothing and matched by the name
+			// alone, which an edit no longer takes (#575). One that climbs above the root is kept.
+			var collapsed = Path.GetRelativePath(rootPath, direct);
+			
+			if(collapsed != ".." && !collapsed.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(collapsed))
+				normalized = collapsed;
+			
 			// Fallback: suffix match — handles agents passing project-relative paths
 			// when rootPath is the solution directory. Prefer strict suffix matches
 			// over bare filename matches, and return null on ambiguity rather than
@@ -1911,6 +1900,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			;
 			var fileName      = Path.GetFileName(normalized);
 			string? nameHit   = null;
+			var     nameHits  = 0;
 			
 			// The files the path ends. Two make it ambiguous; a few more are kept to name them.
 			var suffixHits = new List<string>();
@@ -1954,13 +1944,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 						if(suffixHits.Count == MaxAmbiguousFiles)
 							break;
 					}
-					else if(string.Equals(Path.GetFileName(candidate), fileName, StringComparison.OrdinalIgnoreCase)) {
-						
-						if(nameHit is not null)
-							nameHit = null; // >1 filename match → discard
-						else
-							nameHit = candidate;
-					}
+					// Only one file of the name counts. Counted, not toggled: a third one set the match
+					// again, and an edit was told it was the only file of its name (#575).
+					else if(string.Equals(Path.GetFileName(candidate), fileName, StringComparison.OrdinalIgnoreCase))
+						nameHit = ++nameHits == 1 ? candidate : null;
 				}
 				catch(Exception ex) when(ex is ArgumentException or IOException or UnauthorizedAccessException) {
 					// Skip this candidate and keep enumerating.
@@ -1979,7 +1966,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			}
 			
 			// A match on the name alone happens only for a path with directories, since a bare name
-			// is the end of every path that has it: the directories named are not this file's.
+			// is the end of every path that has it (and dot segments are collapsed above): the
+			// directories named are not this file's.
 			if(nameHit is not null && use == PathUse.Edit) {
 				
 				failure = NamedElsewhereError(filePath, Path.GetRelativePath(rootPath, nameHit));
@@ -2181,6 +2169,20 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		var fromRoot = ExactPath(rootPath, normalized);
 		
+		// A path the boundary refuses names the document at that very path and no other (#575):
+		// one the workspace holds there (a link out of the root that it loaded) is what the path
+		// names, and one whose path only ends the same way is another file, which every tool that
+		// takes a C# file by its path answered with.
+		if(fromRoot is not null && RefusedBy(projectPath, fromRoot)) {
+			
+			foreach(var tree in compilation.SyntaxTrees)
+				if(SecurityBoundary.PathComparer.Equals(tree.FilePath, fromRoot))
+					
+					return tree;
+			
+			return null;
+		}
+		
 		SyntaxTree?       first = null;
 		List<SyntaxTree>? more  = null;
 		
@@ -2242,6 +2244,20 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	
 	// The full path relativePath names under directory, or null when it is not a valid path. A rooted
 	// path is returned as is.
+	// Whether the boundary of the workspace projectPath names refuses a path. A boundary that cannot
+	// be had refuses nothing here: the caller has resolved that workspace already, and its own guard
+	// reports a fault of it.
+	bool RefusedBy(string projectPath, string path)
+	{
+		try {
+			return !workspace.GetSecurityBoundary(projectPath).IsPathAllowed(path);
+		}
+		catch(Exception ex) when(!IsFatal(ex)) {
+			
+			return false;
+		}
+	}
+	
 	static string? ExactPath(string directory, string relativePath)
 	{
 		try {

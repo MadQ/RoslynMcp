@@ -58,8 +58,12 @@ static class WorktreeBoundaryTests
 		fx.Write("left/Dup.json", "{ \"side\": \"left\" }\n");
 		fx.Write("right/Dup.json", "{ \"side\": \"right\" }\n");
 		
-		// One file of its name, for a path with a directory that is not its own (#575).
-		fx.Write("only/Solo.json", "{ \"solo\": true }\n");
+		// One file of its name, for a path with a directory that is not its own (#575), and three of
+		// another, none of which such a path names.
+		fx.Write("only/Solo.json",   "{ \"solo\": true }\n");
+		fx.Write("trio/a/Tri.json",  "{ \"tri\": \"a\" }\n");
+		fx.Write("trio/b/Tri.json",  "{ \"tri\": \"b\" }\n");
+		fx.Write("trio/c/Tri.json",  "{ \"tri\": \"c\" }\n");
 		
 		// An AdhocWorkspace finds its sources itself: the worktree's copy of a type would
 		// declare it twice.
@@ -173,12 +177,30 @@ static class WorktreeBoundaryTests
 				var unedited = File.ReadAllText(fx.PathOf("only/Solo.json")).Contains("true");
 				var named    = await Call("roslyn_replace_in_file", new { filePath = "Solo.json",       pattern = "true", replacement = "false", projectPath = fx.Csproj });
 				
+				// A bare name spelled with dot segments is still the bare name: kept as written, it
+				// ended no path and matched by the name alone, which an edit no longer takes.
+				var dotted   = await Call("roslyn_replace_in_file", new { filePath = "./x/../Solo.json", pattern = "false", replacement = "dotted", projectPath = fx.Csproj });
+				
 				return Verdict(read?["error"] is null
 					&& misnamed?["error"]?.GetValue<string>() == "file_not_found"
 					&& misnamed["found_in"]?.AsArray().Select(file => file!.GetValue<string>().Replace('\\', '/')).SequenceEqual(["only/Solo.json"]) == true
 					&& unedited
 					&& named?["error"] is null
-					&& File.ReadAllText(fx.PathOf("only/Solo.json")).Contains("false"), new JsonArray(read?.DeepClone(), misnamed?.DeepClone(), named?.DeepClone()));
+					&& dotted?["error"] is null
+					&& File.ReadAllText(fx.PathOf("only/Solo.json")).Contains("dotted"), new JsonArray(read?.DeepClone(), misnamed?.DeepClone(), named?.DeepClone(), dotted?.DeepClone()));
+			}),
+			
+			// Three files of a name, and a path whose directory is none of theirs: the path names none
+			// of them, for a read and for an edit. Counted by toggling, the third file was taken for
+			// the only one (#575): a read served it and an edit was told it was the only file.
+			new("worktrees: three files of a name are none of them for a path that names none", async () => {
+				
+				var read = await Call("roslyn_read_file",       new { filePath = "wrong/Tri.json", projectPath = fx.Csproj });
+				var edit = await Call("roslyn_replace_in_file", new { filePath = "wrong/Tri.json", pattern = "tri", replacement = "x", projectPath = fx.Csproj });
+				
+				return Verdict(read?["error"]?.GetValue<string>()?.StartsWith("File not found") == true
+					&& edit?["error"] is not null && edit["found_in"] is null
+					&& new[] { "a", "b", "c" }.All(side => File.ReadAllText(fx.PathOf($"trio/{side}/Tri.json")).Contains("tri")), new JsonArray(read?.DeepClone(), edit?.DeepClone()));
 			}),
 			
 			// Another session saves a C# file in its worktree. Here that was an unknown source

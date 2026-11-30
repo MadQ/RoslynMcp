@@ -330,10 +330,15 @@ static class LinkedWorkspaceTests
 					
 					var created = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = "escape/created.txt", content = "x\n", createNew = true, projectPath });
 					
+					// A tool that takes a C# file by its path from the compilation: the outline of the
+					// nested file was the answer for the refused one.
+					var outline = await ctx.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = "escape/Shadow.cs", projectPath });
+					
 					return readError == "path_outside_workspace" && shadow is null && csError == "path_outside_workspace"
 						&& created?["error"]?.GetValue<string>() == "path_outside_workspace" && !File.Exists(fx.PathOf("outside/created.txt"))
+						&& outline?["error"] is not null && outline.ToJsonString().Contains("NestedShadow") == false
 						? (true,  "PASS")
-						: (false, $"FAIL  (read: {readError}; C# read: {shadow ?? csError}; create: {created?.ToJsonString() ?? "no result"})");
+						: (false, $"FAIL  (read: {readError}; C# read: {shadow ?? csError}; create: {created?.ToJsonString() ?? "no result"}; outline: {outline?.ToJsonString() ?? "no result"})");
 				}),
 			
 			// The same refused path for an edit (#574). The lookup by name that answered it is shared

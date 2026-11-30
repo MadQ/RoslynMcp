@@ -49,7 +49,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		var normalized = NormalizePath(filePath);
 		var fullPath   = ResolveFilePath(filePath, rootPath, boundary, PathUse.Read, out var ambiguousOnDisk);
 		
-		var refused    = ambiguousOnDisk is { Error: "path_outside_workspace" } ? ambiguousOnDisk : null;
+		var refused    = ambiguousOnDisk is { Error: OutsideWorkspace } ? ambiguousOnDisk : null;
 		
 		if(fullPath is not null) {
 			
@@ -120,7 +120,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			// is another file.
 			if(refused is not null) {
 				
-				tree = TreeAtPath(compilation, filePath, rootPath);
+				tree = FindSyntaxTree(compilation, filePath, projectPath, rootPath, out _);
 				
 				if(tree is null)
 					

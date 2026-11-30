@@ -73,11 +73,14 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 				
 				return resolveError;
 			
-			absolutePath = ResolveFilePath(filePath, rootPath, boundary, PathUse.Read, out var ambiguousFile);
+			// Resolved as for an edit: what the list answers are tokens that restore a file, and a
+			// file that only shares the path's name is not the one meant (#575). That answer counts
+			// as no file, so that a deleted file still lists its own history below.
+			absolutePath = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 			
 			// Without a path the list is every file's: an ambiguous one must not widen it to that,
 			// and one the boundary refuses is said to be outside the workspace (#575).
-			if(ambiguousFile is not null)
+			if(ambiguousFile is { Error: not NamedElsewhere })
 				
 				return ambiguousFile;
 			

@@ -53,7 +53,7 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 			var normalized = NormalizePath(filePath);
 			var fullPath   = ResolveFilePath(filePath, rootPath, boundary, PathUse.Read, out var ambiguousOnDisk);
 			
-			var refused    = ambiguousOnDisk is { Error: "path_outside_workspace" } ? ambiguousOnDisk : null;
+			var refused    = ambiguousOnDisk is { Error: OutsideWorkspace } ? ambiguousOnDisk : null;
 			
 			if(fullPath is not null) {
 				
@@ -108,7 +108,7 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 				// holds at exactly that path: one whose path only ends the same way is another file.
 				if(refused is not null) {
 					
-					var held = TreeAtPath(compilation, filePath, rootPath);
+					var held = FindSyntaxTree(compilation, filePath, entryProject, rootPath, out _);
 					
 					results.Add(held is null
 						? new LineCountEntry(filePath, null, refused.Message)
