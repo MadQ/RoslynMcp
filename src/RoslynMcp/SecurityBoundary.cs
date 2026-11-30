@@ -582,9 +582,19 @@ internal sealed partial class SecurityBoundary
 			var strictWhenBelow = lenientSegments == int.MaxValue ? -1 : pending.Count - lenientSegments;
 			var strict          = false;
 			
+			// The directory as this walk has it, once its parts are behind: every link above it
+			// that could be read is followed, and one that could not is kept as written. On macOS
+			// that is another path than the directory as written for every workspace below the
+			// temp directory, since /var is a link to /private/var.
+			string? walkedBelow = null;
+			
 			while(pending.TryPop(out var segment)) {
 				
-				strict |= pending.Count < strictWhenBelow;
+				if(!strict && pending.Count < strictWhenBelow) {
+					
+					strict        = true;
+					walkedBelow ??= lenientSegments > 0 ? current : null;
+				}
 				
 				if(segment == ".")
 					continue;
@@ -625,13 +635,20 @@ internal sealed partial class SecurityBoundary
 				// unreadable link kept as written, the parent reached is not the real one: the walk
 				// can then stand outside, at a link somebody put there that names the directory,
 				// while the system opened another place. From there the way back is the strict one.
-				// The price: where a readable link lies above the unreadable one, the path so far
-				// has that link followed and is never below the directory as written, so such a
-				// target is refused there.
-				var throughLenient = strict && lenientSegments > 0
-					&& Path.IsPathFullyQualified(target)
-					&& IsUnderDirectory(candidate, strictBelow!)
-					&& IsUnderDirectory(target, strictBelow!);
+				// The path so far is not below the directory as written where a readable link lies
+				// above the unreadable one, since that link has been followed (#586: on macOS every
+				// such workspace below the temp directory, and such a link was refused there). So
+				// the link may also lie below the directory as this walk has it, which is the same
+				// place: a walk that left through ".." is below neither, and cannot come back to
+				// either without meeting the unreadable link the strict way. A target written in
+				// that form is trusted for its parts likewise.
+				var trustedParts = !strict || lenientSegments <= 0 || !Path.IsPathFullyQualified(target)
+					|| !(IsUnderDirectory(candidate, strictBelow!) || walkedBelow is not null && IsUnderDirectory(candidate, walkedBelow)) ? 0
+					: IsUnderDirectory(target, strictBelow!)                              ? lenientSegments
+					: walkedBelow is not null && IsUnderDirectory(target, walkedBelow) ? SegmentCount(walkedBelow)
+					: 0;
+				
+				var throughLenient = trustedParts > 0;
 				
 				if(Path.IsPathFullyQualified(target)) {
 					
@@ -653,7 +670,7 @@ internal sealed partial class SecurityBoundary
 					
 					// The target's parts are on top now, the directory's first.
 					strict          = false;
-					strictWhenBelow = pending.Count - lenientSegments;
+					strictWhenBelow = pending.Count - trustedParts;
 				}
 			}
 			
