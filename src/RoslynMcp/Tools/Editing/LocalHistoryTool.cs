@@ -79,6 +79,21 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 			if(ambiguousFile is not null)
 				
 				return ambiguousFile;
+			
+			// Nor a path that resolves to no file: one deleted since its backups were taken, or one
+			// the boundary refuses, which no longer falls back to a file of its name (#574). It is
+			// taken as written, against the root, so a deleted file still lists its own history and
+			// any other path lists none.
+			if(absolutePath is null) {
+				
+				try {
+					absolutePath = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, NormalizePath(filePath)));
+				}
+				catch(Exception ex) when(ex is ArgumentException or NotSupportedException) {
+					
+					return new ErrorResult($"Invalid path: {filePath}");
+				}
+			}
 		}
 		
 		else if(token is not null) {
