@@ -341,6 +341,23 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide and [CODE_OF_CONDUCT.m
 
 ---
 
+## Stability before 1.0
+
+RoslynMcp is still `0.x`, but what you configure once and forget does not break without notice:
+
+- the tool names and their parameters;
+- the command-line flags and the `ROSLYNMCP_*` environment variables, except the ones that exist for the test harness (`ROSLYNMCP_HEARTBEAT_PATH`, `ROSLYNMCP_TEST_CODE_FIXES`);
+- the package id `MadQ.RoslynMcp`, the `madq-roslynmcp` command and its subcommands `setup`, `setup-project` and `hook` (`setup` and `setup-project` write the `hook` command line into your client's settings);
+- the format of `.madq_roslynmcp.json` and of the user config `config.json`.
+
+A patch release changes none of these. A minor release may remove or rename one only after the previous minor release deprecated it: the changelog lists it under *Deprecated*, the tool or parameter description says so, and where it can, the old name keeps working until it is removed. New tools, parameters, flags and keys can come in any release.
+
+Free to change in any release, noted in the changelog: the shape of the answers, including error codes and hints; parameter defaults; the log format, the backup store and page and preview tokens; the experimental parts (`roslyn_get_trivia`, the Copilot CLI hook) and the debug-only `roslyn_debug_attach`; the supported .NET versions.
+
+One exception: a fix to the security boundary may break anything above when nothing else closes the hole. The changelog says so.
+
+---
+
 ## Requirements
 
 - .NET 10 SDK to build from source (`net11.0` is auto-added when a .NET 11 SDK is detected)
