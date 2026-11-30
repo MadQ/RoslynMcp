@@ -108,7 +108,7 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 				// holds at exactly that path: one whose path only ends the same way is another file.
 				if(refused is not null) {
 					
-					var held = FindSyntaxTree(compilation, filePath, entryProject, rootPath, out _);
+					var held = ExactTree(compilation, filePath, rootPath);
 					
 					results.Add(held is null
 						? new LineCountEntry(filePath, null, refused.Message)

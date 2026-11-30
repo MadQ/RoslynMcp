@@ -2173,15 +2173,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		// one the workspace holds there (a link out of the root that it loaded) is what the path
 		// names, and one whose path only ends the same way is another file, which every tool that
 		// takes a C# file by its path answered with.
-		if(fromRoot is not null && RefusedBy(projectPath, fromRoot)) {
+		if(fromRoot is not null && RefusedBy(projectPath, fromRoot))
 			
-			foreach(var tree in compilation.SyntaxTrees)
-				if(SecurityBoundary.PathComparer.Equals(tree.FilePath, fromRoot))
-					
-					return tree;
-			
-			return null;
-		}
+			return TreeAt(compilation, fromRoot);
 		
 		SyntaxTree?       first = null;
 		List<SyntaxTree>? more  = null;
@@ -2245,8 +2239,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	// The full path relativePath names under directory, or null when it is not a valid path. A rooted
 	// path is returned as is.
 	// Whether the boundary of the workspace projectPath names refuses a path. A boundary that cannot
-	// be had refuses nothing here: the caller has resolved that workspace already, and its own guard
-	// reports a fault of it.
+	// be had (a reload emptied the cache between the caller's lookup and this one) refuses: that
+	// costs only the lookup by the end of the path, which for a refused path answers with another
+	// file (#575).
 	bool RefusedBy(string projectPath, string path)
 	{
 		try {
@@ -2254,8 +2249,27 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			
-			return false;
+			return true;
 		}
+	}
+	
+	/// <summary>
+	///     The syntax tree of the document a compilation holds at exactly the path named, taken
+	///     against <paramref name="rootPath"/>, or null (#575). For a caller that already knows the
+	///     boundary refuses the path, and must not have that decided a second time.
+	/// </summary>
+	protected static SyntaxTree? ExactTree(Compilation compilation, string filePath, string rootPath)
+		=> ExactPath(rootPath, NormalizePath(filePath)) is { } named ? TreeAt(compilation, named) : null
+	;
+	
+	static SyntaxTree? TreeAt(Compilation compilation, string fullPath)
+	{
+		foreach(var tree in compilation.SyntaxTrees)
+			if(SecurityBoundary.PathComparer.Equals(tree.FilePath, fullPath))
+				
+				return tree;
+		
+		return null;
 	}
 	
 	static string? ExactPath(string directory, string relativePath)

@@ -120,7 +120,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			// is another file.
 			if(refused is not null) {
 				
-				tree = FindSyntaxTree(compilation, filePath, projectPath, rootPath, out _);
+				tree = ExactTree(compilation, filePath, rootPath);
 				
 				if(tree is null)
 					
