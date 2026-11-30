@@ -55,7 +55,7 @@ Auto-detects a `.csproj`/`.sln` for a full **MSBuildWorkspace** (NuGet resolutio
 
 ## Security
 
-RoslynMcp runs with your user permissions. Its file tools are bounded to the workspace: the project or solution root, plus the directories of projects it loads from outside that root. A `projectPath` can still name any project you can read, and loading a project runs its MSBuild targets, so use it only with trusted agents and on projects you control.
+RoslynMcp runs with your user permissions. Its file tools are bounded to the workspace: the project or solution root, plus the directories of projects it loads from outside that root, and single files the build uses from outside them (a linked source file, the nearest `Directory.Build.*` above a project). A `projectPath` can still name any project you can read, and loading a project runs its MSBuild targets, so use RoslynMcp only with trusted agents and on projects you control.
 
 ## License
 
