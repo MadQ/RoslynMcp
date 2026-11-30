@@ -732,6 +732,10 @@ Two review loops sit around the PR: a **local** one after the push and before th
 - **Open fresh follow-up issues** for what is deferred — do not reopen the original. Each follow-up gets its own label, milestone, and scope.
 - Rationale: fewer, more complete pull requests, and an issue list that stays worth reading. "Done" means the stated problem is fixed, not that the universe is in order.
 
+### What may not break
+
+From `0.9.0` on, `README.md` (*Stability before 1.0*) promises users that a set of names does not break without notice: tool names, parameters and the values a parameter accepts by name, the command-line flags and documented `ROSLYNMCP_*` variables, the package id, the command and its subcommands, and the format of `.madq_roslynmcp.json` and the user `config.json`. The README section is the list; its exceptions (experimental parts, a security-boundary fix) are there too. Renaming or removing one of them, or giving an accepted word another meaning, is not a refactoring: it needs a deprecation first (a *Deprecated* changelog entry, the description saying so, the old name kept working where it can) and the removal in a later minor release. Plan it as such and say so before implementing. Adding is always free, and so is changing an answer's shape or a default.
+
 ---
 
 ## Git Rules
