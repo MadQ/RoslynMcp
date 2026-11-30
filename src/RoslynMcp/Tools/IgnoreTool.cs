@@ -408,8 +408,11 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		var same    = isPath ? IgnoreRules.PathNameComparer : StringComparer.OrdinalIgnoreCase;
 		var present = false;
 		
-		// Counted as the parser counts: distinct entries, of which it reads a fixed number.
-		var counted = new HashSet<string>(same);
+		// Counted as the parser counts: distinct entries, of which it reads a fixed number. Its
+		// rule for distinct, not the one entries are matched by: paths that differ in case are
+		// two to the parser on every system, and counting them as one let an entry past the
+		// limit be reported as added and then be dropped.
+		var counted = new HashSet<string>(isPath ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 		
 		// Compared as the parser reads them: an entry written 'docs\api\' in the file is 'docs/api',
 		// and one written './docs/api' is none, since the parser drops it. Counting that one as

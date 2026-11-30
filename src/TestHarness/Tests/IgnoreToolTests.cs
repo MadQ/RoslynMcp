@@ -28,7 +28,7 @@ using System.Text.Json.Nodes;
 ///             the root, where it would replace the one above with all its other keys.
 ///         </item>
 ///         <item>
-///             One on a root of two solutions (#501), which is no workspace: the write goes
+///             One on a root of three solutions (#501), which is no workspace: the write goes
 ///             through the root itself, and the solutions of the set are found again afterwards.
 ///         </item>
 ///     </list>
@@ -78,10 +78,13 @@ static class IgnoreToolTests
 		var aboveConfig = above.Write(ConfigName, "{ \"ignore\": [\"inner/hid\"] }\n");
 		var innerRoot   = above.PathOf("inner");
 		
-		// ── A root of two solutions ─────────────────────────────────────────
+		// ── A root of three solutions ─────────────────────────────────────────
 		var set = TestFixtures.NewAdhocDir("IgnoreToolSet");
 		
-		foreach(var name in (string[]) ["Alpha", "Beta"]) {
+		// Three, so that the root is still a set with one of them ignored: with two, hiding one
+		// leaves a single solution, the root is then an ordinary workspace, and a search of it
+		// is answered from documents and not by the walk a set makes.
+		foreach(var name in (string[]) ["Alpha", "Beta", "Gamma"]) {
 			
 			set.Write($"{name}/{name}.slnx", "<Solution>\n  <Project Path=\"P/P.csproj\" />\n</Solution>\n");
 			set.Write($"{name}/P/P.csproj", Project);
@@ -430,7 +433,7 @@ static class IgnoreToolTests
 			// A root of several solutions is no workspace, so the write goes through the root
 			// itself, and the solutions the server found below it were found before the change.
 			// After Beta is ignored the server must not name its solution any more, and must
-			// still know Alpha's. Before that, the root's .gitignore, which names Alpha: a set
+			// still know the other two, which keep the root a set. Before that, the root's .gitignore, which names Alpha: a set
 			// lists Alpha all the same, so the tool must call it visible and list no rule from
 			// that file.
 			new("ignore tool: a name added at a root of several solutions takes its solution out of the set", async () => {
@@ -461,7 +464,7 @@ static class IgnoreToolTests
 				
 				return Verdict(
 					before.Contains("Beta.slnx") && result?["applied"]?.GetValue<bool>() == true
-					&& !after.Contains("Beta.slnx") && after.Contains("Alpha.slnx") && File.Exists(set.PathOf(ConfigName)),
+					&& !after.Contains("Beta.slnx") && after.Contains("Alpha.slnx") && after.Contains("Gamma.slnx") && File.Exists(set.PathOf(ConfigName)),
 					$"before: {before}; add: {Show(result)}; after: {after}", sw);
 			}),
 		];
