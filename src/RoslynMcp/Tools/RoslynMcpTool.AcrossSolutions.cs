@@ -86,13 +86,17 @@ internal abstract partial class RoslynMcpTool
 	
 	// A project, props or targets file name as a project file's text holds it: the last part of
 	// a path, whatever the path is written with ($(MSBuildThisFileDirectory)../Lib/Lib.csproj).
+	// It stops at what ends a path in MSBuild's text, a blank and a parenthesis included, since
+	// a condition holds several paths with only those between them. So a file name that has one
+	// of those characters itself is cut short ('My Lib.csproj' is read as 'Lib.csproj'), and is
+	// looked for in the text as a whole instead: see Unreadable.
 	static readonly System.Text.RegularExpressions.Regex ProjectFileName = new(
 		@"[^\\/""'<>;()\s]+\.(?:csproj|props|targets)",
 		System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 	
-	// How many references deep a project is followed from file to file before the answer is
-	// taken for incomplete.
-	const int MaxSteps = 8;
+	// The characters a file name can have that ProjectFileName stops at, and the one XML writes
+	// another way. A name with one of them is found by searching the text for the whole name.
+	static readonly System.Buffers.SearchValues<char> Unreadable = System.Buffers.SearchValues.Create(" \t()';&");
 	
 	// What the search of a solution that was started is given at least, whatever is left of the call's time.
 	static readonly TimeSpan StartedGrace = TimeSpan.FromSeconds(10);
@@ -426,8 +430,8 @@ internal abstract partial class RoslynMcpTool
 	///     <para>
 	///         Followed by file name: a file that names the project hands its own name on, so a
 	///         project that imports <c>Shared.props</c>, which references the project, counts,
-	///         and so does a project that references a project that references it. Past
-	///         <see cref="MaxSteps"/> steps the answer counts as cut short. A solution counts for
+	///         and so does a project that references a project that references it, however
+	///         many steps that takes. A solution counts for
 	///         a project file that lies below it and for one it lists from elsewhere. A
 	///         <c>Directory.Build.props</c>, <c>Directory.Build.targets</c> or
 	///         <c>Directory.Packages.props</c> is imported by no name, so one that names the
@@ -448,8 +452,9 @@ internal abstract partial class RoslynMcpTool
 		
 		// Each file with the project, props and targets file names its text holds. Read off once:
 		// the steps below are then lookups, where a search of every text for every name was the
-		// product of the two for each step.
-		var files   = new List<(string Path, HashSet<string> Names)>();
+		// product of the two for each step. The text is kept for the names the pattern cannot
+		// read off (see Unreadable).
+		var files   = new List<(string Path, HashSet<string> Names, string Text)>();
 		
 		void Cut(string why) => cut = cut is null ? why : $"{cut}, and {why}";
 		
@@ -474,7 +479,7 @@ internal abstract partial class RoslynMcpTool
 					
 					var text = FileReader.ReadAllText(file, FileReader.ConfigLimit);
 					
-					files.Add((file, new(ProjectFileName.Matches(text).Select(match => match.Value), StringComparer.OrdinalIgnoreCase)));
+					files.Add((file, new(ProjectFileName.Matches(text).Select(match => match.Value), StringComparer.OrdinalIgnoreCase), text));
 				}
 				catch(FileTooLargeException) {
 					
@@ -517,22 +522,21 @@ internal abstract partial class RoslynMcpTool
 				next.Add(Path.GetFileName(path));
 		}
 		
-		for(var step = 0; fresh.Count > 0; step++) {
+		// Ends by itself: a name is handed on once, when it is first added to the carriers, and
+		// there are no more names than files.
+		while(fresh.Count > 0) {
 			
 			cancellationToken.ThrowIfCancellationRequested();
 			
-			if(step == MaxSteps) {
-				
-				Cut($"the references between project files were followed {MaxSteps} steps and went on");
-				
-				break;
-			}
-			
 			var next = new List<string>();
 			
-			foreach(var (path, names) in files) {
+			// The few names the pattern cannot read off a text are looked for in the text itself,
+			// as written and as XML writes them.
+			string[] unreadable = [..fresh.Where(name => name.AsSpan().ContainsAny(Unreadable)).SelectMany(name => new[] { name, System.Security.SecurityElement.Escape(name) }).Distinct()];
+			
+			foreach(var (path, names, text) in files) {
 				
-				if(naming.Contains(path) || !fresh.Any(names.Contains))
+				if(naming.Contains(path) || !(fresh.Any(names.Contains) || unreadable.Any(name => text.Contains(name, StringComparison.OrdinalIgnoreCase))))
 					continue;
 				
 				var name = Path.GetFileName(path);
@@ -552,7 +556,7 @@ internal abstract partial class RoslynMcpTool
 						if(SecurityBoundary.StartsWithPath(member, directory))
 							solutions.Add(member);
 					
-					foreach(var (other, _) in files)
+					foreach(var (other, _, _) in files)
 						if(other.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && SecurityBoundary.StartsWithPath(other, directory))
 							Holds(other, next);
 				}

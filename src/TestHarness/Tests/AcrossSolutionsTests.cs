@@ -15,7 +15,8 @@ using System.Text.Json.Nodes;
 ///         <item><c>One</c> lists the project in its solution file and uses both. It has five projects more, so that its load takes a while.</item>
 ///         <item>
 ///             <c>Two</c> does not list it and its project file does not name it: the reference
-///             is in <c>build/Common.props</c>, which the project file imports. It uses
+///             is in <c>build/Common Settings.props</c>, which the project file imports; the
+///             blank in that name is on purpose. It uses
 ///             <c>Tool</c> and never writes <c>IContract</c>, but has a type that derives from
 ///             <c>Base</c>.
 ///         </item>
@@ -77,8 +78,10 @@ static class AcrossSolutionsTests
 		fx.Write("One/App/Uses.cs", "namespace App;\n\npublic class FromOne : Lib.IContract\n{\n\tpublic string Name() => Lib.Tool.Use();\n}\n");
 		
 		fx.Write("Two/Two.slnx", "<Solution>\n  <Project Path=\"App2/App2.csproj\" />\n</Solution>\n");
-		fx.Write("Two/build/Common.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../../Shared/Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
-		fx.Write("Two/App2/App2.csproj", Project.Replace("</Project>", "  <Import Project=\"../build/Common.props\" />\n</Project>"));
+		// A blank in the props file's name: a name the reference is not read off by the pattern
+		// that reads every other, and must be found all the same.
+		fx.Write("Two/build/Common Settings.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../../Shared/Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
+		fx.Write("Two/App2/App2.csproj", Project.Replace("</Project>", "  <Import Project=\"../build/Common Settings.props\" />\n</Project>"));
 		fx.Write("Two/App2/Uses.cs", "namespace App2;\n\npublic class FromTwo\n{\n\tpublic string Go() => Lib.Tool.Use();\n}\n");
 		fx.Write("Two/App2/Impl.cs", "namespace App2;\n\npublic class Impl : Lib.Base\n{\n\tpublic override string Name() => \"two\";\n}\n");
 		
