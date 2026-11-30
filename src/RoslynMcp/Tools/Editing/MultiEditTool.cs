@@ -256,6 +256,22 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		foreach(var file in files.Values) {
 			
+			// An insertion that would separate a declaration from its doc comment or attributes goes
+			// above them, and is said; any other separation is said (#578). After the overlap check,
+			// and never across another edit of the batch.
+			if(file.Tree is not null) {
+				
+				var (placed, detached) = DocAttachment.Check(file.Tree,
+					[..file.Changes.Select(change => change.Change)],
+					[..file.Changes.Select(change => outcomes[change.Edit].Op == "roslyn_insert_lines")]);
+				
+				for(var i = 0; i < file.Changes.Count; i++)
+					file.Changes[i] = (file.Changes[i].Edit, placed[i]);
+				
+				if(detached is not null)
+					cautions.Add($"In {file.Relative}: {detached}");
+			}
+			
 			file.NewContent = EditPlan.Apply(file.Content, file.Changes.Select(change => change.Change));
 			
 			if(EditChecks.AddedErrors(file.Physical, file.Tree, file.Content, file.NewContent) is not { Length: > 0 } added)

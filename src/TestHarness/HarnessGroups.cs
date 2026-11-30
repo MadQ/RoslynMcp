@@ -55,6 +55,7 @@ static class HarnessGroups
 		Group("Semantic Places",                           g => SemanticPlacesTests.Build(g.Ctx)),
 		Group("Worktree Boundaries",                       g => WorktreeBoundaryTests.Build(g.Ctx)),
 		Group("Multi Edit",                                g => MultiEditTests.Build(g.Ctx)),
+		Group("Doc Comment Splits",                        g => DocAttachmentTests.Build(g.Ctx)),
 		AsyncGroup("Reload Flagging",                      g => ReloadFlaggingTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Load Health",                          g => LoadHealthTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		AsyncGroup("Unrestored Projects",                  g => UnrestoredProjectTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
