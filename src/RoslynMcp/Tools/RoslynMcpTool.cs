@@ -2236,12 +2236,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		return !SecurityBoundary.PathComparer.Equals(requested, treePath) && File.Exists(requested);
 	}
 	
-	// The full path relativePath names under directory, or null when it is not a valid path. A rooted
-	// path is returned as is.
 	// Whether the boundary of the workspace projectPath names refuses a path. A boundary that cannot
-	// be had (a reload emptied the cache between the caller's lookup and this one) refuses: that
-	// costs only the lookup by the end of the path, which for a refused path answers with another
-	// file (#575).
+	// be had (the cache was emptied between the caller's lookup and this one, and loading the
+	// workspace again failed) refuses: that costs only the lookup by the end of the path, which for
+	// a refused path answers with another file (#575).
 	bool RefusedBy(string projectPath, string path)
 	{
 		try {
@@ -2272,6 +2270,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		return null;
 	}
 	
+	// The full path relativePath names under directory, or null when it is not a valid path. A rooted
+	// path is returned as is.
 	static string? ExactPath(string directory, string relativePath)
 	{
 		try {
