@@ -197,7 +197,7 @@ internal abstract partial class RoslynMcpTool
 		
 		if(found.Count == 0) {
 			
-			var (mentioning, cutShort) = SolutionsMentioning(root, set.Boundary, SimpleNameOf(symbolName), loaded, cancellationToken);
+			var (mentioning, cutShort) = SolutionsMentioning(root, set.Boundary, [SimpleNameOf(symbolName)], loaded, cancellationToken);
 			var complete               = cutShort is null;
 			
 			// Each part says only what was covered: a hint that sends an agent after a typo for a
@@ -278,7 +278,7 @@ internal abstract partial class RoslynMcpTool
 	
 	/// <summary>
 	///     The solutions of the set, <paramref name="loaded"/> ones left out, that have a source
-	///     file mentioning <paramref name="name"/> as a whole word: where a symbol that no loaded
+	///     file mentioning one of <paramref name="names"/> as a whole word: where a symbol that no loaded
 	///     solution declares could be. A text scan from disk, since nothing is loaded for it, of
 	///     the files a search of the root would read (the same pruning, and no file a link leads
 	///     out of the root to); read line by line, so a hit ends its file and a cancelled call or
@@ -287,7 +287,7 @@ internal abstract partial class RoslynMcpTool
 	///     nothing: a mention is not a declaration. <c>CutShort</c> is why not every file was
 	///     searched, or null when all were: the caller's answer must not claim more.
 	/// </summary>
-	(string[] Solutions, string? CutShort) SolutionsMentioning(string root, SecurityBoundary boundary, string name, string[] loaded, CancellationToken cancellationToken)
+	(string[] Solutions, string? CutShort) SolutionsMentioning(string root, SecurityBoundary boundary, IReadOnlyCollection<string> names, string[] loaded, CancellationToken cancellationToken)
 	{
 		var started  = System.Diagnostics.Stopwatch.GetTimestamp();
 		var skip     = new HashSet<string>(loaded, SecurityBoundary.PathComparer);
@@ -339,7 +339,7 @@ internal abstract partial class RoslynMcpTool
 								break;
 						}
 						
-						if(!MentionsWord(line, name))
+						if(!MentionsAny(line, names))
 							continue;
 						
 						hits.Add(owner);
@@ -374,6 +374,17 @@ internal abstract partial class RoslynMcpTool
 		};
 		
 		return ([..hits.Order(StringComparer.OrdinalIgnoreCase)], cutShort);
+	}
+	
+	// Whether a line holds one of the names as a whole word.
+	static bool MentionsAny(ReadOnlySpan<char> line, IReadOnlyCollection<string> names)
+	{
+		foreach(var name in names)
+			if(MentionsWord(line, name))
+				
+				return true;
+		
+		return false;
 	}
 	
 	// Whether a line holds a name with no identifier character on either side of it.

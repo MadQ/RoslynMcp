@@ -74,11 +74,25 @@ internal abstract partial class RoslynMcpTool
 		"(a solution the server kept loaded answers at once), or ask one solution alone with it as projectPath.";
 	
 	// Members the language calls without their name being written: foreach, await, using, a
-	// deconstruction, a collection initializer.
+	// deconstruction, a collection initializer, a query expression, fixed, an index or a range,
+	// an interpolated string handed to a handler. A member of one of these names is often called
+	// by its name too; taking it for unwritten costs loads, and never a use.
 	static readonly HashSet<string> CalledByPattern = new(StringComparer.Ordinal) {
 		"GetEnumerator", "GetAsyncEnumerator", "MoveNext", "MoveNextAsync", "Current", "GetAwaiter", "GetResult", "IsCompleted",
 		"Deconstruct", "Dispose", "DisposeAsync", "Add",
+		"Select", "SelectMany", "Where", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "GroupBy", "Join", "GroupJoin", "Cast",
+		"GetPinnableReference", "Slice", "Length", "Count", "AppendLiteral", "AppendFormatted",
 	};
+	
+	// A project, props or targets file name as a project file's text holds it: the last part of
+	// a path, whatever the path is written with ($(MSBuildThisFileDirectory)../Lib/Lib.csproj).
+	static readonly System.Text.RegularExpressions.Regex ProjectFileName = new(
+		@"[^\\/""'<>;()\s]+\.(?:csproj|props|targets)",
+		System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+	
+	// How many references deep a project is followed from file to file before the answer is
+	// taken for incomplete.
+	const int MaxSteps = 8;
 	
 	// What the search of a solution that was started is given at least, whatever is left of the call's time.
 	static readonly TimeSpan StartedGrace = TimeSpan.FromSeconds(10);
@@ -168,7 +182,10 @@ internal abstract partial class RoslynMcpTool
 		
 		foreach(var symbol in symbols) {
 			
-			if(DocumentationCommentId.CreateDeclarationId(symbol) is not { } id || home.GetProject(symbol.ContainingAssembly)?.FilePath is not { } declaredIn)
+			// A namespace is in no one assembly, and so in no one project.
+			if(symbol.ContainingAssembly is not { } assembly
+				|| DocumentationCommentId.CreateDeclarationId(symbol) is not { } id
+				|| home.GetProject(assembly)?.FilePath is not { } declaredIn)
 				continue;
 			
 			ids.Add(id);
@@ -183,8 +200,19 @@ internal abstract partial class RoslynMcpTool
 				names.Add(name[..^"Attribute".Length]);
 		}
 		
-		if(alsoNamed is not null)
+		// What a skipped solution is told it does not write: the symbol's own names. The names
+		// added below are looked for too, and said as what they are.
+		var asked = string.Join(" or ", names.Select(name => $"'{name}'"));
+		
+		if(alsoNamed is not null) {
+			
+			var own = names.Count;
+			
 			names.UnionWith(alsoNamed);
+			
+			if(names.Count > own)
+				asked += $" or the name of one of the {names.Count - own} type(s) found to implement it";
+		}
 		
 		// An operator, a conversion or an indexer is used without its name being written, and so
 		// is a member the language calls by pattern (foreach, await, using, a deconstruction, a
@@ -238,18 +266,10 @@ internal abstract partial class RoslynMcpTool
 			// Every solution that is not asked about is one the scan need not read.
 			string[] apart = [..workspace.SolutionSetMembers().Except(notLoaded, SecurityBoundary.PathComparer)];
 			
-			var mentioning = new HashSet<string>(SecurityBoundary.PathComparer);
-			var mentionCut = (string?) null;
-			
-			foreach(var name in names) {
-				
-				var (hits, cut) = SolutionsMentioning(root, set.Boundary, name, apart, cancellationToken);
-				
-				mentioning.UnionWith(hits);
-				mentionCut ??= cut;
-			}
-			
-			var asked = string.Join(" or ", names.Select(name => $"'{name}'"));
+			// One pass for all the names: a pass per name was two seconds each at worst, and an
+			// interface with sixty implementations is sixty names.
+			var (hits, mentionCut) = SolutionsMentioning(root, set.Boundary, names, apart, cancellationToken);
+			var mentioning         = new HashSet<string>(hits, SecurityBoundary.PathComparer);
 			
 			foreach(var member in notLoaded) {
 				
@@ -337,11 +357,14 @@ internal abstract partial class RoslynMcpTool
 					// assembly can declare a type of the same full name (an older package of the
 					// library beside the project), and its uses are another symbol's.
 					ISymbol[] same = [];
+					var compiled   = false;
 					
 					foreach(var candidate in there) {
 						
 						if(await candidate.GetCompilationAsync(timed.Token) is not { } compilation)
 							continue;
+						
+						compiled = true;
 						
 						same = [..
 							ids.SelectMany(id => DocumentationCommentId.GetSymbolsForDeclarationId(id, compilation))
@@ -355,7 +378,7 @@ internal abstract partial class RoslynMcpTool
 					
 					if(same.Length == 0) {
 						
-						report.Add(new(Relative(member), "failed") { Loaded = how, Ms = Elapsed(began), Reason = $"the symbol was not found in {named} as that solution has it" });
+						report.Add(new(Relative(member), "failed") { Loaded = how, Ms = Elapsed(began), Reason = compiled ? $"the symbol was not found in {named} as that solution has it" : $"{named} has no compilation there" });
 						
 						continue;
 					}
@@ -401,14 +424,15 @@ internal abstract partial class RoslynMcpTool
 	///     shared project in through a <c>ProjectReference</c>, in its project file or behind a
 	///     props file, does not list it (#551).
 	///     <para>
-	///         Followed by name: a file that names the project hands its own name on, eight times
-	///         at most, so a project that imports <c>Shared.props</c>, which references the
-	///         project, counts, and so does a project that references a project that references
-	///         it. A solution counts for a project file that lies below it and for one it lists
-	///         from elsewhere. A
+	///         Followed by file name: a file that names the project hands its own name on, so a
+	///         project that imports <c>Shared.props</c>, which references the project, counts,
+	///         and so does a project that references a project that references it. Past
+	///         <see cref="MaxSteps"/> steps the answer counts as cut short. A solution counts for
+	///         a project file that lies below it and for one it lists from elsewhere. A
 	///         <c>Directory.Build.props</c>, <c>Directory.Build.targets</c> or
 	///         <c>Directory.Packages.props</c> is imported by no name, so one that names the
-	///         project counts for every solution at or below its directory. A name in a comment
+	///         project counts for every solution at or below its directory, and every project
+	///         file there counts as naming it. A name in a comment
 	///         or behind a condition counts too: too many solutions cost a load each, too few an
 	///         answer that reads as complete.
 	///     </para>
@@ -419,9 +443,15 @@ internal abstract partial class RoslynMcpTool
 		var started = Stopwatch.GetTimestamp();
 		var listing = new SolutionSet.Listing(root, logger);
 		var rules   = IgnoreRules.ForRoot(root, logger);
-		var files   = new List<(string Path, string Text)>();
 		var cut     = (string?) null;
 		var unread  = 0;
+		
+		// Each file with the project, props and targets file names its text holds. Read off once:
+		// the steps below are then lookups, where a search of every text for every name was the
+		// product of the two for each step.
+		var files   = new List<(string Path, HashSet<string> Names)>();
+		
+		void Cut(string why) => cut = cut is null ? why : $"{cut}, and {why}";
 		
 		try {
 			
@@ -432,7 +462,7 @@ internal abstract partial class RoslynMcpTool
 				
 				if(Stopwatch.GetElapsedTime(started) > MentionBudget) {
 					
-					cut = $"the {MentionBudget.TotalSeconds:N0} seconds it is given ran out";
+					Cut($"the {MentionBudget.TotalSeconds:N0} seconds it is given ran out");
 					
 					break;
 				}
@@ -441,7 +471,10 @@ internal abstract partial class RoslynMcpTool
 					continue;
 				
 				try {
-					files.Add((file, FileReader.ReadAllText(file, FileReader.ConfigLimit)));
+					
+					var text = FileReader.ReadAllText(file, FileReader.ConfigLimit);
+					
+					files.Add((file, new(ProjectFileName.Matches(text).Select(match => match.Value), StringComparer.OrdinalIgnoreCase)));
 				}
 				catch(FileTooLargeException) {
 					
@@ -459,52 +492,85 @@ internal abstract partial class RoslynMcpTool
 		}
 		
 		if(unread > 0)
-			cut = cut is null ? $"{unread} file(s) or directories could not be read" : $"{cut}, and {unread} file(s) or directories could not be read";
+			Cut($"{unread} file(s) or directories could not be read");
 		
 		var carriers  = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFileName(project) };
 		var naming    = new HashSet<string>(SecurityBoundary.PathComparer);
 		var solutions = new HashSet<string>(SecurityBoundary.PathComparer);
+		var members   = workspace.SolutionSetMembers();
 		
-		for(var round = 0; round < 8; round++) {
-			
-			var handedOn = false;
-			
-			foreach(var (path, text) in files) {
+		// The names handed on in the step before: only a file that holds one of them is new.
+		List<string> fresh = [Path.GetFileName(project)];
+		
+		// A project file that holds the shared project: the solution above it does, and so does
+		// whatever references this project in turn.
+		void Holds(string path, List<string> next)
+		{
+			if(!naming.Add(path))
 				
-				if(naming.Contains(path) || !carriers.Any(carrier => text.Contains(carrier, StringComparison.OrdinalIgnoreCase)))
+				return;
+			
+			if(SolutionSet.Above(path, root, rules, out _) is { } above)
+				solutions.Add(Path.GetFullPath(above));
+			
+			if(carriers.Add(Path.GetFileName(path)))
+				next.Add(Path.GetFileName(path));
+		}
+		
+		for(var step = 0; fresh.Count > 0; step++) {
+			
+			cancellationToken.ThrowIfCancellationRequested();
+			
+			if(step == MaxSteps) {
+				
+				Cut($"the references between project files were followed {MaxSteps} steps and went on");
+				
+				break;
+			}
+			
+			var next = new List<string>();
+			
+			foreach(var (path, names) in files) {
+				
+				if(naming.Contains(path) || !fresh.Any(names.Contains))
 					continue;
-				
-				naming.Add(path);
 				
 				var name = Path.GetFileName(path);
 				
-				if(name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) {
-					
-					if(SolutionSet.Above(path, root, rules, out _) is { } above)
-						solutions.Add(Path.GetFullPath(above));
-					
-					// A project that references this one holds the shared project through it.
-					handedOn |= carriers.Add(name);
-				}
+				if(name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+					Holds(path, next);
+				
 				else if(name.StartsWith("Directory.", StringComparison.OrdinalIgnoreCase)) {
+					
+					// Imported by every project at or below its directory, by no name: each of
+					// them holds the project as if its own file named it.
+					naming.Add(path);
 					
 					var directory = Path.GetDirectoryName(path)!;
 					
-					foreach(var member in workspace.SolutionSetMembers())
+					foreach(var member in members)
 						if(SecurityBoundary.StartsWithPath(member, directory))
 							solutions.Add(member);
+					
+					foreach(var (other, _) in files)
+						if(other.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && SecurityBoundary.StartsWithPath(other, directory))
+							Holds(other, next);
 				}
-				else
-					handedOn |= carriers.Add(name);
+				else {
+					
+					naming.Add(path);
+					
+					if(carriers.Add(name))
+						next.Add(name);
+				}
 			}
 			
-			if(!handedOn)
-				break;
+			fresh = next;
 		}
 		
 		// A solution can list a project that lies in another solution's directory, and is then
 		// not the one above it: it holds whatever that project names all the same.
-		foreach(var member in workspace.SolutionSetMembers())
+		foreach(var member in members)
 			if(workspace.ProjectsListedBy(member).Any(naming.Contains))
 				solutions.Add(member);
 		

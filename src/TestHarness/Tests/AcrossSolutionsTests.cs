@@ -23,8 +23,10 @@ using System.Text.Json.Nodes;
 ///         <item><c>Four</c> has a <c>Tool</c> of its own and no reference to the project.</item>
 ///         <item>
 ///             <c>Wide</c> lists <c>Shared/Client/Client.csproj</c>, a project that lies in
-///             <c>Shared</c>'s directory, is part of no other solution, references the shared
-///             project and uses <c>Tool</c>. <c>Wide</c>'s own directory names neither.
+///             <c>Shared</c>'s directory, is part of no other solution, uses <c>Tool</c>, and
+///             references the shared project through a <c>Directory.Build.props</c> beside
+///             it, so that its own file names nothing. <c>Wide</c>'s own directory names
+///             neither the project nor the symbol.
 ///         </item>
 ///     </list>
 ///     <para>
@@ -52,7 +54,9 @@ static class AcrossSolutionsTests
 		fx.Write("Shared/Lib/Local.cs", "namespace Lib;\n\npublic class Local : IContract\n{\n\tpublic string Name() => Tool.Use();\n}\n");
 		
 		fx.Write("Shared/Lib/Base.cs", "namespace Lib;\n\npublic abstract class Base : IContract\n{\n\tpublic abstract string Name();\n}\n");
-		fx.Write("Shared/Client/Client.csproj", Referencing("../Lib/Lib.csproj"));
+		// The reference is in a Directory.Build.props, which the project file imports by no name.
+		fx.Write("Shared/Client/Client.csproj", Project);
+		fx.Write("Shared/Client/Directory.Build.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
 		fx.Write("Shared/Client/Wrap.cs", "namespace Client;\n\npublic class Wrap\n{\n\tpublic string Go() => Lib.Tool.Use();\n}\n");
 		
 		fx.Write("Wide/Wide.slnx", "<Solution>\n  <Project Path=\"AppW/AppW.csproj\" />\n  <Project Path=\"../Shared/Client/Client.csproj\" />\n</Solution>\n");
@@ -138,8 +142,9 @@ static class AcrossSolutionsTests
 			//   - four lines, one per file: the line in the shared project is seen from every
 			//     solution searched and must be listed once;
 			//   - Wide is searched although nothing below its directory names the project or the
-			//     symbol: its solution file lists a project from Shared's directory that does both,
-			//     and the use in that project is in no other solution;
+			//     symbol: its solution file lists a project from Shared's directory that uses the
+			//     symbol and holds the shared project through a Directory.Build.props, and the
+			//     use in that project is in no other solution;
 			//   - Two is found although neither its solution file nor its project file names the
 			//     project: only the props file it imports does;
 			//   - Three holds the project and never writes the name, so it is not loaded;

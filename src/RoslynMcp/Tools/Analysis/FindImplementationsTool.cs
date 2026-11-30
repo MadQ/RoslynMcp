@@ -220,13 +220,26 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 		return (merged, across.ReportWith(here.Length), across.Note);
 	}
 	
-	// The name a type is written with, from its display name: 'Lib.Outer.Base<T>' is 'Base'.
+	// The name a type is written with, from its display name: 'Lib.Outer<T>.Base<U>' is 'Base'.
+	// Type arguments are left out first, since they hold dots and names of their own.
 	static string SimpleName(string display)
 	{
-		var generic = display.IndexOf('<');
-		var plain   = generic < 0 ? display : display[..generic];
+		var plain = new System.Text.StringBuilder(display.Length);
+		var depth = 0;
 		
-		return plain[(plain.LastIndexOf('.') + 1)..];
+		foreach(var c in display) {
+			
+			if(c == '<')
+				depth++;
+			else if(c == '>')
+				depth--;
+			else if(depth == 0)
+				plain.Append(c);
+		}
+		
+		var name = plain.ToString();
+		
+		return name[(name.LastIndexOf('.') + 1)..];
 	}
 	
 	// One page of an answer across solutions, which is not kept between calls: nothing watches a
