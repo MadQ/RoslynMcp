@@ -8,10 +8,10 @@ Instead of grepping text, your agent gets resolved type information, live compil
 
 ## Install
 
-`MadQ.RoslynMcp` ships as a .NET global tool. While the project is in **beta**, pass `--prerelease`:
+`MadQ.RoslynMcp` ships as a .NET global tool:
 
 ```bash
-dotnet tool install -g MadQ.RoslynMcp --prerelease
+dotnet tool install -g MadQ.RoslynMcp
 ```
 
 This installs the `madq-roslynmcp` command on your PATH. Requires a **.NET 10** (or newer) runtime.
@@ -31,7 +31,7 @@ Add a stdio server entry (the outer key varies by client — `"mcpServers"` for 
 }
 ```
 
-Restart your client. Full per-client setup (Claude Desktop, Claude Code, GitHub Copilot, and more) is in the [Installation Guide](https://github.com/MadQ/RoslynMcp/blob/v0.8.1-beta/INSTALLATION.md).
+Restart your client. Full per-client setup (Claude Desktop, Claude Code, GitHub Copilot, and more) is in the [Installation Guide](https://github.com/MadQ/RoslynMcp/blob/v0.9.0/INSTALLATION.md).
 
 ## What you get
 
@@ -49,8 +49,8 @@ Auto-detects a `.csproj`/`.sln` for a full **MSBuildWorkspace** (NuGet resolutio
 ## Links
 
 - **Repository:** https://github.com/MadQ/RoslynMcp
-- **Installation guide:** https://github.com/MadQ/RoslynMcp/blob/v0.8.1-beta/INSTALLATION.md
-- **Changelog:** https://github.com/MadQ/RoslynMcp/blob/v0.8.1-beta/CHANGELOG.md
+- **Installation guide:** https://github.com/MadQ/RoslynMcp/blob/v0.9.0/INSTALLATION.md
+- **Changelog:** https://github.com/MadQ/RoslynMcp/blob/v0.9.0/CHANGELOG.md
 - **Issues:** https://github.com/MadQ/RoslynMcp/issues
 
 ## Security
