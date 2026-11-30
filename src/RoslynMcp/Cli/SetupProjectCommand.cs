@@ -78,9 +78,9 @@ internal class SetupProjectCommand : CliCommand
 			Console.WriteLine("  '" + ToolCommand.Name + " setup') override the project file. Precedence:");
 			Console.WriteLine("  CLI arg > env var > project file > default. Running servers read the file");
 			Console.WriteLine("  again when it changes, except for workspace and vsVersion, which apply when a");
-			Console.WriteLine("  workspace is next loaded (roslyn_reload). MSBuild is set up once per process,");
-			Console.WriteLine("  so moving between sdk and vs, or changing vsVersion once MSBuild is running,");
-			Console.WriteLine("  takes a restart of the server.");
+			Console.WriteLine("  workspace is next loaded (roslyn_reload). How MSBuild was set up stays for the");
+			Console.WriteLine("  life of the process: once a workspace has loaded, a change that needs it set up");
+			Console.WriteLine("  differently (sdk <-> vs, out of adhoc, another vsVersion) takes a restart.");
 		}
 		
 		if(ExecutablePath is null) {
