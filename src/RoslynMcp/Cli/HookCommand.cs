@@ -120,8 +120,7 @@ internal static partial class HookCommand
 			toolName = node["toolName"]?.GetValue<string>()
 				?? node["tool_name"]?.GetValue<string>();
 
-			var toolArgs = node["toolArgs"] as JsonObject
-				?? node["tool_input"] as JsonObject;
+			var toolArgs = ArgumentsOf(node["toolArgs"]) ?? ArgumentsOf(node["tool_input"]);
 
 			var isCopilotFormat = node["toolName"] is not null;
 			
@@ -211,6 +210,29 @@ internal static partial class HookCommand
 				catch {
 					// Logging must never break the hook — silent.
 				}
+		}
+	}
+
+	// A tool's arguments as an object. Copilot CLI documents them as of no fixed type, and the one
+	// example in its documentation sends them as a JSON string ("toolArgs": "{\"command\":\"ls\"}"),
+	// which taken for an object alone left every Copilot hint silent. Both are read.
+	static JsonObject? ArgumentsOf(JsonNode? value)
+	{
+		if(value is JsonObject arguments)
+			
+			return arguments;
+		
+		if(value is not JsonValue text || text.GetValueKind() != JsonValueKind.String)
+			
+			return null;
+		
+		try {
+			
+			return JsonNode.Parse(text.GetValue<string>()) as JsonObject;
+		}
+		catch(JsonException) {
+			
+			return null;
 		}
 	}
 
