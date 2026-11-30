@@ -305,10 +305,6 @@ static class TestFixtures
 		}
 	}
 	
-	// Puts the inherited access-control entries back on every link in a tree, one link at a time.
-	// Not the tool's own walk of the tree, and not a plain recursive listing: both go through a
-	// directory link, and a fixture's link can lead out of its tree. This walk lists the links and
-	// enters none, and passes what it may not open.
 	// Gives back the drive letters a killed run left substituted (Substituted Drive, #335): a
 	// substitution lasts until logoff, and each killed run would take one more letter. Only one
 	// that names a fixture tree of this harness, and only when that tree is gone or stale, so a
@@ -334,6 +330,10 @@ static class TestFixtures
 		}
 	}
 	
+	// Puts the inherited access-control entries back on every link in a tree, one link at a time.
+	// Not the tool's own walk of the tree, and not a plain recursive listing: both go through a
+	// directory link, and a fixture's link can lead out of its tree. This walk lists the links and
+	// enters none, and passes what it may not open.
 	static void ResetLinkEntries(string tree)
 	{
 		var links = new System.IO.Enumeration.FileSystemEnumerable<string>(

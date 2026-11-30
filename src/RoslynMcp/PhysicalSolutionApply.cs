@@ -611,7 +611,7 @@ internal sealed class PhysicalSolutionApplier
 				$"The change includes {(refused.Count == 1 ? "a file" : $"{refused.Count} files")} outside the workspace, which cannot be written: " +
 				$"{string.Join(", ", refused.Take(5).Select(file => $"'{file}'"))}{(refused.Count > 5 ? $" and {refused.Count - 5} more" : "")}. " +
 				"A file is outside when its path lies under no directory the workspace trusts, or passes through a link that leads out of them. " +
-				"Nothing was changed. To make the change, open the workspace at a directory that holds these files as well, or make it by hand.");
+				"To make the change, open the workspace at a directory that holds these files as well, or make it by hand.");
 		
 		return targets;
 	}

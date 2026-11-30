@@ -93,10 +93,9 @@ internal sealed partial class WorkspaceManager
 					// file kept its old text after a write through the junction. So both are asked
 					// where they really are, and what follows the directory is spelled through it.
 					if(OperatingSystem.IsWindows() && SecurityBoundary.FinalForm(resolved) is { } final)
-						for(var above = (string?) rootPath; above is not null; above = Path.GetDirectoryName(above)) {
+						foreach(var (above, finalAbove) in RootChain().AsSpan()) {
 							
-							if(FileIdentity.FinalPath(above) is not { } finalAbove
-								|| !SecurityBoundary.IsUnderDirectory(final, finalAbove))
+							if(!SecurityBoundary.IsUnderDirectory(final, finalAbove))
 								continue;
 							
 							var below     = final[Path.TrimEndingDirectorySeparator(finalAbove).Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -115,6 +114,33 @@ internal sealed partial class WorkspaceManager
 					
 					return false;
 				}
+			}
+			
+			// The root and the directories above it, each with the system's final path of it, from the
+			// root upwards. Asked once: the question is put for every document behind a link that
+			// leads to another drive, a thousand at a time when a branch is switched, and the answer
+			// is the same each time. Kept only when the root itself answered, so that a root that
+			// could not be opened for a moment is asked again.
+			(string Above, string Final)[]? rootChain;
+			
+			(string Above, string Final)[] RootChain()
+			{
+				if(rootChain is { } known)
+					
+					return known;
+				
+				var chain = new List<(string, string)>();
+				
+				for(var above = (string?) rootPath; above is not null; above = Path.GetDirectoryName(above))
+					if(FileIdentity.FinalPath(above) is { } final)
+						chain.Add((above, final));
+				
+				(string Above, string Final)[] answered = [..chain];
+				
+				if(answered is [var first, ..] && ReferenceEquals(first.Above, rootPath))
+					rootChain = answered;
+				
+				return answered;
 			}
 			
 			/// <summary>
