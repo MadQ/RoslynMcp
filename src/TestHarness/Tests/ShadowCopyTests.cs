@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
 /// <summary>
 ///     The analyzer shadow copies under contention (#412). Every server on the machine shares one
@@ -25,7 +24,7 @@ using System.Text.RegularExpressions;
 ///         derivations drifting apart fails the test instead of passing it on nothing.
 ///     </para>
 /// </summary>
-internal static partial class ShadowCopyTests
+internal static class ShadowCopyTests
 {
 	const string Probe = "public static class Probe\n{\n\tpublic static string Describe(bool big)\n\t{\n\t\tif(big)\n\t\t\treturn \"big\";\n\t\telse\n\t\t\treturn \"small\";\n\t}\n}\n";
 	

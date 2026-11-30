@@ -133,7 +133,8 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// The analyzer references not found, over every target analyzed (#424).
 		var missingReferences = new HashSet<string>(SecurityBoundary.PathComparer);
 		
-		// The analyzers that ran, per project file: the targets of a multi-targeted project run one set.
+		// The analyzers that ran, per project file, so that a multi-targeted project counts once: the
+		// set of the last target that ran. Targets whose analyzer references differ are rare.
 		var analyzerSets = new Dictionary<string, AnalyzerSet>(SecurityBoundary.PathComparer);
 		var fileFound   = false;
 		
