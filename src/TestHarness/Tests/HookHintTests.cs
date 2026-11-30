@@ -199,13 +199,31 @@ static class HookHintTests
 				absent:   ["roslyn_list_files("]),
 			
 			// PowerShell hands the files of Get-ChildItem to Select-String as objects, so the search
-			// is over them and the listing is not what the hint is about. Select-String reads .NET
-			// regular expressions and ignores case, as the search tool does: the pattern goes over as
-			// it is, escaped for JSON.
+			// is over them and the listing is not what the hint is about. A search handed its files
+			// down a pipe gets no call: what the stages before it left has no pattern of its own.
 			Shell(ctx, "a PowerShell listing piped into Select-String is a search", "PowerShell",
 				"Get-ChildItem -Recurse -Filter *.cs | Select-String 'Load\\('",
-				expected: ["roslyn_search_files(pattern: \"Load\\\\(\")"],
-				absent:   ["roslyn_list_files", "caseSensitive"]),
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files(", "roslyn_list_files"]),
+			
+			// A native program after Get-ChildItem gets the listing's text, not its files: findstr
+			// searches names and dates there, and the hint is the listing's.
+			Shell(ctx, "a native search after a PowerShell listing searches its text", "PowerShell",
+				"Get-ChildItem -Recurse -Filter *.cs | findstr Foo",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_search_files"]),
+			
+			// ls -R lists what the shell expanded *.cs to in the current directory, not the tree.
+			Shell(ctx, "ls -R of a glob goes without a call", "Bash",
+				"ls -R *.cs",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// head -n -5 shows all but the last five lines, which no range of the call says.
+			Shell(ctx, "head of all but the last lines goes without a call", "Bash",
+				"head -n -5 src/App/Probe.cs",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_read_file("]),
 			
 			// In a basic regular expression \| is alternation and | is a bar, the other way round from
 			// .NET: the hint names the tool and leaves the call out rather than get it wrong.
@@ -227,12 +245,13 @@ static class HookHintTests
 				expected: ["project and props files", "roslyn_replace_in_file", "roslyn_get_project_info"],
 				absent:   ["roslyn_get_file_outline", "roslyn_replace_in_code", "semantically accurate"]),
 			
-			// xargs hands the listed files to grep, so the search is over them. Without xargs, a grep
-			// after find filters the names, and the hint would be the listing's.
+			// xargs hands the listed files to grep, so the hint is the search's. Without xargs, a grep
+			// after find filters the names, and the hint would be the listing's. No call, as for any
+			// search handed its files down a pipe.
 			Shell(ctx, "find piped into xargs grep is a search of the files found", "Bash",
 				"find . -name '*.cs' -print0 | xargs -0 grep -l TODO",
-				expected: ["roslyn_search_files(pattern: \"TODO\", caseSensitive: true)"],
-				absent:   ["roslyn_list_files"]),
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files(", "roslyn_list_files"]),
 			
 			Shell(ctx, "find by name is a listing", "Bash",
 				"find src -name '*.cs' -type f",

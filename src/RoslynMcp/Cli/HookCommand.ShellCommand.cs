@@ -23,7 +23,7 @@ static partial class HookCommand
 	///         Where the command is plain, the hint carries the call that does the same, such as
 	///         <c>roslyn_search_files(pattern: "Foo", filePattern: "*.cs")</c>. Plain is a list,
 	///         not a rule with exceptions: a search that recurses from the current directory over
-	///         name globs, or one handed the files of a listing of the whole tree; one file read
+	///         name globs, never one handed its files down a pipe; one file read
 	///         whole or by its first lines; a listing by one name glob from one directory; each
 	///         with only the options the program's entry in <c>plain</c> names, and a search pattern
 	///         only when it means the same as a .NET regular expression. Anything else gets the
@@ -200,7 +200,7 @@ static partial class HookCommand
 			[Head]         = Options("-n", "--lines"),
 			[Sed]          = Options("-n", "-e", "--quiet", "--silent", "--expression"),
 			[GetContent]   = Options("-path", "-literalpath", "-totalcount", "-head", "-first", "-raw"),
-			[Ls]           = Options("-l", "-1", "-R", "-h", "--recursive"),
+			[Ls]           = Options("-l", "-1", "-h"), // not -R: ls -R *.cs lists what the shell expanded here, not the tree
 			[GetChildItem] = Options("-path", "-literalpath", "-filter", "-recurse", "-file", "-name"),
 			[Find]         = Options(), // its predicates are judged where they are read
 			[Fd]           = Options("-e", "--extension"),
@@ -236,13 +236,12 @@ static partial class HookCommand
 				
 				// What the stages before this one handed on. What a stage read (cat a.cs | grep) is the
 				// input of the next one; what it listed (find | grep) is only names, unless the next stage
-				// was handed them as files: by xargs, by find -exec, or as PowerShell's objects
-				// (Get-ChildItem | Select-String). A call can stand in for such a stage only when all it
-				// was handed is the files of listings of the whole tree by a name glob.
+				// was handed them as files: by xargs, by find -exec, or as PowerShell's file objects,
+				// which Select-String alone takes as files (a native grep gets the listing's text). Such
+				// a stage gets the hint, never a call: which stages between keep the list whole (sort,
+				// head, Where-Object, grep -v) has no end, and review found a new one each round.
 				var readKinds   = Kinds.None;
 				var listedKinds = Kinds.None;
-				var wholeTree   = true;
-				var globs       = new List<string>();
 				
 				for(var index = 0; index < pipeline.Count; index++) {
 					
@@ -267,21 +266,11 @@ static partial class HookCommand
 						// | tee copy.txt) names a file of its own.
 						if(s.Kinds == Kinds.None && !s.NamedOther && s.Family is Family.Search or Family.Edit) {
 							
-							var given = s.Fed || powerShell && s.Family == Family.Search;
+							if(s.Family == Family.Search)
+								s.Kinds = readKinds;
 							
-							if(s.Family == Family.Search) {
-								
-								// What was read may be part of a file (tail, head -n), and a call searches it whole.
-								s.Kinds    = readKinds;
-								s.Unplain |= readKinds != Kinds.None;
-							}
-							
-							if(given) {
-								
-								s.Kinds   |= listedKinds;
-								s.Unplain |= !wholeTree;
-								s.Targets.AddRange(globs);
-							}
+							if(s.Fed || powerShell && s.Tool == SelectString)
+								s.Kinds |= listedKinds;
 							
 							s.Inherited = true;
 						}
@@ -292,15 +281,8 @@ static partial class HookCommand
 						if(s.Family == Family.Read)
 							readKinds |= s.Kinds;
 						
-						else {
-							
+						else
 							listedKinds |= s.Kinds;
-							
-							if(s.Family == Family.List && WholeTreeGlob(s) is { } glob)
-								globs.Add(glob);
-							else
-								wholeTree = false;
-						}
 						
 						if(best is null || s.Family > best.Family)
 							best = s;
@@ -464,10 +446,11 @@ static partial class HookCommand
 		}
 
 		// A search a call can stand in for: one that recurses from the current directory over the files
-		// its name globs select, or one handed the files of a listing of the whole tree. A file or glob
-		// given as an argument is expanded by the shell in its own directory alone.
+		// its name globs select. A file or glob given as an argument is expanded by the shell in its own
+		// directory alone, and a search handed its files down a pipe searches what the stages before it
+		// left, which no call says.
 		static bool PlainSearch(Stage stage)
-			=> !stage.Unplain && !stage.NamedOther && !stage.PositionalFile && Allowed(stage) && (stage.Inherited || Recursive(stage))
+			=> !stage.Unplain && !stage.NamedOther && !stage.PositionalFile && !stage.Inherited && Allowed(stage) && Recursive(stage)
 		;
 
 		static bool Recursive(Stage stage)
@@ -544,8 +527,9 @@ static partial class HookCommand
 		
 		static string? ReadCall(Stage stage)
 		{
-			// One file, shown whole or by its first lines, and not cut down by a later stage.
-			if(stage.Unplain || stage.NamedOther || !stage.Last || !Allowed(stage) || stage.Targets.Count != 1 || stage.Targets[0].AsSpan().IndexOfAny("*?{[") >= 0)
+			// One file, shown whole or by its first lines, and not cut down by a later stage. head -n -5
+			// shows all but the last lines, which no range of the call says.
+			if(stage.Unplain || stage.NamedOther || !stage.Last || stage.Lines is <= 0 || !Allowed(stage) || stage.Targets.Count != 1 || stage.Targets[0].AsSpan().IndexOfAny("*?{[") >= 0)
 				
 				return null;
 			
@@ -587,14 +571,6 @@ static partial class HookCommand
 				: null
 		;
 
-		// The name glob of a listing of the whole tree (find . -name '*.cs', Get-ChildItem -Recurse
-		// -Filter *.cs), the one listing whose files a search can be handed with a call standing in.
-		static string? WholeTreeGlob(Stage stage)
-			=> ListPattern(stage, out var recursive) is { } pattern && recursive && pattern.StartsWith("**/", StringComparison.Ordinal) && !pattern.AsSpan(3).Contains('/')
-				? pattern[3..]
-				: null
-		;
-
 		// The roslyn_list_files pattern that lists what the stage lists, relative to the workspace root:
 		// one name glob, from where the listing starts.
 		static string? ListPattern(Stage stage, out bool recursive)
@@ -620,7 +596,7 @@ static partial class HookCommand
 					break;
 				
 				case "rg":
-					name      = stage.Targets.Count switch { 0 => stage.Glob, 1 when stage.Glob is null => stage.Targets[0], _ => null };
+					name      = stage.PositionalFile ? null : stage.Targets.Count switch { 0 => stage.Glob, 1 when stage.Glob is null => stage.Targets[0], _ => null }; // a file argument is expanded by the shell where it is; -g matches at every depth
 					recursive = true;
 					break;
 				
