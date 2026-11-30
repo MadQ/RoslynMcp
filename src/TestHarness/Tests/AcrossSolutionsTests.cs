@@ -6,20 +6,26 @@ using System.Text.Json.Nodes;
 ///     this type, everywhere?" was one <c>roslyn_find_references</c> per solution, each a load,
 ///     and the agent did not know which solutions to ask.
 ///     <para>
-///         The fixture is a root of five solutions around one shared project,
+///         The fixture is a root of six solutions around one shared project,
 ///         <c>Shared/Lib/Lib.csproj</c>, each consumer standing for one way a solution can relate
 ///         to it:
 ///     </para>
 ///     <list type="bullet">
-///         <item><c>Shared</c> declares <c>Tool</c> and <c>IContract</c> and uses both itself.</item>
+///         <item><c>Shared</c> declares <c>Tool</c>, <c>IContract</c> and an abstract <c>Base</c> that implements it, and uses <c>Tool</c> itself.</item>
 ///         <item><c>One</c> lists the project in its solution file and uses both. It has five projects more, so that its load takes a while.</item>
 ///         <item>
 ///             <c>Two</c> does not list it and its project file does not name it: the reference
 ///             is in <c>build/Common.props</c>, which the project file imports. It uses
-///             <c>Tool</c> and not <c>IContract</c>.
+///             <c>Tool</c> and never writes <c>IContract</c>, but has a type that derives from
+///             <c>Base</c>.
 ///         </item>
 ///         <item><c>Three</c> references the project and uses nothing of it.</item>
 ///         <item><c>Four</c> has a <c>Tool</c> of its own and no reference to the project.</item>
+///         <item>
+///             <c>Wide</c> lists <c>Shared/Client/Client.csproj</c>, a project that lies in
+///             <c>Shared</c>'s directory, is part of no other solution, references the shared
+///             project and uses <c>Tool</c>. <c>Wide</c>'s own directory names neither.
+///         </item>
 ///     </list>
 ///     <para>
 ///         The group's server keeps two workspaces (<c>ROSLYNMCP_MAX_CACHED_WORKSPACES</c>), so
@@ -45,6 +51,14 @@ static class AcrossSolutionsTests
 		fx.Write("Shared/Lib/Contract.cs", "namespace Lib;\n\npublic interface IContract\n{\n\tstring Name();\n}\n\npublic static class Tool\n{\n\tpublic static string Use() => \"lib\";\n}\n");
 		fx.Write("Shared/Lib/Local.cs", "namespace Lib;\n\npublic class Local : IContract\n{\n\tpublic string Name() => Tool.Use();\n}\n");
 		
+		fx.Write("Shared/Lib/Base.cs", "namespace Lib;\n\npublic abstract class Base : IContract\n{\n\tpublic abstract string Name();\n}\n");
+		fx.Write("Shared/Client/Client.csproj", Referencing("../Lib/Lib.csproj"));
+		fx.Write("Shared/Client/Wrap.cs", "namespace Client;\n\npublic class Wrap\n{\n\tpublic string Go() => Lib.Tool.Use();\n}\n");
+		
+		fx.Write("Wide/Wide.slnx", "<Solution>\n  <Project Path=\"AppW/AppW.csproj\" />\n  <Project Path=\"../Shared/Client/Client.csproj\" />\n</Solution>\n");
+		fx.Write("Wide/AppW/AppW.csproj", Project);
+		fx.Write("Wide/AppW/Plain.cs", "namespace AppW;\n\npublic class Plain { }\n");
+		
 		fx.Write("One/One.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n  <Project Path=\"../Shared/Lib/Lib.csproj\" />\n"
 			+ string.Concat(Enumerable.Range(1, 5).Select(pad => $"  <Project Path=\"Pad{pad}/Pad{pad}.csproj\" />\n")) + "</Solution>\n");
 		fx.Write("One/App/App.csproj", Referencing("../../Shared/Lib/Lib.csproj"));
@@ -62,6 +76,7 @@ static class AcrossSolutionsTests
 		fx.Write("Two/build/Common.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../../Shared/Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
 		fx.Write("Two/App2/App2.csproj", Project.Replace("</Project>", "  <Import Project=\"../build/Common.props\" />\n</Project>"));
 		fx.Write("Two/App2/Uses.cs", "namespace App2;\n\npublic class FromTwo\n{\n\tpublic string Go() => Lib.Tool.Use();\n}\n");
+		fx.Write("Two/App2/Impl.cs", "namespace App2;\n\npublic class Impl : Lib.Base\n{\n\tpublic override string Name() => \"two\";\n}\n");
 		
 		fx.Write("Three/Three.slnx", "<Solution>\n  <Project Path=\"App3/App3.csproj\" />\n</Solution>\n");
 		fx.Write("Three/App3/App3.csproj", Referencing("../../Shared/Lib/Lib.csproj"));
@@ -120,8 +135,11 @@ static class AcrossSolutionsTests
 			}),
 			
 			// The search itself. Expected, each for the reason the fixture gives it:
-			//   - three lines, one per file: the line in the shared project is seen from all three
-			//     solutions searched and must be listed once;
+			//   - four lines, one per file: the line in the shared project is seen from every
+			//     solution searched and must be listed once;
+			//   - Wide is searched although nothing below its directory names the project or the
+			//     symbol: its solution file lists a project from Shared's directory that does both,
+			//     and the use in that project is in no other solution;
 			//   - Two is found although neither its solution file nor its project file names the
 			//     project: only the props file it imports does;
 			//   - Three holds the project and never writes the name, so it is not loaded;
@@ -139,26 +157,28 @@ static class AcrossSolutionsTests
 				var seenFromOne = Group("One/App/Uses.cs")?["solutions"]?.AsArray().Select(solution => Slashed(solution?.GetValue<string>())).ToArray() ?? [];
 				
 				return Verdict(
-					files.SequenceEqual(["One/App/Uses.cs", "Shared/Lib/Local.cs", "Two/App2/Uses.cs"])
-					&& answer?["total_references"]?.GetValue<int>() == 3
+					files.SequenceEqual(["One/App/Uses.cs", "Shared/Client/Wrap.cs", "Shared/Lib/Local.cs", "Two/App2/Uses.cs"])
+					&& answer?["total_references"]?.GetValue<int>() == 4
+					&& StateOf(answer, "Wide/Wide.slnx") == "searched"
+					&& (Group("Shared/Client/Wrap.cs")?["solutions"]?.AsArray().Select(solution => Slashed(solution?.GetValue<string>())) ?? []).SequenceEqual(["Wide/Wide.slnx"])
 					&& StateOf(answer, "Shared/Shared.slnx") == "searched" && StateOf(answer, "One/One.slnx") == "searched" && StateOf(answer, "Two/Two.slnx") == "searched"
 					&& StateOf(answer, "Three/Three.slnx") == "skipped" && (ReportOf(answer, "Three/Three.slnx")?["reason"]?.GetValue<string>() ?? "").Contains("no source file")
 					&& StateOf(answer, "Four/Four.slnx") == "skipped" && (ReportOf(answer, "Four/Four.slnx")?["reason"]?.GetValue<string>() ?? "").Contains("projectPath")
 					&& seenFromOne.SequenceEqual(["One/One.slnx"]) && Group("Shared/Lib/Local.cs")?["solutions"] is null,
-					$"expected three files, Shared, One and Two searched, Three and Four skipped with their reasons; got {answer?.ToJsonString() ?? "null"}", sw);
+					$"expected four files, Shared, One, Two and Wide searched, Three and Four skipped with their reasons; got {answer?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// What the search cost the cache. The server keeps two workspaces and held Shared: One
 			// found the free place and must be kept, so that a search cut short gets further when
-			// asked again; Two found none and must be gone again, and Shared, which the session
-			// works in, must not have been pushed out for either.
+			// asked again; Two and Wide found none and must be gone again, and Shared, which the
+			// session works in, must not have been pushed out for any of them.
 			new("across solutions: a solution loaded for the search is kept where there is room, and pushes nothing out", async () => {
 				
 				var sw     = Stopwatch.StartNew();
 				var loaded = await LoadedAsync();
 				
 				return Verdict(loaded.SequenceEqual(["One/One.slnx", "Shared/Shared.slnx"]),
-					$"expected One and Shared loaded and Two unloaded again; loaded: {string.Join(", ", loaded)}", sw);
+					$"expected One and Shared loaded, Two and Wide unloaded again; loaded: {string.Join(", ", loaded)}", sw);
 			}),
 			
 			// The report must say the same, per solution: an agent reads there why the second call
@@ -170,25 +190,29 @@ static class AcrossSolutionsTests
 				var files  = FilesOf(answer, "callers");
 				
 				return Verdict(
-					files.SequenceEqual(["One/App/Uses.cs", "Shared/Lib/Local.cs", "Two/App2/Uses.cs"])
+					files.SequenceEqual(["One/App/Uses.cs", "Shared/Client/Wrap.cs", "Shared/Lib/Local.cs", "Two/App2/Uses.cs"])
 					&& ReportOf(answer, "One/One.slnx")?["loaded"] is null
 					&& (ReportOf(answer, "Two/Two.slnx")?["loaded"]?.GetValue<string>() ?? "").Contains("unloaded again")
 					&& ReportOf(answer, "Two/Two.slnx")?["found"]?.GetValue<int>() == 2,
-					$"expected the callers of three files, One already loaded and Two loaded and unloaded again with two found; got {answer?.ToJsonString() ?? "null"}", sw);
+					$"expected the callers of four files, One already loaded and Two loaded and unloaded again with two found; got {answer?.ToJsonString() ?? "null"}", sw);
 			}),
 			
-			// Implementations go the same way, and the name decides which solutions are loaded:
-			// Two uses Tool and never writes IContract, so for this symbol it is skipped where it
-			// was searched for the other.
-			new("across solutions: implementations are found in the solutions that write the name", async () => {
+			// Implementations go the same way, with one more thing to get right. Two never writes
+			// IContract: its Impl derives from Base, which the shared project declares as an
+			// implementation. A search that loaded only the solutions writing the symbol's own name
+			// left Impl out, in an answer whose point is to be complete. Three writes none of the
+			// names and must still be skipped, or the filter would be off altogether.
+			new("across solutions: an implementation that derives from another one is found though it never writes the name", async () => {
 				
 				var sw     = Stopwatch.StartNew();
 				var answer = await Call("roslyn_find_implementations", new { symbolName = "IContract", allSolutions = true });
 				
 				string[] names = [..(answer?["implementations"]?.AsArray() ?? []).Select(entry => entry?["name"]?.GetValue<string>() ?? "")];
 				
-				return Verdict(names.SequenceEqual(["App.FromOne", "Lib.Local"]) && StateOf(answer, "One/One.slnx") == "searched" && StateOf(answer, "Two/Two.slnx") == "skipped",
-					$"expected App.FromOne and Lib.Local, One searched and Two skipped; got {answer?.ToJsonString() ?? "null"}", sw);
+				return Verdict(names.Contains("App.FromOne") && names.Contains("Lib.Local") && names.Contains("App2.Impl")
+					&& names.Distinct().Count() == names.Length
+					&& StateOf(answer, "Two/Two.slnx") == "searched" && StateOf(answer, "Three/Three.slnx") == "skipped",
+					$"expected App.FromOne, Lib.Local and App2.Impl, each once, Two searched and Three skipped; got {answer?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// A search that takes minutes must not look like a call that hangs. A client that asks

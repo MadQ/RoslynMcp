@@ -199,7 +199,13 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 		Func<ISymbol[], Solution, string, CancellationToken, Task<ImplementationEntry[]>> find,
 		string rootPath, int maxSeconds, IProgress<ProgressNotificationValue> progress, CancellationToken cancellationToken)
 	{
-		var across = await SearchOtherSolutionsAsync([symbol], solution, (same, other, token) => find(same, other, rootPath, token), maxSeconds, progress, cancellationToken);
+		// A type that derives from an implementation found here implements the symbol without
+		// writing its name, so the names of those types make a solution worth loading too. An
+		// override writes the method's own name. Not followed further: a type that derives from
+		// an implementation of another solution is found once that solution is searched.
+		var derivedFrom = symbol is INamedTypeSymbol ? here.Select(entry => SimpleName(entry.Name)) : null;
+		
+		var across = await SearchOtherSolutionsAsync([symbol], solution, (same, other, token) => find(same, other, rootPath, token), maxSeconds, progress, cancellationToken, derivedFrom);
 		
 		if(!across.Applied)
 			
@@ -212,6 +218,15 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 		];
 		
 		return (merged, across.ReportWith(here.Length), across.Note);
+	}
+	
+	// The name a type is written with, from its display name: 'Lib.Outer.Base<T>' is 'Base'.
+	static string SimpleName(string display)
+	{
+		var generic = display.IndexOf('<');
+		var plain   = generic < 0 ? display : display[..generic];
+		
+		return plain[(plain.LastIndexOf('.') + 1)..];
 	}
 	
 	// One page of an answer across solutions, which is not kept between calls: nothing watches a

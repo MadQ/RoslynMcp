@@ -16,7 +16,7 @@ internal abstract partial class RoslynMcpTool
 	
 	protected const string MaxSecondsDescription =
 		"With allSolutions: how many seconds the search across the other solutions may take before no further solution is started " +
-		"(1 to 600). A solution not reached is named in solutions[]; asking again gets further when the server kept what it loaded. Default: 60.";
+		"(1 to 600); the first is always started. A solution not reached is named in solutions[]; asking again gets further when the server kept what it loaded. Default: 60.";
 	
 	/// <summary>
 	///     The root the places of a call are reported against: the root of the set for a search
@@ -73,6 +73,13 @@ internal abstract partial class RoslynMcpTool
 		"A search across solutions has no page token: for the next places pass skip with the same arguments, which runs the search again " +
 		"(a solution the server kept loaded answers at once), or ask one solution alone with it as projectPath.";
 	
+	// Members the language calls without their name being written: foreach, await, using, a
+	// deconstruction, a collection initializer.
+	static readonly HashSet<string> CalledByPattern = new(StringComparer.Ordinal) {
+		"GetEnumerator", "GetAsyncEnumerator", "MoveNext", "MoveNextAsync", "Current", "GetAwaiter", "GetResult", "IsCompleted",
+		"Deconstruct", "Dispose", "DisposeAsync", "Add",
+	};
+	
 	// What the search of a solution that was started is given at least, whatever is left of the call's time.
 	static readonly TimeSpan StartedGrace = TimeSpan.FromSeconds(10);
 	
@@ -118,7 +125,14 @@ internal abstract partial class RoslynMcpTool
 	///         solution holds.
 	///     </para>
 	///     <para>
-	///         The time limit is looked at before each solution: a load is not interrupted, since
+	///         <paramref name="alsoNamed"/> are further names whose mention makes a solution worth
+	///         loading: for a search of implementations, the types the call's own solution found,
+	///         since a type that derives from one of them implements the symbol without writing
+	///         its name.
+	///     </para>
+	///     <para>
+	///         The time limit is looked at before each solution but the first, which is always
+	///         started, so that every call gets somewhere: a load is not interrupted, since
 	///         the design-time build it waits for takes no token. The search of a solution that
 	///         was started gets what is left of the time and ten seconds at least: a solution that
 	///         was loaded and then not searched was paid for with nothing to show, and where the
@@ -131,15 +145,20 @@ internal abstract partial class RoslynMcpTool
 		Func<ISymbol[], Solution, CancellationToken, Task<T[]>> search,
 		int maxSeconds,
 		IProgress<ProgressNotificationValue>? progress,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		IEnumerable<string>? alsoNamed = null)
 	{
+		// Said where the switch was set and did nothing inside a set: the places are reported
+		// against the set's root all the same (ReportRootFor).
+		const string RootNote = " Paths in this answer are relative to the root of the set.";
+		
 		if(workspace.SolutionSetRoot is not { } root || workspace.SolutionSetContext(root) is not { } set)
 			
 			return Across<T>.None("allSolutions applies in a session whose root holds several solutions; this one has a single workspace, which was searched.");
 		
 		if((CallLanding.Current?.Solution ?? home.FilePath) is not { } here)
 			
-			return Across<T>.None("allSolutions was not applied: the call was not answered from a solution of the set.");
+			return Across<T>.None("allSolutions was not applied: the call was not answered from a solution of the set." + RootNote);
 		
 		// What to look for elsewhere: the documentation id of each symbol, and the one project
 		// file all of them are declared in.
@@ -164,18 +183,24 @@ internal abstract partial class RoslynMcpTool
 				names.Add(name[..^"Attribute".Length]);
 		}
 		
-		// An operator, a conversion or an indexer is used without its name being written, so a
-		// search of the source for the name says nothing about where it is used.
+		if(alsoNamed is not null)
+			names.UnionWith(alsoNamed);
+		
+		// An operator, a conversion or an indexer is used without its name being written, and so
+		// is a member the language calls by pattern (foreach, await, using, a deconstruction, a
+		// collection initializer): a search of the source for the name says nothing about where
+		// such a symbol is used.
 		var unwritten = symbols.Any(symbol => symbol is IPropertySymbol { IsIndexer: true }
-			or IMethodSymbol { MethodKind: not (MethodKind.Ordinary or MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.ReducedExtension) });
+			or IMethodSymbol { MethodKind: not (MethodKind.Ordinary or MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.ReducedExtension) }
+			|| symbol is IMethodSymbol or IPropertySymbol && CalledByPattern.Contains(symbol.Name));
 		
 		if(ids.Count == 0)
 			
-			return Across<T>.None("allSolutions was not applied: the symbol is a local or a parameter, used in its own member only, or is declared in a referenced assembly and not in a project.");
+			return Across<T>.None("allSolutions was not applied: the symbol is a local or a parameter, used in its own member only, or is declared in a referenced assembly and not in a project." + RootNote);
 		
 		if(projects.Count > 1)
 			
-			return Across<T>.None("allSolutions was not applied: the symbols of this name are declared in several projects. Name one with containingType, or with filePath and line.");
+			return Across<T>.None("allSolutions was not applied: the symbols of this name are declared in several projects. Name one with containingType, or with filePath and line." + RootNote);
 		
 		var project = projects.First();
 		var named   = Path.GetFileName(project);
@@ -228,8 +253,15 @@ internal abstract partial class RoslynMcpTool
 			
 			foreach(var member in notLoaded) {
 				
-				var holds    = naming.Contains(member) || workspace.ProjectsListedBy(member).Contains(project, SecurityBoundary.PathComparer);
-				var mentions = mentioning.Contains(member);
+				var listed   = workspace.ProjectsListedBy(member);
+				var holds    = naming.Contains(member) || listed.Contains(project, SecurityBoundary.PathComparer);
+				
+				// The source of a solution was looked for below its directory. One that lists a
+				// project from elsewhere has source there too, which the scan gave to the solution
+				// above it, so for such a solution the scan proves nothing.
+				var below    = Path.GetDirectoryName(member)!;
+				var mentions = mentioning.Contains(member)
+					|| listed.Any(other => !SecurityBoundary.PathComparer.Equals(other, project) && !SecurityBoundary.StartsWithPath(other, below));
 				
 				// A scan that did not read everything proves no absence: the solution is searched.
 				// Nor does a name that source does not write.
@@ -237,9 +269,10 @@ internal abstract partial class RoslynMcpTool
 					toLoad.Add(member);
 				
 				else if(holds)
-					skipped.Add(new(Relative(member), "skipped") { Reason = $"its project files name {named}, but no source file of it mentions {asked}" });
+					// Not proof that it has no use: a use that does not write the name is not seen this way.
+					skipped.Add(new(Relative(member), "skipped") { Reason = $"its project files name {named}, but no source file of it writes {asked}; a use that does not write the name (a target-typed new(), a type derived from an implementation in a solution not searched) is not seen this way, so pass it as projectPath to be sure" });
 				
-				else if(mentions)
+				else if(mentioning.Contains(member))
 					skipped.Add(new(Relative(member), "skipped") { Reason = $"its source mentions {asked}, but neither its solution file nor a project, props or targets file of it names {named}; pass it as projectPath to search it" });
 			}
 			
@@ -257,7 +290,7 @@ internal abstract partial class RoslynMcpTool
 			var member = order[index];
 			var spent  = Stopwatch.GetElapsedTime(started);
 			
-			if(spent >= limit) {
+			if(index > 0 && spent >= limit) {
 				
 				foreach(var late in order[index..])
 					report.Add(new(Relative(late), "not reached") { Reason = $"the {limit.TotalSeconds:N0} seconds of maxSeconds ran out" });
@@ -280,8 +313,10 @@ internal abstract partial class RoslynMcpTool
 					_                                    => null,
 				};
 				
-				// A multi-targeted project is one project per framework: the first, as a search of one solution takes it.
-				if(borrowed.Solution.Projects.FirstOrDefault(candidate => candidate.FilePath is { } file && SecurityBoundary.PathComparer.Equals(Path.GetFullPath(file), project)) is not { } there) {
+				// A multi-targeted project is one project per framework.
+				Project[] there = [..borrowed.Solution.Projects.Where(candidate => candidate.FilePath is { } file && SecurityBoundary.PathComparer.Equals(Path.GetFullPath(file), project))];
+				
+				if(there.Length == 0) {
 					
 					report.Add(new(Relative(member), "skipped") { Loaded = how, Ms = Elapsed(began), Reason = $"it does not hold {named}" });
 					
@@ -290,20 +325,33 @@ internal abstract partial class RoslynMcpTool
 				
 				using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 				
-				var left = limit - Stopwatch.GetElapsedTime(started);
+				var left    = limit - Stopwatch.GetElapsedTime(started);
+				var granted = left > StartedGrace ? left : StartedGrace;
 				
-				timed.CancelAfter(left > StartedGrace ? left : StartedGrace);
+				timed.CancelAfter(granted);
 				
 				try {
 					
-					if(await there.GetCompilationAsync(timed.Token) is not { } compilation) {
-						
-						report.Add(new(Relative(member), "failed") { Loaded = how, Ms = Elapsed(began), Reason = $"{named} has no compilation there" });
-						
-						continue;
-					}
+					// The first framework that has the symbol: one declared inside #if is in some and
+					// not in others. Only what the project itself declares counts: a referenced
+					// assembly can declare a type of the same full name (an older package of the
+					// library beside the project), and its uses are another symbol's.
+					ISymbol[] same = [];
 					
-					ISymbol[] same = [..ids.SelectMany(id => DocumentationCommentId.GetSymbolsForDeclarationId(id, compilation)).Distinct<ISymbol>(SymbolEqualityComparer.Default)];
+					foreach(var candidate in there) {
+						
+						if(await candidate.GetCompilationAsync(timed.Token) is not { } compilation)
+							continue;
+						
+						same = [..
+							ids.SelectMany(id => DocumentationCommentId.GetSymbolsForDeclarationId(id, compilation))
+								.Where(symbol => SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly))
+								.Distinct<ISymbol>(SymbolEqualityComparer.Default)
+						];
+						
+						if(same.Length > 0)
+							break;
+					}
 					
 					if(same.Length == 0) {
 						
@@ -325,7 +373,7 @@ internal abstract partial class RoslynMcpTool
 				}
 				catch(OperationCanceledException) when(!cancellationToken.IsCancellationRequested) {
 					
-					report.Add(new(Relative(member), "not reached") { Loaded = how, Ms = Elapsed(began), Reason = $"the {limit.TotalSeconds:N0} seconds of maxSeconds ran out, and its search took more than the {StartedGrace.TotalSeconds:N0} seconds a started one is given" });
+					report.Add(new(Relative(member), "not reached") { Loaded = how, Ms = Elapsed(began), Reason = $"its search was stopped after the {granted.TotalSeconds:N0} seconds that were left for it (what remained of maxSeconds, and {StartedGrace.TotalSeconds:N0} seconds at least)" });
 				}
 			}
 			catch(Exception ex) when(ex is not OperationCanceledException && !IsFatal(ex)) {
@@ -353,9 +401,11 @@ internal abstract partial class RoslynMcpTool
 	///     shared project in through a <c>ProjectReference</c>, in its project file or behind a
 	///     props file, does not list it (#551).
 	///     <para>
-	///         Followed by name: a file that names the project hands its own name on when it is a
-	///         props or targets file, three times at most, so a project that imports
-	///         <c>Shared.props</c>, which references the project, counts. A
+	///         Followed by name: a file that names the project hands its own name on, eight times
+	///         at most, so a project that imports <c>Shared.props</c>, which references the
+	///         project, counts, and so does a project that references a project that references
+	///         it. A solution counts for a project file that lies below it and for one it lists
+	///         from elsewhere. A
 	///         <c>Directory.Build.props</c>, <c>Directory.Build.targets</c> or
 	///         <c>Directory.Packages.props</c> is imported by no name, so one that names the
 	///         project counts for every solution at or below its directory. A name in a comment
@@ -393,6 +443,12 @@ internal abstract partial class RoslynMcpTool
 				try {
 					files.Add((file, FileReader.ReadAllText(file, FileReader.ConfigLimit)));
 				}
+				catch(FileTooLargeException) {
+					
+					// Not a file a person wrote references into, and not counted as unread: one such
+					// file under the root would put every answer in doubt, and so every solution
+					// that mentions a name would be loaded, for good.
+				}
 				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 					unread++;
 				}
@@ -409,7 +465,7 @@ internal abstract partial class RoslynMcpTool
 		var naming    = new HashSet<string>(SecurityBoundary.PathComparer);
 		var solutions = new HashSet<string>(SecurityBoundary.PathComparer);
 		
-		for(var round = 0; round < 3; round++) {
+		for(var round = 0; round < 8; round++) {
 			
 			var handedOn = false;
 			
@@ -426,6 +482,9 @@ internal abstract partial class RoslynMcpTool
 					
 					if(SolutionSet.Above(path, root, rules, out _) is { } above)
 						solutions.Add(Path.GetFullPath(above));
+					
+					// A project that references this one holds the shared project through it.
+					handedOn |= carriers.Add(name);
 				}
 				else if(name.StartsWith("Directory.", StringComparison.OrdinalIgnoreCase)) {
 					
@@ -442,6 +501,12 @@ internal abstract partial class RoslynMcpTool
 			if(!handedOn)
 				break;
 		}
+		
+		// A solution can list a project that lies in another solution's directory, and is then
+		// not the one above it: it holds whatever that project names all the same.
+		foreach(var member in workspace.SolutionSetMembers())
+			if(workspace.ProjectsListedBy(member).Any(naming.Contains))
+				solutions.Add(member);
 		
 		return (solutions, cut);
 	}
