@@ -1125,7 +1125,7 @@ internal static class CodeFixTests
 		
 
 		// Roslyn's IDE analyzers run with the code fixes (#389): an unnecessary using is IDE0005,
-		// reported hidden, so the diagnostics tool shows it only at severity 'hidden', and Roslyn's own
+		// reported hidden, so the diagnostics tool shows it only when severity lists 'hidden', and Roslyn's own
 		// fixer removes it. An MSBuild fixture: the using must resolve for it to be unnecessary rather
 		// than unknown.
 		async Task<(bool pass, string msg)> RunIdeAnalyzerFixOffered()

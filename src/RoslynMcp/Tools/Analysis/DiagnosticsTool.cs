@@ -37,7 +37,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		"Covers C# type/symbol errors by default; set includeAnalyzers: true to also run the project's " +
 		"analyzer references and Roslyn's IDE analyzers (IDE0xxx: unnecessary usings, unused values, code style) and include " +
 		"their diagnostics — slower; analyzer assemblies are shadow-copied before loading, so the originals are never locked. " +
-		"IDE diagnostics are mostly info or hidden, so pass severity 'info' or 'hidden' to list them; " +
+		"IDE diagnostics are mostly info or hidden, so pass severity 'info, hidden' (or 'all') to list them; " +
 		"roslyn_preview_code_fix then fixes them by id. " +
 		"For NuGet restore failures, MSBuild target errors, or " +
 		"source generator issues, use roslyn_build_project instead.")]
@@ -45,7 +45,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional relative file path to scope results, e.g. 'Core/Foo.cs'. Omit to check all files in the project. A path that names no file in the compilation is an error, never an empty (clean) result.")] string? filePath = null,
-		[Description("Filter by severity: 'errors', 'warnings', 'all' (errors and warnings — the default), 'info' (info and above), or 'hidden' (everything, the IDE analyzers' hidden findings included).")] string? severity = null,
+		[Description("Which severities to list, comma-separated: 'error', 'warning', 'info' (also 'message'), 'hidden', or 'all' for every level, e.g. 'warning, info'. Each word is that level only. Default: errors and warnings. The answer's error and warning counts are the project's whatever is listed.")] string? severity = null,
 		[Description("Number of items to skip. Default: 0.")] int skip = 0,
 		[Description("Maximum items to return (default 50, max 200). Pass 0 to return only the summary counts — a fast way to check if there are any errors without retrieving the findings. When take: 0, files is absent from the response (not an empty array).")] int take = 50,
 		[Description(PageTokenDescription)] string? page_token = null,
@@ -53,7 +53,13 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 	{
 		// Every argument that decides the result is in here, the project among them: together with
 		// the tool's name and the file they are what a cached result set is found again by.
-		using var scope = BeginTool("roslyn_get_diagnostics", filePath, new { projectPath, severity, skip, take, includeAnalyzers });
+		// The severity as one spelling of its levels, so that 'warning, error' and 'errors,warnings'
+		// are one query to the cache.
+		using var scope = BeginTool("roslyn_get_diagnostics", filePath, new { projectPath, severity = SeverityKey(severity), skip, take, includeAnalyzers });
+		
+		if(!TryParseSeverities(severity, out var levels, out var severityError))
+			
+			return scope.Error(new ErrorResult(severityError));
 		
 		// A later page of a query whose result is still cached is cut from it (#435). The token
 		// used to be a bare position, and every page computed the whole result again to skip
@@ -180,7 +186,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			
 			if(includeAnalyzers && project is not null) {
 				
-				var (analyzerDiags, note, missing) = await RunAnalyzersAsync(project, compilation, severity, cancellationToken);
+				var (analyzerDiags, note, missing) = await RunAnalyzersAsync(project, compilation, severity, levels, cancellationToken);
 				
 				missingReferences.UnionWith(missing);
 				
@@ -212,9 +218,16 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// Deduplicate by identity tuple — multi-TFM workspaces can surface the same
 		// diagnostic from duplicate document entries across target frameworks. One with no
 		// place in a file is one per project: the same missing reference in two projects is two.
-		var filtered = diagnostics
-			.Where(GetSeverityFilter(severity))
+		var found = diagnostics
 			.DistinctBy(d => (d.Severity, d.Id, d.Location.SourceTree?.FilePath, d.Location.GetLineSpan().StartLinePosition.Line, d.Location.GetLineSpan().StartLinePosition.Character, d.GetMessage(), unlocated.GetValueOrDefault(d)))
+			.ToArray()
+		;
+		
+		// What is listed is what was asked for; the counts are the project's (#579). Counted after
+		// the filter, 'warnings' answered "0 errors" for a project with fourteen, and an agent took
+		// that for the project's.
+		var filtered = found
+			.Where(d => levels.Contains(d.Severity))
 			.OrderByDescending(d => d.Severity)
 			.ThenBy(d => d.Location.SourceTree?.FilePath)
 			.ThenBy(d => d.Location.GetLineSpan().StartLinePosition.Line)
@@ -224,14 +237,18 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			.ToArray()
 		;
 		
-		var errorCount   = Array.FindAll(filtered, d => d.Severity == DiagnosticSeverity.Error).Length;
-		var warningCount = Array.FindAll(filtered, d => d.Severity == DiagnosticSeverity.Warning).Length;
+		var errorCount   = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Error).Length;
+		var warningCount = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Warning).Length;
 		var total        = filtered.Length;
 		
 		var summary = errorCount == 0 && warningCount == 0
 			? "0 errors, 0 warnings"
 			: $"{errorCount} error(s), {warningCount} warning(s)"
 		;
+		
+		// What is listed, where it is not the default: the counts above are not what the list holds.
+		if(!levels.SetEquals(DefaultLevels))
+			summary += $"; listing {Describe(levels)}: {total}";
 
 		// Detect transient workspace-load noise: flood of type-resolution failures across many files.
 		// Full-project queries only — a file-scoped query hitting the same pattern is plausibly real
@@ -274,7 +291,8 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		}
 		else if(filePath is null && errorCount >= workspaceLoadMinErrors) {
 
-			var errorsOnly    = Array.FindAll(filtered, d => d.Severity == DiagnosticSeverity.Error);
+			// Over every error, whatever is listed: the guess is about the workspace, not the page.
+			var errorsOnly    = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Error);
 			var loadCodeCount = Array.FindAll(errorsOnly, d => workspaceLoadCodes.Contains(d.Id)).Length;
 			var distinctFiles = errorsOnly.Select(d => d.Location.SourceTree?.FilePath).Distinct().Count();
 
@@ -323,7 +341,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		
 		// The whole result, in the shape it is returned in, so that a later page costs a slice of
 		// it. Every page of the query carries the counts, the hint and the load findings of this
-		// run: they are about the result as a whole, not about the page. At severity 'hidden'
+		// run: they are about the result as a whole, not about the page. With every level listed
 		// with analyzers on a solution this is the largest set any tool keeps, some tens of
 		// thousands of small records; the cache holds fifty sets at most and lets one go a
 		// minute after its last page was asked for. The shape below keeps strings and counts,
@@ -362,15 +380,11 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 	}
 	
 	/// <summary>
-	///     Runs the project's analyzer references and Roslyn's IDE analyzers (<see cref="CodeActionHost.AnalyzersFor"/>,
-	///     #389) over the compilation via CompilationWithAnalyzers.GetAnalysisResultAsync — the
-	///     non-deprecated entry point. Analyzer failures must never break compiler diagnostics: any
-	///     error (misbehaving analyzer, unresolved analyzer reference) degrades to compiler-only output
-	///     with an explanatory note. Assemblies load through <see cref="ShadowCopyAnalyzerLoader"/> so
-	///     the analyzed project's outputs are never locked. The IDE analyzers report mostly at info and
-	///     hidden, so a default severity filter hides their output; the note says how to see it.
+	///     Runs the project's analyzers and Roslyn's IDE analyzers over the compilation. Their findings are
+	///     mostly info or hidden; where the levels asked for leave some of them out, the note says how many
+	///     and how to list them (#579).
 	/// </summary>
-	private async Task<(Diagnostic[] Diagnostics, string? Note, ImmutableArray<string> Missing)> RunAnalyzersAsync(Project project, Compilation compilation, string? severity, CancellationToken cancellationToken)
+	private async Task<(Diagnostic[] Diagnostics, string? Note, ImmutableArray<string> Missing)> RunAnalyzersAsync(Project project, Compilation compilation, string? severity, HashSet<DiagnosticSeverity> levels, CancellationToken cancellationToken)
 	{
 		// The references that were not found are the caller's to report, once for all the targets it
 		// runs, and whatever becomes of the run itself: a failed run must not hide them.
@@ -398,13 +412,25 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				.GetAnalysisResultAsync(cancellationToken)
 			;
 			
-			var showsIdeOutput = severity?.ToLowerInvariant() is "info" or "hidden";
-			var note = set.BuiltIn > 0 && !showsIdeOutput
-				? $"Roslyn's IDE analyzers ran ({set.BuiltIn}, beside {set.FromProject} from the project's analyzer references); their findings are mostly info or hidden, which severity '{severity ?? "all"}' leaves out — pass severity 'info' or 'hidden' to list them."
+			Diagnostic[] diagnostics = [..result.GetAllDiagnostics()];
+			
+			// The info and hidden findings a list without those levels leaves out, counted: a list that
+			// is partial must say so, or it reads as complete. With 'hidden' meaning hidden only, an
+			// agent told to pass it for the IDE findings would otherwise lose the info ones unseen.
+			var leftOut = new[] { DiagnosticSeverity.Info, DiagnosticSeverity.Hidden }
+				.Where(level => !levels.Contains(level))
+				.Select(level => (Level: level, Count: diagnostics.Count(diagnostic => diagnostic.Severity == level)))
+				.Where(left => left.Count > 0)
+				.Select(left => $"{left.Count} {Describe([left.Level])}")
+				.ToArray()
+			;
+			
+			var note = leftOut.Length > 0
+				? $"The analyzers also reported {string.Join(" and ", leftOut)} finding(s), which severity '{severity ?? "error, warning"}' leaves out: add those levels to the list (e.g. 'error, warning, info, hidden'), or pass 'all'."
 				: null
 			;
 			
-			return ([..result.GetAllDiagnostics()], note, missing);
+			return (diagnostics, note, missing);
 		}
 		catch(Exception ex) when(ex is not OperationCanceledException) {
 			
@@ -412,6 +438,71 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			
 			return ([], $"Analyzer execution failed ({ex.GetType().Name}) — showing compiler diagnostics only.", missing);
 		}
+	}
+
+	// Errors and warnings: what is listed when no severity is given.
+	static readonly DiagnosticSeverity[] DefaultLevels = [DiagnosticSeverity.Error, DiagnosticSeverity.Warning];
+
+	/// <summary>
+	///     The levels a severity names (#579): a comma-separated list of 'error', 'warning', 'info' (or
+	///     'message'), 'hidden' and 'all', singular or plural, each that level only. Three of the words
+	///     used to be thresholds ('info' was info and above, 'hidden' everything), which a list cannot
+	///     combine; each is now what it says, and 'all' is every level. Nothing given is the default.
+	/// </summary>
+	static bool TryParseSeverities(string? severity, out HashSet<DiagnosticSeverity> levels, [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? error)
+	{
+		levels = [..DefaultLevels];
+		error  = null;
+		
+		var words = (severity ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+		
+		if(words.Length == 0)
+			
+			return true;
+		
+		levels.Clear();
+		
+		foreach(var word in words) {
+			
+			switch(word.ToLowerInvariant()) {
+				
+				case "error" or "errors":                     levels.Add(DiagnosticSeverity.Error);   break;
+				case "warning" or "warnings":                 levels.Add(DiagnosticSeverity.Warning); break;
+				case "info" or "infos" or "message" or "messages": levels.Add(DiagnosticSeverity.Info);    break;
+				case "hidden":                                levels.Add(DiagnosticSeverity.Hidden);  break;
+				
+				case "all":
+					levels.UnionWith([DiagnosticSeverity.Error, DiagnosticSeverity.Warning, DiagnosticSeverity.Info, DiagnosticSeverity.Hidden]);
+					break;
+				
+				default:
+					error = $"Unknown severity '{word}'. Accepted: 'error', 'warning', 'info' (also 'message'), 'hidden' and 'all', each that level only; several are separated by commas, e.g. 'warning, info'.";
+					
+					return false;
+			}
+		}
+		
+		return true;
+	}
+
+	// One spelling of what a severity names, for the cache: the levels from most severe down, or the
+	// argument as it was when it names none, which then answers with its error.
+	static string? SeverityKey(string? severity)
+		=> TryParseSeverities(severity, out var levels, out _) ? string.Join(",", levels.OrderByDescending(level => level)) : severity
+	;
+
+	// The levels in words, most severe first: "warnings and info".
+	static string Describe(IEnumerable<DiagnosticSeverity> levels)
+	{
+		string[] words = [..levels.OrderByDescending(level => level).Select(level => level switch {
+			
+			DiagnosticSeverity.Error   => "errors",
+			DiagnosticSeverity.Warning => "warnings",
+			DiagnosticSeverity.Info    => "info",
+			_                          => "hidden",
+		})];
+		
+		return words.Length == 4 ? "every level" : words.Length == 1 ? words[0] : string.Join(", ", words[..^1]) + " and " + words[^1];
 	}
 	
 	// Roslyn answers an analyzer reference whose file is missing with no analyzers and no word, so a
