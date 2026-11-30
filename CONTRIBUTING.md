@@ -16,6 +16,21 @@ By contributing, you're helping AI agents work better with C# code. That's worth
 
 ---
 
+## Your First Pull Request
+
+The short path. Everything after this section is detail you can look up when you need it.
+
+1. **Pick something.** Issues labelled [`good first issue`](https://github.com/MadQ/RoslynMcp/labels/good%20first%20issue) are small and self-contained; [`help wanted`](https://github.com/MadQ/RoslynMcp/labels/help%20wanted) are larger. A typo or a clearer tool description needs no issue. For anything bigger, comment on the issue first, so two people do not build the same thing.
+2. **Fork, and branch from `dev`**: `feat/issue-NNN-short-name`, or `fix/…` / `docs/…`.
+3. **Make the change, in your own style.** Keep the style of the code around a small edit; new code is formatted as you like (see [Code Style Guidelines](#code-style-guidelines)).
+4. **Run the tests your change touches**, not the whole suite: `dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --list` names the groups, and `-- --quiet --only "group name"` runs one. A new tool or behaviour gets a test in its group.
+5. **Add a line to `CHANGELOG.md`** under `[Unreleased]`, saying what changed for a user.
+6. **Open a pull request against `dev`.** CI runs the full test suite on Linux for every pull request, so you do not need a full local run. The maintainer reviews and merges.
+
+What you can skip: the per-issue loop, the review loops and the git rules in `AGENTS.md` are the maintainer's own workflow and that of the maintainer's agents. If you work with an AI agent, do point it at `AGENTS.md`: its tool rules (the `roslyn_*` tools for C#, never a shell build or grep) are written for it.
+
+---
+
 ## How to Contribute
 
 ### Reporting Issues
