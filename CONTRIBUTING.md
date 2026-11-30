@@ -178,12 +178,17 @@ There is no project-wide formatting standard, and no style script or linter enfo
        [Description("...")]
        public object MyToolMethod(
            [Description("...")] string parameter,
-           [Description(ProjectPathDescription)] string projectPath)
+           [Description(OptionalProjectPathDescription)] string? projectPath = null)
        {
            using var scope = BeginTool("roslyn_my_tool", parameter);
 
+           // An omitted projectPath becomes the session's default workspace (see AGENTS.md
+           // § Parameter Conventions for the overloads that find a project by file or by symbol).
+           if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
+               return scope.Error(projectError);
+
            if(!TryGetCompilation(projectPath, out var compilation, out var error))
-return scope.Error(error!);
+               return scope.Error(error!);
 
            // Use Roslyn APIs here
            // Typed result records are preferred over anonymous objects
