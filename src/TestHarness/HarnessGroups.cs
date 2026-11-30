@@ -41,6 +41,7 @@ static class HarnessGroups
 		Group("Annotate Source",                           g => AnnotateSourceTests.Build(g.Ctx)),
 		Group("Code Generation Tools",                     g => CodeGenerationTests.Build(g.Ctx)),
 		Group("File Content Tools",                        g => FileContentTests.Build(g.Ctx)),
+		Group("Solution Load",                             g => SolutionLoadTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Bounded Reads",                             g => BoundedReadTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Code Fix Tools",                            g => CodeFixTests.Build(g.Ctx)),
 		Group("Code Refactorings",                         g => CodeRefactoringTests.Build(g.Ctx)),
