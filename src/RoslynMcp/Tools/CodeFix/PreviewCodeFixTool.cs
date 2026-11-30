@@ -56,7 +56,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		if(!TryResolveFileContext(projectPath, out var rootPath, out var boundary, out var resolveError))
 			
 			return scope.Error(resolveError);
-		var fullPath = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
+		var fullPath = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 		
 		if(ambiguousFile is not null)
 			return scope.Error(ambiguousFile);

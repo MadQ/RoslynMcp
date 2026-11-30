@@ -73,17 +73,20 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 				
 				return resolveError;
 			
-			absolutePath = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
+			// Resolved as for an edit: what the list answers are tokens that restore a file, and a
+			// file that only shares the path's name is not the one meant (#575). That answer counts
+			// as no file, so that a deleted file still lists its own history below.
+			absolutePath = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 			
-			// Without a path the list is every file's: an ambiguous one must not widen it to that.
-			if(ambiguousFile is not null)
+			// Without a path the list is every file's: an ambiguous one must not widen it to that,
+			// and one the boundary refuses is said to be outside the workspace (#575).
+			if(ambiguousFile is { Error: not NamedElsewhere })
 				
 				return ambiguousFile;
 			
-			// Nor a path that resolves to no file: one deleted since its backups were taken, or one
-			// the boundary refuses, which no longer falls back to a file of its name (#574). It is
-			// taken as written, against the root, so a deleted file still lists its own history and
-			// any other path lists none.
+			// Nor a path that resolves to no file, such as one deleted since its backups were taken.
+			// It is taken as written, against the root, so a deleted file still lists its own history
+			// and any other path lists none.
 			if(absolutePath is null) {
 				
 				try {
@@ -98,9 +101,9 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 				// above only while it exists, and its backups are kept under the full path it had.
 				// When the path as written has none, the stored paths are matched by the end of the
 				// path, as the lookup matches files; a bare name is matched that way too. Not by the
-				// name alone, which would answer a mistyped directory with another file, and not for
-				// a path the boundary refuses, which the lookup answers with no file either: a list
-				// for it would name another file's history, and its tokens restore that file. One
+				// name alone, which would answer a mistyped directory with another file, and never for
+				// a path the boundary refuses, which the lookup has already refused: a list for it
+				// would name another file's history, and its tokens restore that file. One
 				// match is the answer, several are named, and the list never widens past one file.
 				if(!Path.IsPathRooted(filePath) && boundary.IsPathAllowed(absolutePath)) {
 					

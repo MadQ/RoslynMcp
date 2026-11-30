@@ -143,6 +143,14 @@ static class LocalHistoryTests
 					new { action = "list", filePath = "wrong/deep-gone.txt", projectPath = fx.Csproj },
 					data => data?["count"]?.GetValue<int>() == 0)),
 			
+			// The same for a file that exists, history.txt at the root: the file lookup answers a
+			// read of wrong/history.txt with it, and the history list took that answer (#575).
+			new("roslyn_local_history: a mistyped directory lists no history of an existing file of its name",
+				() => ctx.RunTestAsync(
+					"roslyn_local_history",
+					new { action = "list", filePath = "wrong/history.txt", projectPath = fx.Csproj },
+					data => data?["count"]?.GetValue<int>() == 0)),
+			
 			new("roslyn_local_history: preview backup token",
 				() => ctx.RunTestAsync(
 					"roslyn_local_history",

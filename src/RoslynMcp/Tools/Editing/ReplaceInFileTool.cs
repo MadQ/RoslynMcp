@@ -70,7 +70,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			
 			return scope.Error(resolveError);
 		
-		var fullPath = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
+		var fullPath = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 		
 		if(ambiguousFile is not null)
 			

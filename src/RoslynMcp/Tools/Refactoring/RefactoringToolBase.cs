@@ -53,7 +53,7 @@ internal abstract class RefactoringToolBase : RoslynMcpTool
 		if(!TryResolveFileContext(projectPath, out var rootPath, out var boundary, out var resolveError))
 			return (null, resolveError);
 		
-		var fullPath = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
+		var fullPath = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 		
 		if(ambiguousFile is not null)
 			return (null, ambiguousFile);

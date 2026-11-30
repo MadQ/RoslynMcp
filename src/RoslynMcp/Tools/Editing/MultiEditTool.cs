@@ -140,12 +140,12 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				continue;
 			}
 			
-			var fullPath = ResolveFilePath(edit.FilePath, rootPath, boundary, out var ambiguousFile);
+			var fullPath = ResolveFilePath(edit.FilePath, rootPath, boundary, PathUse.Edit, out var pathFailure);
 			
 			if(fullPath is null) {
 				
-				outcomes[index] = ambiguousFile is not null
-					? Failed(ambiguousFile.Message ?? "ambiguous_file", ambiguousFile)
+				outcomes[index] = pathFailure is not null
+					? Failed(pathFailure.Message ?? pathFailure.Error ?? "path not resolved", pathFailure)
 					: Failed($"File not found: {edit.FilePath}", null);
 				continue;
 			}
