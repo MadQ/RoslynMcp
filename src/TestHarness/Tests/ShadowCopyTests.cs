@@ -97,13 +97,12 @@ internal static partial class ShadowCopyTests
 			return info?["code_actions"]?["sources"]?.AsArray().FirstOrDefault(IsFixtureSource);
 		}
 		
-		// How many analyzers the project's references gave, which the diagnostics note states.
+		// How many analyzers the project's references gave, which the diagnostics answer states.
 		static async Task<int> ProjectAnalyzersAsync(TestContext server, FixtureProject fixture)
 		{
 			var diagnostics = await server.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = fixture.Csproj, includeAnalyzers = true, take = 0 });
-			var match       = ProjectAnalyzerCount().Match(diagnostics?["hint"]?.GetValue<string>() ?? string.Empty);
 			
-			return match.Success ? int.Parse(match.Groups[1].Value) : -1;
+			return diagnostics?["analyzers_run"]?["from_project"]?.GetValue<int>() ?? -1;
 		}
 		
 		// A source without a problem comes from roslyn_info, which leaves an empty problem list out.
@@ -930,7 +929,4 @@ internal static partial class ShadowCopyTests
 				return false;
 			}
 		};
-	
-	[GeneratedRegex(@"beside (\d+) from the project's analyzer references")]
-	private static partial Regex ProjectAnalyzerCount();
 }

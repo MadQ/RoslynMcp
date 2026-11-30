@@ -49,7 +49,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		[Description("Number of items to skip. Default: 0.")] int skip = 0,
 		[Description("Maximum items to return (default 50, max 200). Pass 0 to return only the summary counts — a fast way to check if there are any errors without retrieving the findings. When take: 0, files is absent from the response (not an empty array).")] int take = 50,
 		[Description(PageTokenDescription)] string? page_token = null,
-		[Description("When true, also runs the project's analyzer references (NuGet + project analyzers) and Roslyn's IDE analyzers via CompilationWithAnalyzers and includes their diagnostics. Slower than compiler-only; assemblies are shadow-copied so the originals are never locked. IDE findings are mostly info or hidden: see severity. Default: false.")] bool includeAnalyzers = false)
+		[Description("When true, also runs the project's analyzer references (NuGet + project analyzers) and Roslyn's IDE analyzers via CompilationWithAnalyzers and includes their diagnostics. Slower than compiler-only; assemblies are shadow-copied so the originals are never locked. IDE findings are mostly info or hidden: see severity. The answer's analyzers_run counts the analyzers that ran: Roslyn's own (built_in) and the ones the project's analyzer references gave (from_project). Default: false.")] bool includeAnalyzers = false)
 	{
 		// Every argument that decides the result is in here, the project among them: together with
 		// the tool's name and the file they are what a cached result set is found again by.
@@ -132,6 +132,9 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		
 		// The analyzer references not found, over every target analyzed (#424).
 		var missingReferences = new HashSet<string>(SecurityBoundary.PathComparer);
+		
+		// The analyzers that ran, per project file: the targets of a multi-targeted project run one set.
+		var analyzerSets = new Dictionary<string, AnalyzerSet>(SecurityBoundary.PathComparer);
 		var fileFound   = false;
 		
 		// Each item names its project where the path stands for more than one (#296): the same
@@ -186,9 +189,12 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			
 			if(includeAnalyzers && project is not null) {
 				
-				var (analyzerDiags, note, missing) = await RunAnalyzersAsync(project, compilation, cancellationToken);
+				var (analyzerDiags, note, missing, ran) = await RunAnalyzersAsync(project, compilation, cancellationToken);
 				
 				missingReferences.UnionWith(missing);
+				
+				if(ran is not null)
+					analyzerSets[project.FilePath ?? project.Name] = ran;
 				
 				// Across several compilations a note is about one of them: "no analyzer references"
 				// for one project is not that no analyzer ran.
@@ -328,6 +334,12 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		if(analyzerNote is not null)
 			hint = hint is null ? analyzerNote : $"{analyzerNote} {hint}";
 		
+		// How many analyzers ran, and how many of them the project's references gave: a clean answer
+		// from a run in which the project's own analyzers did not load reads like one from a run with
+		// them, and Roslyn says nothing (#421). A note used to carry the two counts and went with #579.
+		var analyzersRun = analyzerSets.Count == 0 ? null
+			: new AnalyzersRun(analyzerSets.Values.Sum(set => set.BuiltIn), analyzerSets.Values.Sum(set => set.FromProject));
+		
 		// take: 0 fast path — return counts only. items is null (not []) to distinguish
 		// "not requested" from "requested but empty".
 		if(countOnly)
@@ -344,7 +356,8 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				General: null,
 				possibleLoadIssue,
 				loadWarnings) {
-					Hint = hint
+					Hint = hint,
+					AnalyzersRun = analyzersRun
 				}
 			);
 		
@@ -369,7 +382,8 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				DiagnosticPlace.General(page.Items),
 				possibleLoadIssue,
 				loadWarnings) {
-					Hint = hint
+					Hint = hint,
+					AnalyzersRun = analyzersRun
 				}
 		;
 		
@@ -392,7 +406,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 	///     Runs the project's analyzers and Roslyn's IDE analyzers over the compilation. Their findings are
 	///     mostly info or hidden; the caller counts the ones the levels asked for leave out (#579).
 	/// </summary>
-	private async Task<(Diagnostic[] Diagnostics, string? Note, ImmutableArray<string> Missing)> RunAnalyzersAsync(Project project, Compilation compilation, CancellationToken cancellationToken)
+	private async Task<(Diagnostic[] Diagnostics, string? Note, ImmutableArray<string> Missing, AnalyzerSet? Ran)> RunAnalyzersAsync(Project project, Compilation compilation, CancellationToken cancellationToken)
 	{
 		// The references that were not found are the caller's to report, once for all the targets it
 		// runs, and whatever becomes of the run itself: a failed run must not hide them.
@@ -408,7 +422,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				
 				return ([], missing.IsEmpty
 					? "includeAnalyzers was requested, but the project has no analyzer references, and Roslyn's IDE analyzers are turned off for it (codeActions)."
-					: "No analyzer ran: the project's analyzer references were not found, and Roslyn's IDE analyzers are turned off for it (codeActions).", missing);
+					: "No analyzer ran: the project's analyzer references were not found, and Roslyn's IDE analyzers are turned off for it (codeActions).", missing, null);
 			
 			var options = new CompilationWithAnalyzersOptions(
 				project.AnalyzerOptions,
@@ -420,13 +434,13 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				.GetAnalysisResultAsync(cancellationToken)
 			;
 			
-			return ([..result.GetAllDiagnostics()], null, missing);
+			return ([..result.GetAllDiagnostics()], null, missing, set);
 		}
 		catch(Exception ex) when(ex is not OperationCanceledException) {
 			
 			logger.LogError("Diagnostics", $"Analyzer run failed: {ex.GetType().Name}: {ex.Message}");
 			
-			return ([], $"Analyzer execution failed ({ex.GetType().Name}) — showing compiler diagnostics only.", missing);
+			return ([], $"Analyzer execution failed ({ex.GetType().Name}) — showing compiler diagnostics only.", missing, null);
 		}
 	}
 
