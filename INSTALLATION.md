@@ -462,6 +462,8 @@ RoslynMcp.exe [root] [options]
 | `--vs-version` | Pin the Visual Studio version used to load legacy (.NET Framework) projects: `17`, `17.14`, or a vswhere range like `[17.0,18.0)`. Steers Roslyn's MSBuild BuildHost in every mode except `adhoc`; `--msbuild-path` still wins. Also settable per project as `vsVersion` in `.madq_roslynmcp.json`. See [Pinning the Visual Studio Version](docs/reference/WORKSPACE_MODES.md#pinning-the-visual-studio-version). |
 | `--elicit` | On an ambiguous symbol match, ask the user to pick interactively (MCP elicitation) instead of returning a structured candidate list. Opt-in; requires client elicitation support. Default: off. |
 | `--no-buildhost-pin` | Disable pinning Roslyn's out-of-process MSBuild BuildHost to the Visual Studio instance the server resolved. By default, when a VS instance is used, the server sets `VSINSTALLDIR`/`VSCMD_VER` so the BuildHost selects that same instance instead of the newest installed one (which may be an incompatible preview that crashes on load). Pass this flag to let the BuildHost pick on its own. |
+| `--code-actions <on\|off>` | Roslyn's code refactorings and code fixes: the `roslyn_list_refactorings` / `roslyn_preview_refactoring` / `roslyn_apply_refactoring` tools and the fixers of `roslyn_preview_code_fix` other than the server's bundled ones. Default: on, unless a config file turns them off (`codeActions.enabled`). |
+| `--trust-project-providers` | Let a committed `.madq_roslynmcp.json` load code-action provider assemblies by path. That is third-party code from a checkout, so it is off by default. Package entries need no trust: they resolve from the local NuGet cache only. |
 | `-v`, `--version` | Print the server version and exit. |
 | `-h`, `--help` | Show CLI help and exit. |
 
@@ -488,6 +490,9 @@ Where a variable has an equivalent CLI flag, the **flag wins** — the full orde
 | `ROSLYNMCP_DISABLE_PATH_CACHE` | `false` | Set to `true` to disable the path resolution cache (useful for debugging workspace issues). |
 | `ROSLYNMCP_ELICIT` | `false` | Set to `true` to enable interactive elicitation on ambiguous symbol matches (same as `--elicit`). Not all MCP clients support elicitation; unsupported clients fall back to the structured candidate list. |
 | `ROSLYNMCP_NO_BUILDHOST_PIN` | `false` | Set to `true` to disable pinning the MSBuild BuildHost to the resolved Visual Studio instance (same as `--no-buildhost-pin`). |
+| `ROSLYNMCP_CODE_ACTIONS` | `on` | `on` or `off`, same as `--code-actions`. |
+| `ROSLYNMCP_TRUST_PROJECT_PROVIDERS` | `false` | Set to `true` to enable `--trust-project-providers`. |
+| `ROSLYNMCP_USER_CONFIG` | `%LOCALAPPDATA%\RoslynMcp\config.json` | The user config file: settings for every workspace, today a `codeActions` section like the project file's, plus `trustProjectProviders`. |
 
 A value that is not understood (`ROSLYNMCP_WORKSPACE=skd`, `ROSLYNMCP_DISABLE_PATH_CACHE=1`, a number that is no number) never stops the server: it falls back as described above, and the server's log says so at startup, one `Config — WARN:` line per value, with what was used instead.
 
