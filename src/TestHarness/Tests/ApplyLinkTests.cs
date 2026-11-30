@@ -8,8 +8,9 @@ using System.Text.Json.Nodes;
 ///     replaced by a regular file and silently cut off from the file it pointed at, while every
 ///     other write tool wrote through the link (#322).
 ///     <para>
-///         Five rules are pinned, one test each, all through <c>roslyn_apply_rename</c> because
-///         the three tools share the one apply step:
+///         Seven rules are pinned, one test each, through <c>roslyn_apply_rename</c> because
+///         the tools share the one apply step, and through <c>roslyn_apply_refactoring</c> for
+///         the one that needs a file to be created:
 ///     </para>
 ///     <list type="bullet">
 ///         <item>
@@ -51,6 +52,25 @@ using System.Text.Json.Nodes;
 ///             file link is, and a rename without that file would leave the code half renamed, so
 ///             the change is refused whole, at the preview, naming the file.
 ///         </item>
+///         <item>
+///             A regular source file reached <b>through a linked directory inside</b> the
+///             workspace is written at the real file (#583). <c>through</c> is a directory link
+///             to <c>lib</c>, so <c>lib/Dir.cs</c> and <c>through/Dir.cs</c> are one file and two
+///             documents, an empty partial class as above. Every entry is written at the place
+///             the boundary resolved, so both entries name the one real file and it is written
+///             once. The outcome is the one before #583, when the two entries were known as
+///             one file by their directory; the test pins that the resolved place is the right
+///             one and that the check before each swap aborts neither entry.
+///         </item>
+///         <item>
+///             A file <b>created</b> below that linked directory is created in the real one
+///             (#583). <c>through/Two.cs</c> holds two classes and is compiled under that name
+///             only; moving one of them to a file of its own creates <c>through/TwoFirst.cs</c>,
+///             which must arrive as <c>lib/TwoFirst.cs</c>. A new file is the entry the change
+///             of #583 matters for: nothing but its path says where it goes. With the link
+///             left alone the file arrived there before as well, through the link; the test
+///             pins the resolved place, not the race.
+///         </item>
 ///     </list>
 ///     <para>
 ///         The class names differ from the file names on purpose: a rename of a type whose name
@@ -70,7 +90,13 @@ static class ApplyLinkTests
 	internal static TestGroup Build(TestContext ctx)
 	{
 		
-		var fx      = TestFixtures.NewMsBuildProject("ApplyLinks");
+		// lib/Two*.cs is compiled under one name only, through/Two*.cs: a file with two ordinary
+		// classes cannot be compiled twice as an empty partial class can.
+		var fx      = TestFixtures.NewMsBuildProject("ApplyLinks", extraProjectXml: """
+			<ItemGroup>
+			  <Compile Remove="lib/Two*.cs" />
+			</ItemGroup>
+			""");
 		var outside = TestFixtures.NewAdhocDir("ApplyLinksOutside");
 		
 		var insideReal  = fx.Write("store/Inside.source", "class InsideTargetOld { }\n");
@@ -84,12 +110,16 @@ static class ApplyLinkTests
 		var viaLink     = fx.PathOf("LinkVia.cs");
 		var vendorReal  = outside.Write("vendored/Vendored.cs", "class VendoredOld { }\n");
 		var vendor      = fx.PathOf("vendor");
+		var dirReal     = fx.Write("lib/Dir.cs", "partial class DirPairOld { }\n");
+		var twoReal     = fx.Write("lib/Two.cs", "namespace Fixture;\n\npublic class TwoFirst\n{\n}\n\npublic class TwoSecond\n{\n}\n");
+		var through     = fx.PathOf("through");
 		var linked      = false;
 		
 		try {
 			
 			Directory.CreateSymbolicLink(alias,  fx.PathOf("store"));
 			Directory.CreateSymbolicLink(vendor, outside.PathOf("vendored"));
+			Directory.CreateSymbolicLink(through, fx.PathOf("lib"));
 			File.CreateSymbolicLink(viaLink,     Path.Combine(alias, "Via.source"));
 			File.CreateSymbolicLink(insideLink,  insideReal);
 			File.CreateSymbolicLink(outsideLink, outsideReal);
@@ -230,11 +260,105 @@ static class ApplyLinkTests
 						? (true,  "PASS")
 						: (false, $"FAIL  (file outside: {content.Trim()}; result: {Show(result)})");
 				}),
+			
+			// The document is a regular file and the link is a directory above it, inside the
+			// workspace this time. lib/Dir.cs and through/Dir.cs are one file and two documents,
+			// so the change has two entries, each written at the place the boundary resolved for
+			// it: the same real file. Both must be reported written, the file must hold the new
+			// name once, and the directory link must still be a link. Where the project system
+			// does not compile through a linked directory there is one document and nothing of
+			// this is asked, so the test is a skip there, not a pass.
+			new("apply through links: a file reached through a linked directory inside the workspace is written once, at the real file",
+				async () => {
+					
+					if(!linked)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var probe = await Call("roslyn_read_file", new { filePath = "through/Dir.cs", projectPath = fx.Csproj });
+					
+					if(probe?["source"]?.GetValue<string>() != "roslyn")
+						
+						return Skip.NotApplicable("the project system does not compile files under a linked directory here");
+					
+					var result = await Rename("DirPairOld", "DirPairNew");
+					
+					var states = result?["files"]?.AsArray()
+						.Select(file => file?["state"]?.GetValue<string>())
+						.ToArray()
+						?? []
+					;
+					var bothWritten = states.Length == 2 && states.All(state => state == "written");
+					var linkKept    = new DirectoryInfo(through).LinkTarget is not null;
+					var content     = File.ReadAllText(dirReal);
+					
+					return result?["error"] is null && bothWritten && linkKept && content.Trim() == "partial class DirPairNew { }"
+						? (true,  "PASS")
+						: (false, $"FAIL  (both documents written: {bothWritten}; directory link kept: {linkKept}; file: {content.Trim()}; result: {Show(result)})");
+				}),
+			
+			// The case #583 is about: a file that does not exist yet has no content a stale check
+			// could compare, so where it is created rests on the path alone. Moving TwoFirst out
+			// of through/Two.cs creates through/TwoFirst.cs, and the apply creates it at the
+			// resolved place, lib/TwoFirst.cs, with no link in the path it writes to. Repointing
+			// the directory link between the check and the write cannot be staged through a tool
+			// call; what is pinned is that the resolved place is the right one, that the old
+			// file lost the type, and that the link is still a link. Last in the group: the new
+			// file flags a reload.
+			new("apply through links: a file created below a linked directory is created in the real directory",
+				async () => {
+					
+					if(!linked)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var probe = await Call("roslyn_read_file", new { filePath = "through/Two.cs", projectPath = fx.Csproj });
+					
+					if(probe?["source"]?.GetValue<string>() != "roslyn")
+						
+						return Skip.NotApplicable("the project system does not compile files under a linked directory here");
+					
+					// From here on the file is a document, and a list without actions is a failure of
+					// the tool, never a reason to skip.
+					var at   = new { filePath = "through/Two.cs", line = 3, column = 14, projectPath = fx.Csproj };
+					var list = await Call("roslyn_list_refactorings", at);
+					
+					if(list?["actions"] is null)
+						
+						return (false, $"FAIL  (no list of refactorings: {Show(list)})");
+					
+					var index = list["actions"]!.AsArray()
+						.Where(action => action?["provider"]?.GetValue<string>().EndsWith(".MoveTypeCodeRefactoringProvider", StringComparison.Ordinal) == true)
+						.Select(action => action?["index"]?.GetValue<int>())
+						.FirstOrDefault()
+					;
+					
+					if(index is null)
+						
+						return (false, $"FAIL  (no action that moves the type: {Show(list)})");
+					
+					var preview = await Call("roslyn_preview_refactoring", new { at.filePath, at.line, at.column, at.projectPath, actionIndex = index.Value });
+					
+					if(preview?["token"]?.GetValue<string>() is not { } token)
+						
+						return (false, $"FAIL  (preview: {Show(preview)})");
+					
+					var result = await Call("roslyn_apply_refactoring", new { token, approval = "y", projectPath = fx.Csproj });
+					
+					var created  = Path.Combine(Path.GetDirectoryName(twoReal)!, "TwoFirst.cs");
+					var arrived  = File.Exists(created) && File.ReadAllText(created).Contains("class TwoFirst");
+					var moved    = !File.ReadAllText(twoReal).Contains("class TwoFirst");
+					var linkKept = new DirectoryInfo(through).LinkTarget is not null;
+					
+					return result?["error"] is null && arrived && moved && linkKept
+						? (true,  "PASS")
+						: (false, $"FAIL  (created in the real directory: {arrived}; the old file lost the type: {moved}; directory link kept: {linkKept}; result: {Show(result)})");
+				}),
 		};
 		
 		return new TestGroup($"Apply Through Links ({tests.Count} tests)", tests, Teardown: () => {
 			
-			foreach(var directoryLink in new[] { alias, vendor })
+			foreach(var directoryLink in new[] { alias, vendor, through })
 				try {
 					if(new DirectoryInfo(directoryLink).LinkTarget is not null)
 						Directory.Delete(directoryLink);

@@ -495,6 +495,12 @@ internal sealed partial class SecurityBoundary
 	///         and it is the very path the answer was given for — write to it, and the two
 	///         cannot come apart (#334).
 	///     </para>
+	///     <para>
+	///         One path comes back as it was written: a path with no link below its root, where
+	///         the root lies below a link that cannot be worked out. The links above a root are
+	///         where the user put the workspace (#330) and are not judged, so such a path is
+	///         allowed, and nothing below the root leads it anywhere else.
+	///     </para>
 	/// </summary>
 	public string? ResolveAllowed(string requestedPath)
 	{
@@ -509,15 +515,58 @@ internal sealed partial class SecurityBoundary
 		}
 		
 		// The same first condition as IsPathAllowed: the path as written is under a root. Only
-		// then does where it leads matter.
+		// then does where it leads matter. Every root the path is under is asked, as there, so
+		// that the answer here is null exactly where the answer there is no, and a caller can
+		// take this one resolution for the check and for the write (#583). Stopping at the first
+		// root refused a path that only a second root allows.
 		var trust = trusted;
 		
-		foreach(var root in trust.Roots.AsSpan())
-			if(IsUnderDirectory(normalized, root))
+		foreach(var root in trust.Roots.AsSpan()) {
+			
+			if(!IsUnderDirectory(normalized, root))
+				continue;
+			
+			if(ResolveLinks(normalized, root) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved))
 				
-				return ResolveLinks(normalized, root) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved) ? resolved : null;
+				return resolved;
+			
+			// A path with no link below its root is allowed there without a look at what lies
+			// above the root, and a root below a link that cannot be worked out (a target with
+			// '..' after a name, a chain too long) resolves to nothing. Such a path is the place
+			// itself: nothing below the root leads anywhere else.
+			if(!HasLinkBelowRoot(normalized, root))
+				
+				return normalized;
+		}
 		
 		return TrustedFile(trust, normalized);
+	}
+	
+	/// <summary>
+	///     Whether <paramref name="path"/>, as written, lies under one of the trusted roots. Says
+	///     nothing about where it leads: it tells a file that is trusted by itself (#568), which
+	///     lies under none, from a path below a root.
+	/// </summary>
+	public bool IsUnderARoot(string path)
+	{
+		string normalized;
+		
+		// Normalized as IsPathAllowed and ResolveAllowed normalize, so that the three answer for
+		// one spelling of a path.
+		try {
+			normalized = Path.GetFullPath(path);
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) {
+			
+			return false;
+		}
+		
+		foreach(var root in trusted.Roots.AsSpan())
+			if(IsUnderDirectory(normalized, root))
+				
+				return true;
+		
+		return false;
 	}
 	
 	/// <summary>
