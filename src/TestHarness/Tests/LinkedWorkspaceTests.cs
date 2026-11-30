@@ -169,8 +169,9 @@ static class LinkedWorkspaceTests
 		var linkLaneWalked = fx.PathOf("hidden/proj/farwalked");
 		var yardWalked     = Path.GetFullPath(fx.PathOf("yard"));
 		
-		// And one that leads out of that workspace, which must stay refused: the rule that lets
-		// the two above through must not let every link below the workspace through.
+		// And one that leads out of that workspace, which stays refused in this state as in every
+		// other. It does not pin how far the rule for the two above reaches: a target outside is
+		// refused whatever parts of it are trusted.
 		var linkLaneOut = fx.PathOf("hidden/proj/out");
 		
 		fx.Write("outside/lane-secret.txt", "outside-the-lane\n");
