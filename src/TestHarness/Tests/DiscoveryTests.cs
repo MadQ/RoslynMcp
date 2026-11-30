@@ -111,14 +111,20 @@ static class DiscoveryTests
 			// The MCP spec reads a tool with no openWorldHint as one that may reach outside the
 			// machine, so a tool that leaves it out tells a client it does. Every tool sets it,
 			// and only the restore, which downloads from NuGet feeds, sets it true: the build runs
-			// with --no-restore. A new tool that forgets it, or a tool that starts to reach a feed
-			// without saying so, fails here.
+			// with --no-restore. (A project SDK hosted on NuGet is still fetched at evaluation, by
+			// any load, which no annotation covers.) A new tool that forgets it, or a tool that
+			// starts to reach a feed without saying so, fails here.
 			new("tools/list: every tool sets openWorldHint, and only roslyn_restore_packages is open-world",
 				async () => {
 					
 					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/list", @params = new { } });
 					
-					var tools = (await ctx.ReceiveAsync())?["result"]?["tools"]?.AsArray();
+					var answer = (await ctx.ReceiveAsync())?["result"];
+					var tools  = answer?["tools"]?.AsArray();
+					
+					// A paged list would be checked in part, and pass on what it left out.
+					if(answer?["nextCursor"] is not null)
+						return (false, "tools/list answered one page of several; the test reads the first only");
 					
 					if(tools is null || tools.Count == 0)
 						return (false, "tools/list answered no tools");

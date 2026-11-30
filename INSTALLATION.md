@@ -142,7 +142,7 @@ With `cwd` set, the project root is also the server's default workspace, so tool
 ## Requirements
 
 - Running the published binary or release zip does not require a .NET SDK on PATH
-- Building from source requires the .NET 10 SDK `global.json` names (`10.0.302` or a later `10.0` feature band)
+- Building from source requires the .NET 10 SDK pinned in `global.json` (`10.0.302` or a later `10.0` feature band)
 - MSBuild on PATH (installed with .NET SDK or Visual Studio) for full project resolution
 
 ---

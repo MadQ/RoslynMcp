@@ -360,7 +360,7 @@ One exception: a fix to the security boundary may break anything above when noth
 
 ## Requirements
 
-- The .NET 10 SDK `global.json` names, to build from source (`10.0.302` or a later `10.0` feature band)
+- To build from source: the .NET 10 SDK pinned in `global.json` (`10.0.302` or a later `10.0` feature band)
 
 ---
 

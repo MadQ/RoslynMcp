@@ -8,7 +8,7 @@ internal sealed class CleanSolutionTool : RoslynMcpTool
 {
 public CleanSolutionTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 
-[McpServerTool(Name = "roslyn_clean_solution", Title = "Clean Solution", OpenWorld = false, Destructive = true)]
+[McpServerTool(Name = "roslyn_clean_solution", Title = "Clean Solution", OpenWorld = false, Idempotent = true, Destructive = true)]
 [Description(
 "Removes all build artifacts (bin/ and obj/ directories) - source files are never touched. " +
 "Use when the build is in a bad state, producing stale artifacts, or before a full rebuild from scratch. " +
