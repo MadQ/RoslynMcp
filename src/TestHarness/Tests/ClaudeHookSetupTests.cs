@@ -26,6 +26,9 @@ static class ClaudeHookSetupTests
 {
 	const string HookCommand = "madq-roslynmcp hook";
 	
+	// The tools the hook is started for: the built-in file tools, and the shells since #553.
+	const string Matcher = "Read|Grep|Glob|Edit|MultiEdit|Write|Bash|PowerShell";
+	
 	internal static TestGroup Build(TestContext ctx)
 	{
 		
@@ -51,7 +54,7 @@ static class ClaudeHookSetupTests
 				
 				var hook = group["hooks"]?[0];
 				
-				return group["matcher"]?.GetValue<string>() == "Read|Grep|Glob|Edit|MultiEdit|Write"
+				return group["matcher"]?.GetValue<string>() == Matcher
 					&& hook?["type"]?.GetValue<string>() == "command"
 					&& hook["command"]?.GetValue<string>() == HookCommand
 					&& hook["timeout"]?.GetValue<int>() == 5
@@ -112,7 +115,32 @@ static class ClaudeHookSetupTests
 				
 				return groups is [JsonObject group]
 					&& Commands(groups).SequenceEqual([custom])
-					&& group["matcher"]?.GetValue<string>() == "Read|Grep|Glob|Edit|MultiEdit|Write"
+					&& group["matcher"]?.GetValue<string>() == Matcher
+					? null
+					: $"unexpected groups: {groups?.ToJsonString()}";
+			}),
+			
+			// An install from before #553 has the matcher without the shell tools, so the hook never
+			// sees a shell command until setup runs again. That run must widen the matcher of the
+			// one entry, and keep its command.
+			Case("rerun over an install without the shell tools adds them to the matcher", () => {
+				
+				const string custom = "madq-roslynmcp hook --log";
+				
+				var path = Path.Combine(dir, "before-shell.json");
+				
+				File.WriteAllText(path, $$"""
+					{ "hooks": { "PreToolUse": [ { "matcher": "Read|Grep|Glob|Edit|MultiEdit|Write", "hooks": [ { "type": "command", "command": "{{custom}}", "timeout": 5 } ] } ] } }
+					""");
+				
+				if(!Upsert(ctx, path))
+					return "UpsertHookIn returned false";
+				
+				var groups = Groups(path);
+				
+				return groups is [JsonObject group]
+					&& Commands(groups).SequenceEqual([custom])
+					&& group["matcher"]?.GetValue<string>() == Matcher
 					? null
 					: $"unexpected groups: {groups?.ToJsonString()}";
 			}),

@@ -32,6 +32,13 @@ using System.Text.Json.Nodes;
 ///         and one without, which a hook file from before #310 still sends, gets <c>{}</c>.
 ///     </para>
 ///     <para>
+///         The shell tests are about the command line (#553): Claude Code's <c>Bash</c> and
+///         <c>PowerShell</c>, Copilot's <c>bash</c> and <c>powershell</c>. One command per
+///         family, a compound one, a pipe whose files reach the next stage (xargs, PowerShell's
+///         objects), and the cases that must stay silent: a log, <c>dotnet test</c>, a file
+///         named in a commit message, a here-document.
+///     </para>
+///     <para>
 ///         The last four tests are about which server counts (#310). A server alive anywhere
 ///         on the machine used to make the hook advise in every session, also in one without
 ///         RoslynMcp. Each of them gives the hook a heartbeat directory of its own with one
@@ -98,7 +105,201 @@ static class HookHintTests
 				new { hook_event_name = "PreToolUse", tool_name = "Read", tool_input = new { file_path = "README.md" } }),
 			
 			PassThrough(ctx, "a tool the hook does not redirect passes through",
-				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "cat src/Foo.cs" } }),
+				new { hook_event_name = "PreToolUse", tool_name = "WebFetch", tool_input = new { url = "https://example.com/src/Foo.cs" } }),
+			
+			// The shell (#553). Each command is one an agent typed where a roslyn_* tool does the job;
+			// where the command is plain, the hint carries the call, which is checked to the character:
+			// a call that is almost right sends the agent to search for the wrong thing.
+			
+			// grep is case-sensitive and the search tool is not, so the call says so. --include names
+			// the C# files, and the call leaves out the filePattern that is its default. The search
+			// starts at the current directory, which is the workspace root.
+			Shell(ctx, "a grep over C# files gets the search call", "Bash",
+				"grep -rn \"SetupProject\" --include=*.cs .",
+				expected: ["roslyn_search_files(pattern: \"SetupProject\", caseSensitive: true)", "roslyn_semantic_search"],
+				absent:   ["roslyn_read_file", "roslyn_list_files", "filePattern"]),
+			
+			// The grep is found past the && and before the |, its clustered -rni is read as three
+			// switches, and -i drops caseSensitive.
+			Shell(ctx, "a grep inside a compound command is found", "Bash",
+				"git status && grep -rni Foo --include=*.cs . | head -5",
+				expected: ["roslyn_search_files(pattern: \"Foo\")"],
+				absent:   ["caseSensitive", "roslyn_read_file"]),
+			
+			// Without -r, grep reads the files the shell expanded *.cs to in the current directory,
+			// and a call would search the whole workspace.
+			Shell(ctx, "a grep of the files in the current directory goes without a call", "Bash",
+				"grep -n Foo *.cs",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// After a cd the shell takes *.cs in src and the call would take it at the root: the hint
+			// names the tool and leaves the call out.
+			Shell(ctx, "after a cd the hint goes without a call", "Bash",
+				"cd src && grep -n Foo *.cs",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// A directory argument limits the search; a filePattern of file names cannot.
+			Shell(ctx, "a search limited to a directory goes without a call", "Bash",
+				"grep -rn Foo --include=*.cs src/Tools",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// Writing the hits to a text file is still a search of C# files, not an edit of one.
+			// Select-String -Path *.cs reads the current directory only, so the hint has no call.
+			Shell(ctx, "a search written to a text file is a search, not an edit", "PowerShell",
+				"Select-String -Path *.cs -Pattern Foo | Out-File hits.txt",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files(", "roslyn_replace_in_code", "roslyn_write_file"]),
+			
+			// What tail read is the end of the file; a call would search all of it.
+			Shell(ctx, "a search of part of a file goes without a call", "Bash",
+				"tail -n 20 src/App/Probe.cs | grep Foo",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// Two places to start from are not one pattern, the current directory included.
+			Shell(ctx, "find from two directories goes without a call", "Bash",
+				"find . src -name '*.cs'",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// -path narrows the listing to a directory; only the predicates a call says keep one.
+			Shell(ctx, "find narrowed by -path goes without a call", "Bash",
+				"find . -path './src/*' -name '*.cs'",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// An excluding glob is a selection no filePattern says.
+			Shell(ctx, "rg --files with an excluding glob goes without a call", "Bash",
+				"rg --files -g '*.cs' -g '!**/Tests/**'",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// The last lines of a file are not the file: a call that read it whole would fill the
+			// context with what the command left out.
+			Shell(ctx, "tail gets the read hint without a call", "Bash",
+				"tail -n 20 src/App/Probe.cs",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_read_file("]),
+			
+			// rg --files lists the files it would search; its first argument is a directory, not a
+			// pattern.
+			Shell(ctx, "rg --files is a listing", "Bash",
+				"rg --files src -g '*.cs'",
+				expected: ["roslyn_list_files(pattern: \"src/**/*.cs\")"],
+				absent:   ["roslyn_search_files"]),
+			
+			// ! -name lists every file but the C# ones: a call listing the C# files would be the
+			// opposite.
+			Shell(ctx, "find with a negated name goes without a call", "Bash",
+				"find . ! -name '*.cs' -type f",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// PowerShell hands the files of Get-ChildItem to Select-String as objects, so the search
+			// is over them and the listing is not what the hint is about. A search handed its files
+			// down a pipe gets no call: what the stages before it left has no pattern of its own.
+			Shell(ctx, "a PowerShell listing piped into Select-String is a search", "PowerShell",
+				"Get-ChildItem -Recurse -Filter *.cs | Select-String 'Load\\('",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files(", "roslyn_list_files"]),
+			
+			// A native program after Get-ChildItem gets the listing's text, not its files: findstr
+			// searches names and dates there, and the hint is the listing's. The listing is filtered,
+			// so no listing call stands in for it either.
+			Shell(ctx, "a native search after a PowerShell listing searches its text", "PowerShell",
+				"Get-ChildItem -Recurse -Filter *.cs | findstr Foo",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files(", "roslyn_search_files"]),
+			
+			// ls -R lists what the shell expanded *.cs to in the current directory, not the tree.
+			Shell(ctx, "ls -R of a glob goes without a call", "Bash",
+				"ls -R *.cs",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// head -n -5 shows all but the last five lines, which no range of the call says.
+			Shell(ctx, "head of all but the last lines goes without a call", "Bash",
+				"head -n -5 src/App/Probe.cs",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_read_file("]),
+			
+			// In a basic regular expression \| is alternation and | is a bar, the other way round from
+			// .NET: the hint names the tool and leaves the call out rather than get it wrong.
+			Shell(ctx, "a basic grep pattern that .NET reads differently gets no call", "Bash",
+				"grep 'Load\\|Save' src/App/Probe.cs",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// sed -n with a line range is a read of those lines.
+			Shell(ctx, "sed -n of a line range is a read of those lines", "Bash",
+				"sed -n '10,40p' src/App/Probe.cs",
+				expected: ["roslyn_read_file(filePath: \"src/App/Probe.cs\", startLine: 10, endLine: 40)", "roslyn_get_file_outline"],
+				absent:   ["roslyn_replace_in_code", "roslyn_search_files"]),
+			
+			// The version bump of the issue: sed -i on project files gets the project-file hint, which
+			// names the XML check of the edit tool and the evaluated view of a property.
+			Shell(ctx, "sed -i on project files gets the project-file hint", "Bash",
+				"sed -i 's/<Version>1.0.0</<Version>1.1.0</' src/*/App.csproj",
+				expected: ["project and props files", "roslyn_replace_in_file", "roslyn_get_project_info"],
+				absent:   ["roslyn_get_file_outline", "roslyn_replace_in_code", "semantically accurate"]),
+			
+			// xargs hands the listed files to grep, so the hint is the search's. Without xargs, a grep
+			// after find filters the names, and the hint would be the listing's. No call, as for any
+			// search handed its files down a pipe.
+			Shell(ctx, "find piped into xargs grep is a search of the files found", "Bash",
+				"find . -name '*.cs' -print0 | xargs -0 grep -l TODO",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files(", "roslyn_list_files"]),
+			
+			Shell(ctx, "find by name is a listing", "Bash",
+				"find src -name '*.cs' -type f",
+				expected: ["roslyn_list_files(pattern: \"src/**/*.cs\")"],
+				absent:   ["roslyn_search_files", "roslyn_read_file"]),
+			
+			// A build needs no file named; this is the one hint that names roslyn_build_project, beside
+			// the diagnostics as the quicker check.
+			Shell(ctx, "dotnet build gets the build hint", "Bash",
+				"dotnet build -c Release 2>&1 | tail -20",
+				expected: ["roslyn_build_project", "roslyn_get_diagnostics"],
+				absent:   ["roslyn_search_files", "semantically accurate"]),
+			
+			Hint(ctx, "Copilot powershell dotnet restore gets the restore hint, after the tool ran",
+				new { toolName = "powershell", toolArgs = new { command = "dotnet restore" }, toolResult = new { resultType = "success", textResultForLlm = "Restored." } },
+				claudeFormat: false,
+				expected: ["roslyn_restore_packages"],
+				absent:   ["roslyn_search_files"]),
+			
+			// Copilot CLI documents its tool arguments as of no fixed type, and its one example sends
+			// them as a JSON string. Read only as an object, every Copilot hint was silent.
+			Hint(ctx, "Copilot arguments sent as a JSON string are read",
+				new { toolName = "bash", toolArgs = "{\"command\":\"grep -rn Foo --include=*.cs .\"}", toolResult = new { resultType = "success", textResultForLlm = "" } },
+				claudeFormat: false,
+				expected: ["roslyn_search_files(pattern: \"Foo\", caseSensitive: true)"],
+				absent:   ["roslyn_read_file"]),
+			
+			Hint(ctx, "Copilot bash cat of a C# file gets the read call, after the tool ran",
+				new { toolName = "bash", toolArgs = new { command = "cat src/Foo.cs" }, toolResult = new { resultType = "success", textResultForLlm = "class Foo { }" } },
+				claudeFormat: false,
+				expected: ["roslyn_read_file(filePath: \"src/Foo.cs\")"],
+				absent:   ["roslyn_search_files"]),
+			
+			// Silence when in doubt: no C# or MSBuild file named, no tool to name, a file named only
+			// as text of another program, a write by redirection, and a here-document whose lines
+			// look like a command.
+			PassThrough(ctx, "a grep over a log passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "grep ERROR logs/server.log | tail -5" } }),
+			
+			PassThrough(ctx, "dotnet test passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet test" } }),
+			
+			PassThrough(ctx, "a C# file in a commit message passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "git commit -m \"Rename Foo.cs\"" } }),
+			
+			PassThrough(ctx, "a here-document that holds a grep passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "cat <<'EOF' > notes.md\ngrep Foo src/A.cs\nEOF" } }),
 			
 			// A killed server never removes its heartbeat, and they were kept for ninety days: forty
 			// dead ones stood beside one live one. A server that starts now removes those older
@@ -200,7 +401,8 @@ static class HookHintTests
 				return (false, $"FAIL  (more than the hint in Copilot's answer: {output.ToJsonString()})");
 			
 			var missing  = expected.Where(tool => !hint.Contains(tool)).ToArray();
-			var unwanted = absent.Concat(neverSuggested).Where(hint.Contains).ToArray();
+			// A tool a test expects is not unwanted: the build hint is the one that names a build.
+			var unwanted = absent.Concat(neverSuggested.Except(expected)).Where(hint.Contains).ToArray();
 			
 			if(missing.Any() || unwanted.Any() || hint.Contains('\n'))
 				
@@ -219,6 +421,11 @@ static class HookHintTests
 				? (true,  "PASS")
 				: (false, $"FAIL  (expected {{}}, got: {output?.ToJsonString() ?? "unparseable output"})");
 		})
+	;
+
+	/// <summary>A Claude Code shell command: <see cref="Hint"/> for a <c>Bash</c> or <c>PowerShell</c> event.</summary>
+	static TestCase Shell(TestContext ctx, string name, string tool, string command, string[] expected, string[] absent)
+		=> Hint(ctx, $"{tool}: {name}", new { hook_event_name = "PreToolUse", tool_name = tool, tool_input = new { command } }, claudeFormat: true, expected, absent)
 	;
 	
 	/// <summary>
