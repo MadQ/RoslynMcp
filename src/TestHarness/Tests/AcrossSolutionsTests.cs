@@ -15,12 +15,12 @@ using System.Text.Json.Nodes;
 ///         <item><c>One</c> lists the project in its solution file and uses both. It has five projects more, so that its load takes a while.</item>
 ///         <item>
 ///             <c>Two</c> does not list it and its project file does not name it: the reference
-///             is in <c>build/Common Settings.props</c>, which the project file imports; the
-///             blank in that name is on purpose. It uses
+///             is in a props file the project file imports, whose name has a blank (U+3000)
+///             on purpose. It uses
 ///             <c>Tool</c> and never writes <c>IContract</c>, but has a type that derives from
 ///             <c>Base</c>.
 ///         </item>
-///         <item><c>Three</c> references the project and uses nothing of it.</item>
+///         <item><c>Three</c> references the project, through a props file of an ordinary name, and uses nothing of it.</item>
 ///         <item><c>Four</c> has a <c>Tool</c> of its own and no reference to the project.</item>
 ///         <item>
 ///             <c>Wide</c> lists <c>Shared/Client/Client.csproj</c>, a project that lies in
@@ -78,15 +78,19 @@ static class AcrossSolutionsTests
 		fx.Write("One/App/Uses.cs", "namespace App;\n\npublic class FromOne : Lib.IContract\n{\n\tpublic string Name() => Lib.Tool.Use();\n}\n");
 		
 		fx.Write("Two/Two.slnx", "<Solution>\n  <Project Path=\"App2/App2.csproj\" />\n</Solution>\n");
-		// A blank in the props file's name: a name the reference is not read off by the pattern
-		// that reads every other, and must be found all the same.
-		fx.Write("Two/build/Common Settings.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../../Shared/Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
-		fx.Write("Two/App2/App2.csproj", Project.Replace("</Project>", "  <Import Project=\"../build/Common Settings.props\" />\n</Project>"));
+		// A blank in the props file's name, and not the ASCII one: U+3000, as file names written
+		// in Japanese have it. The reference is not read off by the pattern that reads every
+		// other name, and must be found all the same.
+		fx.Write("Two/build/Common　Settings.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../../Shared/Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
+		fx.Write("Two/App2/App2.csproj", Project.Replace("</Project>", "  <Import Project=\"../build/Common　Settings.props\" />\n</Project>"));
 		fx.Write("Two/App2/Uses.cs", "namespace App2;\n\npublic class FromTwo\n{\n\tpublic string Go() => Lib.Tool.Use();\n}\n");
 		fx.Write("Two/App2/Impl.cs", "namespace App2;\n\npublic class Impl : Lib.Base\n{\n\tpublic override string Name() => \"two\";\n}\n");
 		
 		fx.Write("Three/Three.slnx", "<Solution>\n  <Project Path=\"App3/App3.csproj\" />\n</Solution>\n");
-		fx.Write("Three/App3/App3.csproj", Referencing("../../Shared/Lib/Lib.csproj"));
+		// Through a props file of an ordinary name: the one place a props file hands its name on
+		// and the name is read off the importing project by the pattern.
+		fx.Write("Three/build/Common.props", "<Project>\n  <ItemGroup>\n    <ProjectReference Include=\"$(MSBuildThisFileDirectory)../../Shared/Lib/Lib.csproj\" />\n  </ItemGroup>\n</Project>\n");
+		fx.Write("Three/App3/App3.csproj", Project.Replace("</Project>", "  <Import Project=\"../build/Common.props\" />\n</Project>"));
 		fx.Write("Three/App3/Idle.cs", "namespace App3;\n\npublic class Idle { }\n");
 		
 		fx.Write("Four/Four.slnx", "<Solution>\n  <Project Path=\"App4/App4.csproj\" />\n</Solution>\n");

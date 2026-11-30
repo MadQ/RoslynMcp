@@ -89,14 +89,19 @@ internal abstract partial class RoslynMcpTool
 	// It stops at what ends a path in MSBuild's text, a blank and a parenthesis included, since
 	// a condition holds several paths with only those between them. So a file name that has one
 	// of those characters itself is cut short ('My Lib.csproj' is read as 'Lib.csproj'), and is
-	// looked for in the text as a whole instead: see Unreadable.
+	// looked for in the text as a whole instead: see IsUnreadable.
 	static readonly System.Text.RegularExpressions.Regex ProjectFileName = new(
 		@"[^\\/""'<>;()\s]+\.(?:csproj|props|targets)",
 		System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 	
-	// The characters a file name can have that ProjectFileName stops at, and the one XML writes
-	// another way. A name with one of them is found by searching the text for the whole name.
-	static readonly System.Buffers.SearchValues<char> Unreadable = System.Buffers.SearchValues.Create(" \t()';&");
+	// Whether ProjectFileName cannot read a file name off a text: it does not read the name
+	// itself back whole (the name has a character the pattern stops at, of which a blank is
+	// one of many: every Unicode space is), or XML writes the name another way. Asked of the
+	// pattern, so that the two cannot come apart. Such a name is found by searching the text
+	// for the whole name.
+	static bool IsUnreadable(string name)
+		=> ProjectFileName.Match(name) is not { Success: true } read || read.Length != name.Length || name.Contains('&')
+	;
 	
 	// What the search of a solution that was started is given at least, whatever is left of the call's time.
 	static readonly TimeSpan StartedGrace = TimeSpan.FromSeconds(10);
@@ -453,7 +458,7 @@ internal abstract partial class RoslynMcpTool
 		// Each file with the project, props and targets file names its text holds. Read off once:
 		// the steps below are then lookups, where a search of every text for every name was the
 		// product of the two for each step. The text is kept for the names the pattern cannot
-		// read off (see Unreadable).
+		// read off (see IsUnreadable).
 		var files   = new List<(string Path, HashSet<string> Names, string Text)>();
 		
 		void Cut(string why) => cut = cut is null ? why : $"{cut}, and {why}";
@@ -532,9 +537,14 @@ internal abstract partial class RoslynMcpTool
 			
 			// The few names the pattern cannot read off a text are looked for in the text itself,
 			// as written and as XML writes them.
-			string[] unreadable = [..fresh.Where(name => name.AsSpan().ContainsAny(Unreadable)).SelectMany(name => new[] { name, System.Security.SecurityElement.Escape(name) }).Distinct()];
+			// With an ampersand that is fully escaped, or the ampersand alone, as a file written
+			// by hand has it inside a quoted attribute.
+			string[] unreadable = [..fresh.Where(IsUnreadable).SelectMany(name => new[] { name, System.Security.SecurityElement.Escape(name), name.Replace("&", "&amp;") }).Distinct()];
 			
 			foreach(var (path, names, text) in files) {
+				
+				// Per file: a step with names to look for in every text is the long one.
+				cancellationToken.ThrowIfCancellationRequested();
 				
 				if(naming.Contains(path) || !(fresh.Any(names.Contains) || unreadable.Any(name => text.Contains(name, StringComparison.OrdinalIgnoreCase))))
 					continue;
