@@ -85,24 +85,24 @@ Every mutation of a `.cs` file in the workspace flows through one of these paths
 | # | Path | Tool | Mechanism |
 |---|------|------|-----------|
 | 1 | Roslyn-managed write | `ApplyRenameTool`, `ApplySignatureChangeTool` | `workspace.ApplyChanges()` → in-memory first, then `WriteAndInvalidate` for disk sync |
-| 2 | Text replacement | `ReplaceInFileTool` | `.cs`: `ApplyTextChange()` (FSW-suppressed Roslyn write, or `WriteAndInvalidate` fallback for AdhocWorkspace). Non-`.cs`: `FileWriter.WriteAllTextAsync` + `InvalidateFile` |
+| 2 | Text replacement | `ReplaceInFileTool`, `MultiEditTool` | `ApplyTextChange()` for every file: an FSW-suppressed Roslyn write for a document the workspace tracks, else the `WriteAndInvalidate` fallback |
 | 3 | Code node replacement | `ReplaceInCodeTool` | Tracked `.cs`: `workspace.ApplyChanges()` (same as Path 1). Untracked `.cs`: `WriteAndInvalidate` + `FileWriter.WriteAllTextAsync` |
-| 4 | Line insertion | `InsertLinesTool` | `.cs`: `ApplyTextChange()` (same as Path 2). Non-`.cs`: `FileWriter.WriteAllText` + `InvalidateFile` |
-| 5 | Full file write | `WriteFileTool` | `.cs`: `WriteAndInvalidate` + atomic `FileWriter.WriteAllBytesAsync` + `Move`. Non-`.cs`: same atomic write + `InvalidateFile` |
+| 4 | Line insertion | `InsertLinesTool` | `ApplyTextChange()` for every file (same as Path 2) |
+| 5 | Full file write | `WriteFileTool` | `WriteAndInvalidate` around the atomic `FileWriter.ReplaceAtomicAsync`, for every file |
 | 6 | External writes | User, git, IDE | FSW fires → `ScheduleDebounced` → reload |
 
-Paths 1–5 are **owned writes**: the tool knows it is writing. For `.cs` files, all paths
-suppress spurious FSW events using the `ignoredPaths` counter (directly via `WriteAndInvalidate`
-or `ApplyChangesToDisk`). For non-`.cs` files (paths 2, 4, 5), the write goes
-directly to disk and `InvalidateFile` classifies the path (see
+Paths 1–5 are **owned writes**: the tool knows it is writing. Every one of them, whatever the
+file's extension, suppresses the watcher's report of its own write with the `ignoredPaths`
+counter (directly via `WriteAndInvalidate` or `ApplyChangesToDisk`). A file the workspace does
+not track as a source document is then classified by `InvalidateFile` (see
 [`InvalidateFile` Contract](#invalidatefile-contract)): a tracked `AdditionalFiles` item (e.g. a
 `.txt` declared as one) applies incrementally via `WithAdditionalDocumentText` (#276); otherwise
 `RequiresReload` decides (see [What flags a reload](#what-flags-a-reload)) — an evaluation input
 such as a `.csproj`, `Directory.Build.props`, or a tracked `.editorconfig` flags a full reload;
 anything else — `CHANGELOG.md`, an undeclared `.txt`, an unrelated `.json` — is a no-op for the
-workspace, and only the pagination cache is cleared. These writes are not suppressed: the watchers
-report every file, not only `.cs` (#276), and the flush runs the watcher's report of such a write
-through the same classification.
+workspace, and only the pagination cache is cleared.
+The watchers report every file, not only `.cs` (#276), so an external write to such a file is
+classified the same way.
 Path 6 is an **external write**: the FSW fires normally and triggers a reload.
 
 ---

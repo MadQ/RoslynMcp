@@ -448,7 +448,7 @@ Subsequent calls are instant because the workspace is cached.
 }
 ```
 
-**Note:** Only portable keys can be set in the project file: `workspace`, `elicit` and `vsVersion` as above, plus `solution` (which solution of the root is the default workspace), `ignore` (directories the server stays out of) and `codeActions` (see [README.md](../../README.md)). The server reads the file again when it changes; a workspace that is already loaded keeps the mode it was loaded in until `roslyn_reload`. Machine-specific settings — MSBuild path (`msbuild-path`) and `no-buildhost-pin` — are deliberately never read from a committed file (a hostile repo must not point the server at arbitrary local paths); pass them via CLI args or environment variables instead. A Visual Studio *version* is allowed because it selects among installs vswhere already knows about and never names a path.
+**Note:** Only portable keys can be set in the project file: `workspace`, `elicit` and `vsVersion` as above, plus `solution` (which solution of the root is the default workspace), `ignore` (directories the server stays out of) and `codeActions` (see [INSTALLATION.md](../../INSTALLATION.md)). The server reads the file again when it changes; a workspace that is already loaded keeps the mode it was loaded in until `roslyn_reload`. Machine-specific settings — MSBuild path (`msbuild-path`) and `no-buildhost-pin` — are deliberately never read from a committed file (a hostile repo must not point the server at arbitrary local paths); pass them via CLI args or environment variables instead. A Visual Studio *version* is allowed because it selects among installs vswhere already knows about and never names a path.
 
 Priority: CLI arg > env var > project file > default.
 
@@ -456,7 +456,7 @@ Priority: CLI arg > env var > project file > default.
 
 ## Related
 
-- [README.md § Workspace modes](../../README.md#workspace-modes) — quick overview
+- [README.md § How It Works](../../README.md#how-it-works) — quick overview
 - [INSTALLATION.md § Troubleshooting](../../INSTALLATION.md#troubleshooting) — setup issues
 - [AGENTS.md § Architecture](../../AGENTS.md#architecture) — WorkspaceManager implementation details
 

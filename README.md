@@ -114,7 +114,7 @@ This installs your local build as the `madq-roslynmcp` command, exactly like Opt
 
 See [INSTALLATION.md](INSTALLATION.md) for Claude Desktop, Cursor, Windsurf, Cline, Continue, Roo Code, Zed, and direct CLI usage.
 
-**3. Start using it.** Every tool that works on code accepts a `projectPath` parameter pointing at your `.csproj`, `.sln`, or project directory. Omitted, it is the default workspace: the solution or project found from the directory given with `--root` (`"args": ["--root", "/absolute/path/to/your/repo"]`), else from the server's working directory. Your agent handles this automatically.
+**3. Start using it.** Every tool that works on code accepts a `projectPath` parameter pointing at your `.csproj`, `.sln`, or project directory. Omitted, it is the default workspace: the solution or project found from the directory given with `--root` (`"args": ["--root", "/absolute/path/to/your/repo"]`) or `ROSLYNMCP_ROOT`, else from the server's working directory. Your agent handles this automatically.
 
 ```
 "What does the ProcessOrder method do?"

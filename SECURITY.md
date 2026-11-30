@@ -11,12 +11,14 @@ RoslynMcp runs as a local process with your user permissions; it is not a sandbo
 The file tools (read, list, search, write, edit, undo) are held to a per-workspace boundary ([Issue #9](https://github.com/MadQ/RoslynMcp/issues/9)). A path is allowed when it lies under:
 
 - the workspace root;
-- the directory of a project the loaded solution brings in from outside the root (a shared project in a sibling directory, for example), unless that directory is a drive root, a system directory, or the home directory or one above it;
+- the directory of a project the loaded solution brings in from outside the root (a shared project in a sibling directory, for example), unless that directory is a drive root, a system directory or one that holds a system directory, or the home directory or one above it;
 - or it is one of the single files outside those roots that the build itself uses: a source file a project links in from elsewhere, and the nearest `Directory.Build.props`, `Directory.Build.targets` and `Directory.Packages.props` above each project. Files in build output, package folders and the .NET SDK are never trusted this way.
+
+The directories and files outside the root widen what can be read, written and looked up by path; listing and search walk the workspace root only.
 
 Paths are normalized before the check, and a symbolic link or junction inside a trusted root is followed only when it leads to somewhere inside a trusted root.
 
-The boundary keeps an agent away from paths nobody opened; it is **no defence against a hostile repository**. Loading a solution runs its MSBuild evaluation and design-time targets, `roslyn_build_project`, `roslyn_restore_packages` and `roslyn_clean_solution` run `dotnet` on it, and the code fix and refactoring tools load the analyzer and provider assemblies the projects reference. All of that executes with your permissions. Only run RoslynMcp with agents you trust, on projects you trust.
+The boundary keeps an agent away from paths nobody opened; it is **no defence against a hostile repository**. Loading a solution runs its MSBuild evaluation and design-time targets, `roslyn_build_project`, `roslyn_restore_packages` and `roslyn_clean_solution` run `dotnet` on it, and `roslyn_get_diagnostics` with `includeAnalyzers` and the code fix and refactoring tools load the analyzer and provider assemblies the projects reference. All of that executes with your permissions. Only run RoslynMcp with agents you trust, on projects you trust.
 
 ## Reporting a Vulnerability
 

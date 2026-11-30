@@ -532,7 +532,7 @@ The hook stays silent unless a RoslynMcp server is running for the directory the
 }
 ```
 
-- **Honored keys:** `elicit` (boolean), `workspace` (`"sdk"`, `"vs"`, or `"adhoc"`), `vsVersion` (see `--vs-version`), and `solution` — the file name of one `.sln`/`.slnx` beside the config file, selecting the default workspace when that directory holds several (a path with any directory component is ignored), `ignore` (directory names and paths; see `--ignore`), and `codeActions` (see `--code-actions`). Unknown keys are ignored.
+- **Honored keys:** `elicit` (boolean), `workspace` (`"sdk"`, `"vs"`, or `"adhoc"`), `vsVersion` (see `--vs-version`), `solution` — the file name of one `.sln`/`.slnx` beside the config file, selecting the default workspace when that directory holds several (a path with any directory component is ignored), `ignore` (directory names and paths; see `--ignore`), and `codeActions` (see `--code-actions`). Unknown keys are ignored.
 - **Discovery:** the server finds the file by walking up from each tool call's resolved `projectPath` — no reliance on the server's working directory. The file is read again when it changes, so an edit takes effect without a restart; a loaded workspace keeps the mode it was loaded in, and the default workspace the solution it settled on, until `roslyn_reload`.
 - **Precedence:** an explicit setting always wins over the committed file — CLI arg > env var > project file > built-in default. Note that `--elicit` written into an agent's global MCP config by `madq-roslynmcp setup` is a CLI arg and therefore overrides this file.
 - **Security:** the file is committed and potentially untrusted, so machine-specific settings (`--log-path`, `--msbuild-path`, backup paths) and `--preload` are never read from it.
