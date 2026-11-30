@@ -38,7 +38,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	// Destructive, though two of its three actions only read: the flag is per tool, add and
 	// remove rewrite a committed file, and a client that asks its user before a destructive call
 	// is the one guard the user sees against an agent that hides a directory by itself.
-	[McpServerTool(Name = "roslyn_ignore", Title = "Ignore Rules", OpenWorld = false, Destructive = true)]
+	[McpServerTool(Name = "roslyn_ignore", Title = "Ignore Rules", OpenWorld = false, Idempotent = true, Destructive = true)]
 	[Description(
 		"Lists, adds and removes the rules for the directories the server stays out of: the ones roslyn_list_files, roslyn_search_files and the lookup of a file by its name do not enter. " +
 		"action 'list' returns every rule in effect for the workspace root, grouped by where it comes from (built-in, build output, the config file, the command line or environment, the root .gitignore, a linked git worktree) and what it applies to. " +

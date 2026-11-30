@@ -12,8 +12,8 @@
     <OutputType>Exe</OutputType>
     <!-- .NET 10 is the minimum runtime (GA LTS). net11.0 is not targeted: global.json pins a 10.0
          SDK with latestFeature, which never rolls to another major version. To target it, raise the
-         pin and list net11.0 here; a target cannot add a framework, since the outer build has
-         settled the list before any target runs. -->
+         pin and list net11.0 here; a target cannot add a framework, since restore and the outer
+         build take the list from evaluation. -->
     <TargetFrameworks>net10.0</TargetFrameworks>
     <!-- Declares the CI matrix RIDs so every restore resolves all of them and packages.lock.json
          stays multi-RID on any host — a plain local restore can't trim it to the host RID, and
