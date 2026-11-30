@@ -52,13 +52,16 @@ Use this checklist when preparing a new release of RoslynMcp.
 ## Release Process
 
 ### 1. Version Bump
-- [ ] Update version in `Directory.Build.props` (`<VersionPrefix>` and `<VersionSuffix>` tags)
-- [ ] Confirm the GitHub milestone `vX.Y.Z` exists (omit pre-release suffix — use `vX.Y.Z`, not `vX.Y.Z-alpha`)
+- [ ] Update `<VersionPrefix>` in `Directory.Build.props`. From `0.9.0` on, a release has no `<VersionSuffix>`
+- [ ] **`0.9.0` only: the preview wording that had to wait for the release.** In this same commit: remove `<VersionSuffix>beta</VersionSuffix>` from `Directory.Build.props`; take `--prerelease` out of the install and update commands in `README.md` and `INSTALLATION.md`, with the `README.md` note that says it is required; remove the beta badge from `README.md`; take `--prerelease` out of the install hint in `scripts/Start-RoslynMcp.ps1`. These could not change earlier: `dev` is the default branch, and without `--prerelease` an install fails until a version without a suffix is on NuGet. Then delete this item
+- [ ] What names the version outside `Directory.Build.props`, in the same commit: `<PackageReleaseNotes>` in `src/RoslynMcp/RoslynMcp.csproj` (the version, its tag link and what it brings); the `--version` of the build-from-source install (Option C in `README.md` and `INSTALLATION.md`), which a clone of `dev` fails with after the bump; the latest tagged version in `ROADMAP.md`; and the benchmarks' `packages.lock.json`, refreshed by a restore of `benchmarks/RoslynMcp.Benchmarks` (CI never restores it, so nothing else notices)
+- [ ] `NUGET.md` links name this release's tag (`blob/vX.Y.Z/…`): it is the package's readme, and a link to `dev` would show docs of a later version
+- [ ] Confirm the GitHub milestone `vX.Y.Z` exists
 - [ ] Update CHANGELOG.md
   - [ ] Move `[Unreleased]` items to new version section
   - [ ] Add release date
   - [ ] Add link to GitHub release
-- [ ] Commit version bump: `git commit -m "chore: bump version to v0.X.Y-alpha"`
+- [ ] Commit version bump: `git commit -m "chore: bump version to v0.X.Y"`
 
 ### 2. Tag Release
 
@@ -69,8 +72,8 @@ Use this checklist when preparing a new release of RoslynMcp.
 - [ ] Confirm HEAD is the final commit before tagging
 
 ```bash
-git tag -a vX.Y.Z-alpha -m "Release vX.Y.Z-alpha"
-git push && git push origin vX.Y.Z-alpha
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push && git push origin vX.Y.Z
 # then immediately proceed to Create GitHub Release (as draft) — no commits in between
 ```
 
@@ -92,10 +95,10 @@ Get-ChildItem ./publish/net10.0/*.exe | Select-Object Name
 
 # Zip MCP server target (excluding local dev copy)
 $exc = @("RoslynMcpA.exe")
-Compress-Archive -Path (Get-ChildItem ./publish/net10.0 | Where-Object { $_.Name -notin $exc }) -DestinationPath ./artifacts/RoslynMcp-vX.Y.Z-alpha-net10.0.zip
+Compress-Archive -Path (Get-ChildItem ./publish/net10.0 | Where-Object { $_.Name -notin $exc }) -DestinationPath ./artifacts/RoslynMcp-vX.Y.Z-net10.0.zip
 
 # Zip log viewer
-Compress-Archive -Path ./publish/logviewer/* -DestinationPath ./artifacts/RoslynMcp-LogViewer-vX.Y.Z-alpha-net10.0.zip
+Compress-Archive -Path ./publish/logviewer/* -DestinationPath ./artifacts/RoslynMcp-LogViewer-vX.Y.Z-net10.0.zip
 ```
 
 ### 4. Create GitHub Release
@@ -106,20 +109,21 @@ Compress-Archive -Path ./publish/logviewer/* -DestinationPath ./artifacts/Roslyn
 
 ```powershell
 # Step 1: create as DRAFT — tag is not locked yet
-gh release create vX.Y.Z-alpha --draft --prerelease `
-  --title "RoslynMcp vX.Y.Z-alpha" `
+# (an -rc.N build only: add --prerelease; a release has none from 0.9.0 on)
+gh release create vX.Y.Z --draft `
+  --title "RoslynMcp vX.Y.Z" `
   --notes-file "$env:TEMP\release-notes.md" `
-  ./artifacts/RoslynMcp-vX.Y.Z-alpha-net10.0.zip `
-  ./artifacts/RoslynMcp-LogViewer-vX.Y.Z-alpha-net10.0.zip
+  ./artifacts/RoslynMcp-vX.Y.Z-net10.0.zip `
+  ./artifacts/RoslynMcp-LogViewer-vX.Y.Z-net10.0.zip
 
 # Step 2: verify assets on the release page, test the zips
 
 # Step 3: NEVER run this unilaterally — requires TWO explicit user confirmations.
 # Ask the user to confirm, wait for acknowledgement, then confirm again before running:
-# gh release edit vX.Y.Z-alpha --draft=false
+# gh release edit vX.Y.Z --draft=false
 ```
 
-- [ ] Create draft release with all 3 zip artifacts
+- [ ] Create draft release with both zip artifacts
 - [ ] Verify zip contents and release page look correct
 - [ ] Publish (un-draft) — ⚠️ requires TWO explicit user confirmations; never publish unilaterally
 
@@ -135,8 +139,8 @@ gh release create vX.Y.Z-alpha --draft --prerelease `
 > rotate. The workflow is gated on the `release` GitHub environment — add a required-reviewer
 > protection rule there for a manual approval gate before any token is minted.
 >
-> **`--prerelease` is required to install a prerelease-only version** (e.g. `0.8.1-beta`) —
-> `dotnet tool install --global MadQ.RoslynMcp --prerelease`.
+> **`--prerelease` is required only for a version with a suffix** (e.g. `0.8.1-beta`). From
+> `0.9.0` on, releases carry none: `dotnet tool install --global MadQ.RoslynMcp`.
 >
 > **Optional dress rehearsal:** before publishing to prod, push the package to
 > <https://int.nugettest.org> — a throwaway test gallery (uploads may not be preserved) that
@@ -150,11 +154,11 @@ dotnet pack src/RoslynMcp/RoslynMcp.csproj -c Pack -o artifacts
 
 # 2. Dry run — build + OIDC login + pack, but skip the push. Proves the Trusted
 #    Publishing policy (repo + workflow + environment) is configured correctly.
-gh workflow run publish.yml --ref vX.Y.Z-beta -f dry_run=true
+gh workflow run publish.yml --ref vX.Y.Z -f dry_run=true
 
 # 3. Real publish — pushes to nuget.org. The dispatched ref must be the release tag,
 #    and the tag must point at the exact commit the package is built from.
-gh workflow run publish.yml --ref vX.Y.Z-beta -f dry_run=false
+gh workflow run publish.yml --ref vX.Y.Z -f dry_run=false
 ```
 
 > ⚠️ **Order matters:** publish to NuGet **before** un-drafting the GitHub release — the
@@ -168,7 +172,7 @@ gh workflow run publish.yml --ref vX.Y.Z-beta -f dry_run=false
 - [ ] (optional) Dress-rehearse the gallery page + README render on int.nugettest.org
 - [ ] Dry run green (OIDC login + pack succeed)
 - [ ] Real publish — version accepted; tag now frozen
-- [ ] Verify install from prod: `dotnet tool install --global MadQ.RoslynMcp --prerelease`
+- [ ] Verify install from prod: `dotnet tool install --global MadQ.RoslynMcp`
 
 ### 6. Announce Release
 - [ ] Update README.md with new installation instructions (if NuGet published)
@@ -209,10 +213,7 @@ If a critical bug is found post-release:
 - **Minor (0.X.0)**: New features, backward-compatible
 - **Patch (0.0.X)**: Bug fixes, backward-compatible
 
-**Pre-release suffixes:**
-- `-alpha`: Early development, unstable API
-- `-beta`: Feature-complete, testing phase
-- `-rc.N`: Release candidate N
+**Pre-release suffixes:** releases up to `0.8.1` carried `-alpha` or `-beta`. From `0.9.0` on, a release has no suffix: still `0.x`, but no preview, so it installs without `--prerelease`. A suffix (`-rc.N`) is for a build published to be tried before its release, never for the release itself.
 
 **Pre-1.0 conventions (current):**
 
@@ -224,9 +225,9 @@ Guidelines for what gets which bump:
 - Description rewrites, attribute metadata, polish → PATCH
 - Bug fixes, correctness corrections → PATCH
 
-**Milestone naming:** Milestones omit the pre-release suffix (use `vX.Y.Z`, not `vX.Y.Z-alpha`) — the suffix is noise at the planning level.
+**Milestone naming:** `vX.Y.Z`, never with a suffix.
 
-**Tags and releases:** Always include the suffix (e.g. `vX.Y.Z-alpha`). Mark GitHub releases as pre-release until v1.0.0-beta.
+**Tags and releases:** the tag is the version, `vX.Y.Z` (a suffix only where the version has one). A GitHub release is not marked pre-release from `0.9.0` on; an `-rc.N` build is the one exception: its release is marked pre-release (`gh release create --prerelease`), and it installs with `--prerelease`.
 
 ---
 
