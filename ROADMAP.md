@@ -99,7 +99,7 @@ Distribution infrastructure and pre-launch hardening. First beta release — the
 |---|------|-------|-------|------|
 | ✅ | feature | Global BackupStore pruning + per-PID logs | Max-age eviction with run-count guard; PID-suffixed log files for multi-process safety | #172 |
 | ✅ | feature | dotnet tool packaging | `<PackAsTool>true</PackAsTool>`, `ToolCommandName`, `PackageId`, NuGet packaging support | #173 |
-| — | feature | MCP marketplace listings | smithery.yaml, listings on Smithery / mcp.so / glama.ai, README badges | #174 |
+| — | feature | MCP marketplace listings | smithery.yaml, listings on Smithery / mcp.so / glama.ai, README badges — not done; deferred past v0.9.0 | #174 |
 
 **Theme:** Ship it. Anyone can install in 30 seconds; AI tool directories surface RoslynMcp to new users.
 
@@ -116,18 +116,32 @@ Capabilities that text search fundamentally cannot provide — the tools that ju
 | ✅ | feature | `roslyn_find_overloads` | List all ordinary overloads declared on a containing type — shipped in v0.8.0-beta | #33 |
 | ✅ | feature | `roslyn_check_syntax` | Validate arbitrary C# snippet syntax without a full compilation — shipped in v0.8.0-beta | — |
 | ✅ | feature | `roslyn_apply_code_fix` | Apply a Roslyn code fix by diagnostic ID (Phase 1) — shipped in Unreleased | #86, #110, #242 |
-| — | investigation | LogViewer rework | `RoslynMcp.LogViewer` has active usability/correctness work; evaluate whether it should remain dev-only or become a broader supported surface | #118 |
-| — | investigation | Audit Roslyn workspace events | Evaluate `DocumentChanged` / `WorkspaceChanged` events for simplification opportunities | #142 |
+| ✅ | investigation | LogViewer rework | `RoslynMcp.LogViewer` reworked (closed before v0.8.0-beta) and kept a dev-only tool, not part of the MCP server or the tool package | #118 |
+| — | bug | LogViewer: a tailer stays stale after a lost file-watcher event | Open | #410 |
+| — | investigation | Audit Roslyn workspace events | Evaluate `DocumentChanged` / `WorkspaceChanged` events for simplification opportunities — deferred past v0.9.0 | #142 |
 | ✅ | enhancement | Surface persistent prune/log failures | `roslyn_info` now exposes `prune_errors` for persistent backup/log pruning failures — shipped in v0.8.0-beta | #176 |
 | ✅ | enhancement | Per-project server args in `setup-project` | `setup-project` writes a committable `.madq_roslynmcp.json` at the repo root, read by the server itself (works with every MCP client, unlike per-agent project configs) and carrying `elicit` / `workspace`; follow-up to the #219 `setup` opt-in — shipped (Unreleased) | #220 |
+| ✅ | feature | Roslyn's semantic analyses for agents | `roslyn_analyze_region`, expression facts in `roslyn_get_symbol_info`, `roslyn_annotate_source` — shipped (Unreleased) | #351, #355, #502 |
+| ✅ | feature | Code refactorings and Roslyn's own fixers | `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring`; `roslyn_preview_code_fix` offers Roslyn's and the project's fixers — shipped (Unreleased) | #389 |
+| ✅ | enhancement | Places under their declarations | References, callers, diagnostics, search hits and literals are grouped under the declaration they are in, with the line's text; leaner answers; previews send their diff as raw text — shipped (Unreleased) | #460, #487, #490, #491 |
+| ✅ | feature | Editing | `roslyn_multi_edit`; syntax and project-file XML checks on `roslyn_replace_in_file` — shipped (Unreleased) | #475, #476, #245 |
+| ✅ | feature | `roslyn_get_project_info` evaluates | The value of any MSBuild property, and the elements that set it — shipped (Unreleased) | #244 |
+| ✅ | feature | A root of several solutions | Each call lands in the solution above what it names; `allSolutions` searches across them — shipped (Unreleased) | #501, #551, #552, #555 |
+| ✅ | feature | Ignore paths and `roslyn_ignore` | `ignore` takes paths, a one-level wildcard and exceptions; the rules can be listed, explained and changed while a session runs — shipped (Unreleased) | #543, #545 |
+| ✅ | enhancement | `roslyn_reload` replaces `roslyn_respawn` | Unloads every workspace without ending the process — shipped (Unreleased) | #554 |
+| ✅ | enhancement | Load health and watching | Partly loaded, unrestored and badly loaded projects are reported; a file watcher that cannot start or fails is said — shipped (Unreleased) | #456, #495, #499, #547, #549 |
+| ✅ | security | Workspace boundary follow-ups | Project directories outside the root and the files a build uses are trusted; unreadable links lead out; every apply writes where the boundary resolved — shipped (Unreleased) | #335, #541, #568, #570, #583 |
+| — | enhancement | Findings from the first session on a root of several solutions | Open | #546 |
+| — | meta | Release plan for v0.9.0 | Open | #493 |
+| — | feature | `roslyn_run_tests`, refactoring parameters for dialog actions, "eager" steering, `roslyn_find_symbols_with_attribute` | Deferred past v0.9.0 | #556, #443, #442, #263 |
 
 **Theme:** The "wow" release. Capabilities that grep can't match and agents can't fake.
 
 ---
 
-### v1.0.0-beta — Style-Aware Editing
+### Future — Style-Aware Editing
 
-Agents that use RoslynMcp don't just understand code — they respect the author's formatting choices.
+Agents that use RoslynMcp don't just understand code — they respect the author's formatting choices. Not scheduled: the v1.0.0-beta milestone was removed, and these issues are on the *Future* milestone.
 
 | # | Type | Title | Scope | Audit refs |
 |---|------|-------|-------|------------|
@@ -161,8 +175,9 @@ v0.4.0 (crashes + invisible tools)
               └─► v0.7.0 (get_member_body + enhancements + AGENTS.md)
                     ├─► v0.8.0-beta (dotnet tool + marketplace — public launch)
                     └─► v0.9.0 (semantic analysis tools)
-                          └─► v1.0.0-beta (style-aware editing)
-                                └─► v1.0.0 (stable)
+                          └─► v1.0.0 (stable)
+
+Future (unscheduled): style-aware editing
 ```
 
 v0.8.0-beta and v0.9.0 are independent — they can be developed in parallel once v0.7.x ships.
@@ -234,11 +249,10 @@ The FSW feedback loop (TryApplyChanges re-triggers FSW) was found during v0.6.0 
 RoslynMcp is designed to be straightforward to extend. Every tool follows the same pattern: inherit from `RoslynMcpTool`, call `TryGetCompilation`, use Roslyn APIs, return structured results. See `AGENTS.md` for project layout, code style, and tool-choice guidance.
 
 **Most accessible to new contributors:**
-- **Issue #16** (filtering parameters) — small, well-scoped enhancements to existing tools
-- **Issue #19** (supporting analysis tools) — each sub-tool is independent and follows established patterns
-- **Issue #6** (output correctness) — small fixes across a few files
+- **Issue #263** (`roslyn_find_symbols_with_attribute`) — a new read-only tool that follows the established pattern; labelled *good first issue*
+- **Issue #99** (making agents reliably choose `roslyn_*` tools) — *help wanted*; descriptions and guidance rather than Roslyn internals
 
 **Needs deep Roslyn experience:**
-- **Issue #18** (call graph tools) — IOperation tree walking
-- **Issues #20–21** (style infrastructure) — trivia manipulation at scale
-- **Issues #22–23** (style application) — the hardest correctness guarantees in the project
+- **Issues #34–35** (style inference, `preserveStyle`) — trivia manipulation at scale
+- **Issues #36–37** (style application, file-wide column alignment) — the hardest correctness guarantees in the project
+- **Issue #86** (shared workspace service via named pipes) — *help wanted*; a multi-instance architecture

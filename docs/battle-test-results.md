@@ -2,6 +2,8 @@
 
 **First battle-test run — Sonnet 4.6, medium effort, March 2026**
 
+> **Note (November 2026, before v0.9.0):** These results are a record of their time and have not been re-run. Several findings below have since been addressed: `projectPath` accepts relative paths and `.sln`/`.slnx` files, `roslyn_find_references` gives each reference with its line's text under the declaration it is in, and `roslyn_get_diagnostics` groups its findings by file, declaration and message. `roslyn_replace_body` was never added; `roslyn_replace_in_code` replaces a whole member by name. See [CHANGELOG.md](../CHANGELOG.md) for what changed.
+
 We tested RoslynMcp against three repos with the same prompts, with and without roslyn_* tools. Here's what we found — the good, the bad, and the honest.
 
 **Test repos:**

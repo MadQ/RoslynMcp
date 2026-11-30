@@ -164,7 +164,7 @@ There is no project-wide formatting standard, and no style script or linter enfo
    - `Analysis/` for read-only semantic queries
    - `Search/` for file/content discovery
    - `Editing/` for file mutation tools
-   - `Rename/` and `Refactoring/` for preview/apply workflows
+   - `Rename/`, `CodeFix/` and `Refactoring/` for preview/apply workflows
    - `Build/` for build / restore / clean tooling
 
    ```csharp
@@ -206,7 +206,7 @@ There is no project-wide formatting standard, and no style script or linter enfo
 
 2. **No manual DI registration needed** — `WithToolsFromAssembly()` in `src/RoslynMcp/Program.cs` auto-discovers all `[McpServerToolType]` classes
 
-3. **Add tests** under `src/TestHarness/Tests/` and wire them into `src/TestHarness/TestHarnessProgram.cs` if the new coverage needs a new test section
+3. **Add tests** under `src/TestHarness/Tests/`, and add a new group to `HarnessGroups.All` in `src/TestHarness/HarnessGroups.cs` if the new coverage needs one
 
 4. **Update documentation**:
    - README.md (tool catalog table)
@@ -224,7 +224,7 @@ Tools are the user-facing API surface. Exception handling must be explicit, info
 - Catch **specific exception types** (`ArgumentException`, `IOException`, `UnauthorizedAccessException`, etc.)
 - Return tool errors through the scope terminal with structured error objects:
   ```csharp
-  return scope.Error(new ErrorResult("Short description", Hint: "..."));
+  return scope.Error(new ErrorResult("Short description", hint: "..."));
   ```
 
 **❌ Don't:**
@@ -285,7 +285,7 @@ Exception filters (`when` clauses) have a reputation for being obscure or "too c
 ```csharp
 // Consolidate multiple file system exceptions
 catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException) {
-    return scope.Error(new ErrorResult("File system error", Hint: ex.Message));
+    return scope.Error(new ErrorResult("File system error", hint: ex.Message));
 }
 
 // Conditional catch based on exception state
@@ -317,19 +317,31 @@ Exception filters are especially useful for:
 RoslynMcp/
 ├── src/
 │   ├── RoslynMcp/              # Main MCP server project
-│   │   ├── Tools/              # Tool implementations
+│   │   ├── Tools/              # Tool implementations (Analysis, Search, Editing, Rename, CodeFix, Refactoring, Build)
+│   │   ├── Cli/                # Subcommands of the tool command (setup, setup-project, hook, update, …)
+│   │   ├── CodeActions/        # Code fix and refactoring providers (CodeActionHost and its helpers)
 │   │   ├── Program.cs          # MCP protocol + DI setup
 │   │   ├── WorkspaceManager*.cs # Workspace caching (partial: .cs, .Resolution.cs, .Instance.cs, .Instance.*.cs)
-│   │   ├── ApprovalStore.cs    # Rename approval state
+│   │   ├── SecurityBoundary*.cs # Which paths the file tools may read and write
+│   │   ├── ApprovalStore.cs    # Approval state of the preview/apply workflows
 │   │   └── SolutionDiff.cs     # Unified diff generation
+│   ├── RoslynMcp.Analyzers/    # Roslyn analyzers (RMCP001–RMCP011) applied to this repository
+│   ├── RoslynMcp.DevHost/      # Development host that swaps server builds under running sessions
+│   ├── RoslynMcp.LogViewer/    # Development log viewer
 │   └── TestHarness/            # Test suite
-├── .github/                # GitHub-specific files
-├── .meta/                  # Project metadata
+├── .github/                # GitHub-specific files (workflows, issue templates, extensions)
+├── .githooks/              # Pre-commit hook (strips BOMs from .cs files)
+├── benchmarks/             # Benchmark baseline
+├── scripts/                # Development scripts (dev host publishing, WSL harness run, server start)
 ├── docs/                   # Project documentation
+│   ├── development/        # Internals: workspace sync, dev host, discovery pattern
+│   ├── guides/             # Troubleshooting guide
+│   ├── plans/              # Design plans (historical)
 │   ├── process/            # Checklists and process guides
-│   ├── sessions/           # Session handoff notes and archived session docs
-│   ├── MSBUILD_API_ANALYSIS.md  # MSBuild vs Roslyn architecture rationale
-│   └── ScratchPad.md       # Owner scratchpad
+│   ├── reference/          # Workspace modes and tool assessments
+│   ├── tools/              # Per-tool references
+│   ├── troubleshooting/    # Specific known issues
+│   └── MSBUILD_API_ANALYSIS.md  # MSBuild vs Roslyn architecture rationale
 ├── README.md               # Main documentation
 ├── INSTALLATION.md         # Setup instructions
 └── CHANGELOG.md            # Version history
@@ -345,7 +357,7 @@ MCP transmits tool parameters as JSON, which uses `\n` (LF) for newlines. But fi
 
 This is not specific to RoslynMcp. **Any MCP server that matches tool input against file content is affected.** The pattern (content from disk with platform line endings, pattern from JSON with LF-only) is universal.
 
-RoslynMcp addresses this with `BuildLiteralRegex` in the tool base class, which replaces literal `\n` in escaped patterns with `\r?\n` so they match both line ending styles. Writing tools also offer a `normalizeLineEndings` parameter (default `true`) that adjusts replacement text to match the file's existing convention.
+RoslynMcp addresses this with `BuildLiteralRegex` in the tool base class, which splits a literal pattern at its newlines, escapes each line, and joins them with `\r?\n` so they match both line ending styles. Writing tools also offer a `normalizeLineEndings` parameter (default `true`) that adjusts replacement text to match the file's existing convention.
 
 If you're building MCP tools that edit files, consider handling this in your implementation.
 

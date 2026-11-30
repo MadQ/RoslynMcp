@@ -6,9 +6,9 @@ This was originally observed as RoslynMcp wandering into unrelated OneDrive cont
 effective workspace root was far too broad.
 
 The current source code has important mitigations:
-- an omitted `projectPath` never means "load the CWD": it resolves to a session default workspace that must be a `.sln`/`.slnx` or `.csproj` — found in the root (`--root` / `ROSLYNMCP_ROOT` / CWD) or a solution above it, never by searching downward and never as an AdhocWorkspace. A server started in a home directory or on a drive root gets `missing_project_path`, not a recursive `*.cs` crawl (#295)
+- an omitted `projectPath` never means "load the CWD": it resolves to a session default workspace that must be a `.sln`/`.slnx` or `.csproj` — found in the root (`--root` / `ROSLYNMCP_ROOT` / CWD) or a solution above it, and never as an AdhocWorkspace. Only a root named with `--root` or `ROSLYNMCP_ROOT` is searched downward, four levels deep and for solution files only (#501); the CWD, a home directory and a directory above one never are. A server started in a home directory or on a drive root gets `missing_project_path`, not a recursive `*.cs` crawl (#295)
 - `WorkspaceManager.ResolveProjectPath()` rejects dangerous roots such as drive roots and known system directories
-- Adhoc enumeration skips hidden/system directories plus `node_modules`, `bin`, `obj`, `.git`, `.vs`, and `packages`
+- Adhoc enumeration skips hidden/system directories plus `node_modules`, `bin`, `obj`, `.git`, `.vs`, `packages`, configured ignore names and linked git worktrees
 
 But the issue is **not completely impossible**: if you explicitly pass a broad directory such as
 your home directory or a OneDrive root, AdhocWorkspace will still treat that directory as the
@@ -52,19 +52,19 @@ workspace root and recurse through it looking for `*.cs`.
 - empty → the session default workspace (a solution or project only — see above), or `missing_project_path` when there is none
 - `.sln`/`.slnx` or `.csproj` path → use it directly
 - directory with a `.csproj` in that directory → MSBuildWorkspace
-- directory with **no** `.csproj` → AdhocWorkspace rooted at that directory
+- directory with **no** `.csproj` → AdhocWorkspace rooted at that directory, unless it is the root of a set of several solutions (#501), which is never loaded as a workspace
 - source file path → walk upward looking for a `.csproj`
 
 Relevant source behavior:
 - empty path with no usable default throws `missing_project_path`
 - drive roots / known system directories are rejected as invalid project locations
-- relative paths are still resolved against the server's working directory
+- relative paths are resolved against the default workspace's directory when they name something there, and against the server's working directory otherwise (#298)
 
 ### Adhoc file enumeration
 
 When RoslynMcp loads AdhocWorkspace, `EnumerateFilesWithErrorHandling()`:
 - skips hidden and system directories
-- skips `node_modules`, `bin`, `obj`, `.git`, `.vs`, and `packages`
+- skips `node_modules`, `bin`, `obj`, `.git`, `.vs`, `packages`, the names configured with `--ignore` / `ROSLYNMCP_IGNORE` / `"ignore"`, and linked git worktrees below the root
 - swallows `UnauthorizedAccessException` and `DirectoryNotFoundException`
 
 That makes the old "scan the entire drive root" scenario much less likely, but **does not**
@@ -76,7 +76,7 @@ The contamination pattern is now narrower and simpler than this file originally 
 
 1. A caller passes a `projectPath` that resolves to a directory far above the intended repo
 2. That directory contains no `.csproj`, so RoslynMcp chooses AdhocWorkspace
-3. Adhoc enumeration and the `FileSystemWatcher(rootPath, "*.cs")` both operate under that broad root
+3. Adhoc enumeration and the workspace's file watchers (`WatchPlanner`, split around the never-input directories) both operate under that broad root
 4. OneDrive placeholder files or unrelated repos inside that tree can surface I/O noise
 
 ## OneDrive "Cloud File Provider" Error
@@ -135,7 +135,7 @@ best-effort and exception-tolerant.
    - Avoid: `C:\Users\madq4`
 
 2. **Do not rely on server CWD**
-   - relative `projectPath` values still resolve against the server working directory
+   - a relative `projectPath` that names nothing under the default workspace's directory resolves against the server working directory
    - global client configs should prefer absolute repo paths when practical
 
 3. **Avoid broad Adhoc roots**

@@ -2,14 +2,14 @@
 
 Complete setup instructions for all major MCP-compatible AI coding assistants.
 
-> **⚠️ Security Note:** RoslynMcp runs with your user permissions. File access is bounded to the resolved workspace tree — project/solution root plus referenced projects ([#9](https://github.com/MadQ/RoslynMcp/issues/9)) — but `projectPath` can still target any project you can read, so only use with trusted agents and on projects you control.
+> **⚠️ Security Note:** RoslynMcp runs with your user permissions. File access is bounded to the resolved workspace tree — project/solution root plus referenced projects ([#9](https://github.com/MadQ/RoslynMcp/issues/9)), and single files the build uses from outside them (a linked source file, the nearest `Directory.Build.*` above a project) — but `projectPath` can still target any project you can read, so only use with trusted agents and on projects you control.
 
 > **⚠️ Not all configurations have been verified in production.**  
 > GitHub Copilot and Claude Desktop are tested and confirmed working. Other clients follow documented MCP patterns but may require adjustments. Contributions and corrections welcome!
 
 > **Also see:** [README.md](README.md) for the tool catalog, agent instructions, and architecture details.
 
-> All `roslyn_*` tools support multi-project workflows via the `projectPath` parameter. Individual tool calls can target different projects without restarting the server. Search, read, edit, and build tools also accept an omitted `projectPath` and use the session's default workspace — see [`--root`](#cli-flags).
+> All `roslyn_*` tools support multi-project workflows via the `projectPath` parameter. Individual tool calls can target different projects without restarting the server. Every tool that takes a `projectPath` also accepts it omitted and then uses the session's default workspace — see [`--root`](#cli-flags).
 
 ---
 
@@ -453,10 +453,10 @@ RoslynMcp.exe [root] [options]
 
 | Argument | Description |
 |----------|-------------|
-| `--root <path>`, or a bare `[root]` | The session's **default workspace**, used by any tool call that omits `projectPath`. A directory resolves to the one `.sln`/`.slnx` in it (pick among several with `"solution"` in `.madq_roslynmcp.json`), else the nearest solution above it, else its single `.csproj`; a `.sln`/`.slnx`/`.csproj` path is used as-is. Never searches downward; drive roots and system directories are rejected. Default: the server's working directory. When nothing qualifies, tool calls that omit `projectPath` fail with `missing_project_path`. |
+| `--root <path>`, or a bare `[root]` | The session's **default workspace**, used by any tool call that omits `projectPath`. A directory resolves to the one `.sln`/`.slnx` in it (pick among several with `"solution"` in `.madq_roslynmcp.json`), else the nearest solution above it, else its single `.csproj`; a `.sln`/`.slnx`/`.csproj` path is used as-is. Only for a root that was named (`--root`, a bare `[root]` or `ROSLYNMCP_ROOT`, never the working directory, a home directory or one above it), and only when nothing was found so far, the solutions up to four directory levels below it are looked for: one of them is the default workspace; several make the root a set of solutions, where a call lands in the solution above the file it names and a call that names nothing asks for a solution. Drive roots and system directories are rejected. Default: the server's working directory. When nothing qualifies, tool calls that omit `projectPath` fail with `missing_project_path`. |
 | `-p`, `--preload <path>` | Pre-warm a workspace on startup. Repeat the flag to preload multiple projects. Preloading does not change the default workspace — use `--root` for that. |
 | `--workspace` | Override workspace mode: `auto` (default), `sdk`, `vs`, `adhoc`. See [Workspace Modes Reference](docs/reference/WORKSPACE_MODES.md). |
-| `--ignore <name>` | An extra directory name the server stays out of when listing, resolving, and watching files. Repeat the flag for several. A bare directory name only — no paths or wildcards. `node_modules`, `.git`, `.vs`, and `packages` are always skipped. Also settable per project as `"ignore": ["name", …]` in `.madq_roslynmcp.json`. |
+| `--ignore <name>` | An extra directory name the server stays out of when listing, resolving, and watching files. Repeat the flag for several. A bare directory name only — no paths or wildcards. `node_modules`, `.git`, `.vs`, and `packages` are always skipped. Also settable per project as `"ignore": ["name", …]` in `.madq_roslynmcp.json`, whose list also takes paths relative to the file (`a/b`, `a/*`, and `!a/b` as an exception). The `roslyn_ignore` tool lists the rules in effect, explains one directory, and adds or removes an entry of that file while a session runs. |
 | `--log-path` | Override the log file base path. Pass an empty string to disable logging. |
 | `--msbuild-path` | Override the MSBuild installation path used for workspace loading — a dotnet SDK directory or a Visual Studio `MSBuild\Current\Bin` directory. Honored in `auto`, `sdk`, and `vs` modes; ignored in `adhoc`, which skips MSBuild entirely. If the path is invalid, the server falls through to normal discovery. |
 | `--vs-version` | Pin the Visual Studio version used to load legacy (.NET Framework) projects: `17`, `17.14`, or a vswhere range like `[17.0,18.0)`. Steers Roslyn's MSBuild BuildHost in every mode except `adhoc`; `--msbuild-path` still wins. Also settable per project as `vsVersion` in `.madq_roslynmcp.json`. See [Pinning the Visual Studio Version](docs/reference/WORKSPACE_MODES.md#pinning-the-visual-studio-version). |
@@ -470,7 +470,7 @@ RoslynMcp.exe [root] [options]
 ### Environment variables
 
 Where a variable has an equivalent CLI flag, the **flag wins** — the full order is
-`CLI arg > env var > project file > built-in default`.
+`CLI arg > env var > project file > built-in default`, with the user config file (`ROSLYNMCP_USER_CONFIG`) between the project file and the default for the `codeActions` settings.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -479,6 +479,7 @@ Where a variable has an equivalent CLI flag, the **flag wins** — the full orde
 | `ROSLYNMCP_IGNORE` | *(none)* | Same as `--ignore` — extra directory names to skip, separated by commas or semicolons. Names only: paths and exceptions (`"ignore": ["Libs/*", "!Libs/Keep"]`) go in `.madq_roslynmcp.json`, whose list this replaces when set. |
 | `ROSLYNMCP_LOG_PATH` | `%LOCALAPPDATA%\RoslynMcp\logs\roslynmcp.{pid}.log` | Log file base path. PID is always injected before the extension. Set to empty string to disable logging. |
 | `ROSLYNMCP_BACKUP_PATH` | `%LOCALAPPDATA%\RoslynMcp\backups` | Backup store root for `roslyn_write_file` / `roslyn_local_history`. Set to empty to disable backups. |
+| `ROSLYNMCP_HEARTBEAT_PATH` | `%LOCALAPPDATA%\RoslynMcp` | Directory of the heartbeat files each server writes and the [tool-use hook](#tool-use-hooks) reads, to stay silent in a session no server works for. Set it for the servers and the hook alike. |
 | `ROSLYNMCP_LOG_MAX_AGE_DAYS` | `30` | Delete old per-PID log files after this many days. |
 | `ROSLYNMCP_BACKUP_MAX_AGE_DAYS` | `90` | Delete old backup snapshots after this many days. |
 | `ROSLYNMCP_BACKUP_ORPHAN_MAX_AGE_DAYS` | `7` | Delete a backup snapshot after this many days when the tree its file was in has been removed whole (a deleted checkout, a temporary directory): the file, its folder and its project are gone, and no folder above it holds a repository, a solution or a project. Nothing is left to restore it into. Everything else keeps the full retention: a file deleted from a project that still exists, a renamed project folder inside a repository, and anything on a drive or volume that may only be detached. Never more than `ROSLYNMCP_BACKUP_MAX_AGE_DAYS`. |
@@ -531,8 +532,8 @@ The hook stays silent unless a RoslynMcp server is running for the directory the
 }
 ```
 
-- **Honored keys:** `elicit` (boolean), `workspace` (`"sdk"`, `"vs"`, or `"adhoc"`), `vsVersion` (see `--vs-version`), and `solution` — the file name of one `.sln`/`.slnx` beside the config file, selecting the default workspace when that directory holds several (a path with any directory component is ignored). Unknown keys are ignored.
-- **Discovery:** the server finds the file by walking up from each tool call's resolved `projectPath` — no reliance on the server's working directory. The result is cached, so edits to the file require a server restart.
+- **Honored keys:** `elicit` (boolean), `workspace` (`"sdk"`, `"vs"`, or `"adhoc"`), `vsVersion` (see `--vs-version`), and `solution` — the file name of one `.sln`/`.slnx` beside the config file, selecting the default workspace when that directory holds several (a path with any directory component is ignored), `ignore` (directory names and paths; see `--ignore`), and `codeActions` (see `--code-actions`). Unknown keys are ignored.
+- **Discovery:** the server finds the file by walking up from each tool call's resolved `projectPath` — no reliance on the server's working directory. The file is read again when it changes, so an edit takes effect without a restart; a loaded workspace keeps the mode it was loaded in, and the default workspace the solution it settled on, until `roslyn_reload`.
 - **Precedence:** an explicit setting always wins over the committed file — CLI arg > env var > project file > built-in default. Note that `--elicit` written into an agent's global MCP config by `madq-roslynmcp setup` is a CLI arg and therefore overrides this file.
 - **Security:** the file is committed and potentially untrusted, so machine-specific settings (`--log-path`, `--msbuild-path`, backup paths) and `--preload` are never read from it.
 

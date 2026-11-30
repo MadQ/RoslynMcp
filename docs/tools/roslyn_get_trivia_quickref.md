@@ -20,7 +20,7 @@
 ```
 
 Discovery returns:
-- `list_syntax_kinds` → `count: 568`, plus `common_kinds` and `all_kinds`
+- `list_syntax_kinds` → `count: 574`, plus `common_kinds` and `all_kinds`
 - `list_trivia_kinds` → `count: 31`, plus `common_kinds` and `all_kinds`
 
 ## Common use cases

@@ -172,13 +172,15 @@ project's directory resolves: the nearest `global.json`, else the newest SDK ins
 server's. Without `obj\project.assets.json`, a newer SDK's design-time build (11.0.100-rc.3 was
 seen) resolves no references at all, and a 10.0 SDK's the framework's but none of the packages'.
 Neither reports a failure. A project counts as not restored when it has no assets file and either
-no references or a `PackageReference` (in the project file, the `Directory.Build.props` /
-`.targets` / `Directory.Packages.props` above it, or what those import). A project with only the
-framework's references loads the same restored or not, and is not reported. The files are read
-as text and only inside the workspace's root: a `Directory.Build.props` above a workspace loaded
-from a single `.csproj`, or a project file outside the root, is not read, and such a project is
-reported only when it has no references at all. A legacy (non-SDK) project counts by its own file
-only, since a shared props file often adds packages for SDK projects alone.
+no references or a `PackageReference` or `GlobalPackageReference` (in the project file, the
+`Directory.Build.props` / `.targets` / `Directory.Packages.props` above it, or what those import). A
+project with only the framework's references loads the same restored or not, and is not reported.
+The files are read as text, and only where the server may read files: the workspace root, the
+directory of each loaded project (also one outside the root), and the nearest
+`Directory.Build.props` / `.targets` / `Directory.Packages.props` above each project. A file those
+import from anywhere else is not read, and a package declared only there is not seen; such a
+project is reported only when it has no references at all. A legacy (non-SDK) project counts by
+its own file only, since a shared props file often adds packages for SDK projects alone.
 
 **Fix:** `roslyn_restore_packages`. It restores the projects and reloads the workspace. A reload
 or `roslyn_reload` alone repeats the same load. A `global.json` that pins an older SDK also avoids
@@ -415,7 +417,7 @@ Accepts `17`, `17.14`, or a vswhere range like `[17.0,18.0)`. The version pin al
 **Solution:**
 1. **Wait a moment** — tools automatically rebuild on next call
 2. **Call any tool again** — forces recompilation
-3. **Use `roslyn_build_project`** — explicitly triggers rebuild
+3. **Call `roslyn_check_drift`** — it compares the files on disk with the workspace and says whether a reload is pending; `roslyn_reload` unloads every workspace so the next call loads it afresh
 4. **Check file watcher** — ensure no antivirus/security software blocking file system events
 
 ---
@@ -453,10 +455,12 @@ NETSDK1209: The current Visual Studio version does not support targeting .NET 11
 2. **Manually invalidate:**
    - Make a trivial edit and save
    - Call any RoslynMcp tool — forces recompilation
+   - Or call `roslyn_reload`, which unloads every workspace so the next call loads it from disk
 
 3. **Check FileSystemWatcher:**
    - Antivirus software may block file system events
    - Large directory trees (>10K files) may exceed watcher limits
+   - `roslyn_check_drift` lists `unwatched_roots` and `degraded_roots`, the directories whose watcher could not start or lost part of its watches (see [Linux: edits made outside the server are not noticed](#linux-edits-made-outside-the-server-are-not-noticed-file-watching-is-off))
 
 ---
 
@@ -492,7 +496,9 @@ NETSDK1209: The current Visual Studio version does not support targeting .NET 11
 **Solution:**
 1. **Target specific project** — don't load entire solution if unnecessary
 2. **Use `projectPath` parameter** — prefer the exact `.csproj` you want to inspect
-3. **Restart RoslynMcp** — clears workspace cache
+3. **Call `roslyn_reload`** — unloads every workspace the server holds; each loads again at its next use
+4. **Keep fewer workspaces** — `ROSLYNMCP_MAX_CACHED_WORKSPACES` (default 5) caps how many the server holds at once
+5. **Restart RoslynMcp** — starts with nothing loaded
 
 **Expected memory usage:** highly project-dependent; multi-project MSBuild workspaces use
 more memory than small Adhoc workspaces.
@@ -646,4 +652,4 @@ If none of the above solutions work:
 
 ---
 
-**Last Updated:** 2026-07-18 (v0.8.1-beta)
+**Last Updated:** 2026-11-30

@@ -22,7 +22,7 @@ built-in tools only if a roslyn tool fails.
   Use this INSTEAD OF reading the entire file. Returns only the code you need.
 - `roslyn_read_file` — Read a file from the Roslyn workspace (in-memory, always
   up-to-date for tracked text documents: `.cs` source, declared `AdditionalFiles`
-  items, and `.editorconfig`). Use INSTEAD OF Read for .cs files. Everything else
+  items, and `.editorconfig`/`.globalconfig`). Use INSTEAD OF Read for .cs files. Everything else
   is read from disk.
 - `roslyn_get_file_outline` — Get the structure of a file (types, members,
   signatures). Use INSTEAD OF reading a file to understand its layout.
@@ -34,8 +34,11 @@ built-in tools only if a roslyn tool fails.
 
 ### Discovering Code
 
-- `roslyn_search_files` — Regex search across all files in the project. Use
-  INSTEAD OF Grep for code search within a .NET project.
+- `roslyn_search_files` — Regex search over the project's C# source; a
+  `filePattern` such as `*.csproj`, `*.md` or `*` also searches the other text
+  files under the root. Each hit comes under the declaration it is in, with the
+  `lines` to read it and the `at` to edit it. Use INSTEAD OF Grep for code
+  search within a .NET project.
 - `roslyn_semantic_search` — Search filtered by semantic context: comments,
   strings, identifiers, XML docs, or code-only. Use when you need to find
   matches in a specific context (e.g., "TODO" in comments only).
@@ -80,7 +83,8 @@ built-in tools only if a roslyn tool fails.
 - `roslyn_find_implementations` — Find implementations of an interface or
   overrides of a virtual/abstract method. Grep cannot do this.
 - `roslyn_get_symbol_definition` — Jump to a symbol's declaration. Returns file,
-  line, and the declaration source.
+  line, signature and doc summary, with the `lines` the declaration takes and
+  the `at` its node starts on.
 - `roslyn_get_symbol_info` — Resolve the symbol at a specific file/line/column,
   on a reference or a declaration. Returns kind, containing type and type, plus
   what text cannot show: nullable flow state at that point, implicit conversions,
@@ -124,6 +128,9 @@ built-in tools only if a roslyn tool fails.
 - `roslyn_insert_lines` — Insert lines at a specific location (by line number
   or anchor pattern). Use when ADDING new lines rather than replacing existing
   content -- no need to construct surrounding-context patterns.
+- `roslyn_multi_edit` — Several edits of the three tools above in one call, in
+  one file or several. Positions refer to the files as last read, and all edits
+  are written or none. Use whenever a change is more than one edit.
 - `roslyn_write_file` — Write or create files atomically with automatic
   crash-safe backup snapshots. Use for wholesale file rewrites or creating new files.
   Returns a backup token usable with `roslyn_local_history` to undo.
@@ -181,6 +188,13 @@ cannot mistype a line.
 
 - `roslyn_info` — Server version, PID, uptime, MSBuild discovery method, and
   log markers. Use to verify the server is running and check its configuration.
+- `roslyn_check_drift` — Workspace health: files changed on disk that the
+  workspace missed, projects that loaded badly or were never restored, and a
+  reload still pending. Use when results look stale or diagnostics report
+  errors you do not believe.
+- `roslyn_reload` — Unload every workspace, so the next call loads it from disk
+  as a fresh server would. Use when a workspace loaded badly and did not
+  recover by itself.
 ```
 
 ---
@@ -204,6 +218,7 @@ are more accurate than grep/Read/Edit.
 - Syntax check: `roslyn_check_syntax` (pre-flight before writes, optional semantic validation)
 - Editing: `roslyn_replace_in_code` (C#) / `roslyn_replace_in_file` (any) > Edit
 - Insert: `roslyn_insert_lines` (by line or anchor) > Edit with context patterns
+- Several edits: `roslyn_multi_edit` (one call, all written or none) > a run of single edits
 - Write/Undo: `roslyn_write_file` (create/rewrite) + `roslyn_local_history` (undo)
 - Rename: `roslyn_preview_rename` + `roslyn_apply_rename` > find-and-replace
 - Refactor: `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring` (move type to file, extract method, introduce local, …) > retyping code

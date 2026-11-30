@@ -13,13 +13,13 @@ The discovery pattern allows tools to self-document by listing available paramet
 ```csharp
 [McpServerTool(Name = "roslyn_my_tool")]
 public object MyTool(
-    [Description(ProjectPathDescription)] string projectPath,
+    [Description(OptionalProjectPathDescription)] string? projectPath = null,
     [Description("Filter by syntax kind. Use listSyntaxKinds=true to see options.")] 
     string? syntaxKind = null,
     [Description("Set to true to list all available syntax kinds.")] 
     bool listSyntaxKinds = false)
 {
-    using var scope = BeginTool("roslyn_my_tool");
+    using var scope = BeginTool("roslyn_my_tool", syntaxKind);
 
     // Handle discovery requests using Try pattern
     if(TryHandleDiscovery(listSyntaxKinds, false, false, false, false, out var discovery))
@@ -39,7 +39,7 @@ if(!string.IsNullOrEmpty(syntaxKind)) {
     var filtered = nodes.Where(n => n.Kind().ToString() == syntaxKind).ToList();
 
     if(filtered.Count == 0)
-        return NoMatchingSyntaxKindError(syntaxKind);
+        return scope.Failed("unknown syntax kind", NoMatchingSyntaxKindError(syntaxKind));
 
     nodes = filtered;
 }
@@ -187,4 +187,4 @@ When adding discovery to a tool:
 
 ---
 
-**Last Updated:** 2026-07-18 (v0.8.1-beta)
+**Last Updated:** 2026-11-30

@@ -114,7 +114,7 @@ This installs your local build as the `madq-roslynmcp` command, exactly like Opt
 
 See [INSTALLATION.md](INSTALLATION.md) for Claude Desktop, Cursor, Windsurf, Cline, Continue, Roo Code, Zed, and direct CLI usage.
 
-**3. Start using it.** Every tool accepts a `projectPath` parameter pointing at your `.csproj`, `.sln`, or project directory. Your agent handles this automatically.
+**3. Start using it.** Every tool that works on code accepts a `projectPath` parameter pointing at your `.csproj`, `.sln`, or project directory. Omitted, it is the default workspace: the solution or project found from the directory given with `--root` (`"args": ["--root", "/absolute/path/to/your/repo"]`), else from the server's working directory. Your agent handles this automatically.
 
 ```
 "What does the ProcessOrder method do?"
@@ -227,10 +227,10 @@ AI agents working on C# through file reads and regex have a structural problem: 
 
 | Tool | What it does |
 |------|--------------|
-| `roslyn_check_drift` | Workspace health probe on three axes: source drift (files changed without the workspace noticing), load health (projects that loaded with no metadata references, or with an MSBuild failure on their project file), and pending reload (a change not yet applied — the only signal that can account for a brand-new file) |
-| `roslyn_info` | Server version, PID, uptime, MSBuild discovery, log markers |
+| `roslyn_check_drift` | Workspace health probe on three axes: source drift (files changed without the workspace noticing), load health (projects that loaded with no metadata references, with package assemblies missing, never restored, or with an MSBuild failure on their project file), and pending reload (a change not yet applied — the only signal that can account for a brand-new file) |
+| `roslyn_info` | Server version, PID, uptime, MSBuild discovery, log markers; the default workspace, the workspaces held, and the code-action provider sources |
 | `roslyn_reload` | Unloads every workspace the server holds, so the next call loads from disk as a freshly started server would — the remedy for a workspace that loaded badly and no reload repaired. The server keeps running, so it works in every client. The server's settings are not read again: for those, restart the server from the client |
-| `roslyn_ignore` | The directories the server stays out of: `list` shows every rule with its source (built-in, config file, command line, `.gitignore`, a linked worktree), `list` with a `path` says whether one directory is hidden and by which rule, and `add` / `remove` save an entry (`generated`, `docs/api`, `samples/*`, `!Packages/Wanted`) to the `ignore` list of `.madq_roslynmcp.json`, in effect at once. For when the user asks to ignore a directory or cannot see one |
+| `roslyn_ignore` | The directories the server stays out of: `list` shows every rule with its source (built-in, config file, command line, `.gitignore`, a linked worktree), `list` with a `path` says whether one directory is hidden and by which rules, and `add` / `remove` save an entry (`generated`, `docs/api`, `samples/*`, `!Packages/Wanted`) to the `ignore` list of `.madq_roslynmcp.json`, in effect at once. For when the user asks to ignore a directory or cannot see one |
 
 ---
 

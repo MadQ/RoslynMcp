@@ -175,6 +175,8 @@ AdhocWorkspace includes protection against accidental misuse:
   - `packages/`
   - Hidden directories
   - System directories
+  - Directory names configured with `--ignore`, `ROSLYNMCP_IGNORE` or `"ignore"` in `.madq_roslynmcp.json`
+  - Linked git worktrees below the root (a second checkout of the same tree)
 
 ---
 
@@ -335,7 +337,7 @@ The code a refactoring or a code fix writes (`roslyn_apply_refactoring`, `roslyn
 
 As in a project, an `.editorconfig` also sets diagnostic severities (`dotnet_diagnostic.<id>.severity`) in an AdhocWorkspace.
 
-An AdhocWorkspace keeps the files under its root current as they change. One in a directory above the root is read when the workspace loads; a change to it is picked up by the next server start. An MSBuild workspace reloads when an `.editorconfig` it tracks changes.
+An AdhocWorkspace keeps the files under its root current as they change. One in a directory above the root is read when the workspace loads; a change to it is picked up when the workspace loads again, after `roslyn_reload` or at the next server start. An MSBuild workspace reloads when an `.editorconfig` it tracks changes.
 
 ---
 
@@ -429,7 +431,7 @@ Subsequent calls are instant because the workspace is cached.
 
 1. **CLI arguments** — `--workspace`, `--msbuild-path`, `--no-buildhost-pin` (highest precedence)
 2. **Environment variables** — `ROSLYNMCP_WORKSPACE`, `ROSLYNMCP_MSBUILD_PATH`, `ROSLYNMCP_NO_BUILDHOST_PIN`
-3. **Project file** — `.madq_roslynmcp.json` at repo root (only for `workspace` mode, the `elicit` flag, and the `vsVersion` pin; see below)
+3. **Project file** — `.madq_roslynmcp.json` at repo root (not for the MSBuild path or BuildHost pinning; see below)
 4. **Auto-detection** — RoslynMcp chooses the best mode based on `.csproj` structure (lowest precedence)
 
 **Example:** If `.madq_roslynmcp.json` specifies `"workspace": "adhoc"` but you start the server with `--workspace sdk`, the CLI flag wins.
@@ -446,7 +448,7 @@ Subsequent calls are instant because the workspace is cached.
 }
 ```
 
-**Note:** Only the portable keys `workspace`, `elicit`, and `vsVersion` can be set in the project file. Machine-specific settings — MSBuild path (`msbuild-path`) and `no-buildhost-pin` — are deliberately never read from a committed file (a hostile repo must not point the server at arbitrary local paths); pass them via CLI args or environment variables instead. A Visual Studio *version* is allowed because it selects among installs vswhere already knows about and never names a path.
+**Note:** Only portable keys can be set in the project file: `workspace`, `elicit` and `vsVersion` as above, plus `solution` (which solution of the root is the default workspace), `ignore` (directories the server stays out of) and `codeActions` (see [README.md](../../README.md)). The server reads the file again when it changes; a workspace that is already loaded keeps the mode it was loaded in until `roslyn_reload`. Machine-specific settings — MSBuild path (`msbuild-path`) and `no-buildhost-pin` — are deliberately never read from a committed file (a hostile repo must not point the server at arbitrary local paths); pass them via CLI args or environment variables instead. A Visual Studio *version* is allowed because it selects among installs vswhere already knows about and never names a path.
 
 Priority: CLI arg > env var > project file > default.
 
@@ -460,4 +462,4 @@ Priority: CLI arg > env var > project file > default.
 
 ---
 
-**Last Updated:** 2026-07-18 (v0.8.1-beta)
+**Last Updated:** 2026-11-30

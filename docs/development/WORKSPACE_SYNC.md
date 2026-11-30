@@ -100,8 +100,9 @@ directly to disk and `InvalidateFile` classifies the path (see
 `RequiresReload` decides (see [What flags a reload](#what-flags-a-reload)) — an evaluation input
 such as a `.csproj`, `Directory.Build.props`, or a tracked `.editorconfig` flags a full reload;
 anything else — `CHANGELOG.md`, an undeclared `.txt`, an unrelated `.json` — is a no-op for the
-workspace, and only the pagination cache is cleared. No FSW suppression is needed for these writes
-because the watcher's filter is `*.cs`.
+workspace, and only the pagination cache is cleared. These writes are not suppressed: the watchers
+report every file, not only `.cs` (#276), and the flush runs the watcher's report of such a write
+through the same classification.
 Path 6 is an **external write**: the FSW fires normally and triggers a reload.
 
 ---
@@ -330,7 +331,7 @@ workspace without links has an empty index and every lookup in it returns at onc
   kind of workspace. The watcher reports the directory, if anything — a path that is neither
   a document nor an indexed name — and a linked directory is not watched, so the documents
   under it stay indexed under the old target until the next reload (an AdhocWorkspace: until
-  the server restarts). Changes to the files they lead to now do not reach them. Also not
+  the server restarts or `roslyn_reload` unloads it). Changes to the files they lead to now do not reach them. Also not
   covered: a document outside the workspace root that becomes a link (rule 3 above), and a
   link that is repointed in the moment between a workspace's load and its watchers going live
   (the catch-up pass finds files that were created, deleted or written in that moment, not
@@ -345,7 +346,8 @@ workspace without links has an empty index and every lookup in it returns at onc
   debounce in between, gets the same treatment as a real delete. For a project that is what
   happens to any tracked file rewritten that way. In an AdhocWorkspace the link's document
   is removed and does not come back when the file does — the new file is reported under its
-  own path, and the link is no longer in the index — until the server restarts.
+  own path, and the link is no longer in the index — until the server restarts or
+  `roslyn_reload` unloads the workspace.
 - **Considered and rejected: one apply for all names of a file** (#343). After a write to a
   file with links, each linked document is refreshed by an apply of its own. (Until #403
   `MSBuildWorkspace` also wrote the same content to the same file once per name; a refresh
@@ -371,7 +373,8 @@ of and the watcher covers — and its documents are links to it, those documents
 text and the file's own path does not become one. A link is therefore treated alike before
 and after a restart, with one exception: when the link that represents a file goes away, a
 second link to that file which the load left out is not taken in its place. The file is
-then missing from the compilation until the server restarts.
+then missing from the compilation until the server restarts or `roslyn_reload` unloads the
+workspace.
 
 A stamp in `ownedLinkTargets` also lapses on its own after 30 seconds, so it cannot go on
 vouching for a file that someone has since rewritten to the same length and write time.
@@ -474,15 +477,15 @@ fallback to `TryApplyChanges` is in use, the apply does write, and gets the book
 `InvalidateFile(projectPath, fullPath)` syncs the workspace with a file RoslynMcp has just
 written. It classifies the path (issue #273):
 
-1. **Tracked source or additional document** (`GetDocumentIdsWithFilePath` non-empty, and
-   `ClassifyTrackedDocument` says `Source` or `Additional`) → the new text is applied incrementally
+1. **Tracked source or additional document** (`EditClassifier.Classify` answers `Incremental`:
+   `WorkspaceTextDocumentInfo.Resolve` found a source or additional document at the path) → the new text is applied incrementally
    via `WithDocumentText` (source) or `WithAdditionalDocumentText` (additional, #276) +
    `ApplyTextsInMemory`, which does not write the file again (#403, see
    [Read from disk, never written back](#read-from-disk-never-written-back-403)). No reload. If the apply fails, a reload is flagged (logged
    `Reload — Flagged (incremental apply failed): <path>`). A defensive `catch(InvalidOperationException)`
    also flags a reload instead of propagating, for the theoretical case where a path's ids span
    mixed kinds across projects.
-2. **Tracked analyzer-config document** (`ClassifyTrackedDocument` says `AnalyzerConfig`) — always
+2. **Tracked analyzer-config document** (`WorkspaceTextDocumentInfo` classifies it `AnalyzerConfig`, a kind `SupportsIncrementalTextChange` excludes) — always
    falls through to reload (case 3 below), even though it already has a `DocumentId`.
    `MSBuildWorkspace.CanApplyChange(ApplyChangesKind.ChangeAnalyzerConfigDocument)` is `false` as of
    Roslyn 5.3.0 and 5.9.0 (verified), so `TryApplyChanges` throws `NotSupportedException` for an
@@ -495,9 +498,10 @@ written. It classifies the path (issue #273):
    the pagination cache, since search/list pages may have changed.
 
 **Always call after writing to disk** from any path not going through `WriteAndInvalidate`.
-It is cheap for irrelevant files and the only way a new `.cs` or a changed `.csproj` written by
-RoslynMcp itself reaches the workspace — the FileSystemWatcher filter is `*.cs`, so *external*
-edits to evaluation inputs are not detected today (issue #275).
+It is cheap for irrelevant files, and it brings a new `.cs` or a changed `.csproj` written by
+RoslynMcp itself into the workspace at once, without waiting for the watcher's report after the
+debounce. *External* edits to evaluation inputs reach the same classification through the watcher
+flush: the watchers report every file, not only `.cs` (#276).
 
 ---
 
@@ -509,16 +513,20 @@ i.e. not a tracked source or additional document (see [`InvalidateFile` Contract
 
 | # | Test | Result |
 |---|------|--------|
-| 1 | under `bin`/`obj`/`.git`/`.vs`/`node_modules`/`packages` (`EditClassifier.IsUnderExcludedDirectory`) | no-op — runs first because `obj/` holds NuGet's generated `*.nuget.g.props` and `*.GeneratedMSBuildEditorConfig.editorconfig`. The names count below the workspace root and, for a path outside it, below the directory of a loaded project that contains it (#548); the generated analyzer config is a no-op by its name as well, since a project's intermediate directory need not be below its own |
-| 2 | extension `.cs` | reload — `new document` |
-| 3 | extension `.csproj` `.props` `.targets` `.sln` `.slnx` `.slnf` `.editorconfig` `.globalconfig` `.ruleset` `.resx`, or file name `global.json` `nuget.config` `packages.lock.json` `packages.config` | reload — `evaluation input` |
-| 4 | path in any `Project.AdditionalDocuments` | reload — `additional document`. Reachable only for a brand-new `AdditionalFiles` match the workspace has not loaded yet (no `DocumentId` yet, so `ClassifyTrackedDocument` never gets a chance to run) — an *already-tracked* additional document is routed incrementally before this predicate runs (#276) |
-| 5 | path in any `Project.AnalyzerConfigDocuments` | reload — `analyzer config document`. This one *does* fire for an already-tracked `.editorconfig`/`.globalconfig`, since `InvalidateFile`/`FlushMSBuild` route `AnalyzerConfig`-classified paths here deliberately — `MSBuildWorkspace` has no incremental apply for that kind (#276) |
-| 6 | everything else | **no-op** |
+| 1 | under `bin`/`obj`/`.git`/`.vs`/`node_modules`/`packages` or a configured ignore name (`EditClassifier.IsUnderExcludedDirectory`) | no-op — runs first because `obj/` holds NuGet's generated `*.nuget.g.props` and `*.GeneratedMSBuildEditorConfig.editorconfig`. The names count below the workspace root and, for a path outside it, below the directory of a loaded project that contains it (#548) |
+| 2 | file name ends in `.GeneratedMSBuildEditorConfig.editorconfig` | no-op — the analyzer config the SDK generates, by its name wherever it lies, since a project's intermediate directory need not be below its own (#548) |
+| 3 | inside a linked git worktree below the root (`GitWorktrees`) from which the loaded solution has no project file or document | no-op — another checkout, usually another session's (#511) |
+| 4 | extension `.cs` | reload — `new document` |
+| 5 | extension `.csproj` `.props` `.targets` `.sln` `.slnx` `.slnf` `.editorconfig` `.globalconfig` `.ruleset` `.resx`, or file name `global.json` `nuget.config` `packages.lock.json` `packages.config` | reload — `evaluation input` |
+| 6 | path in any `Project.AdditionalDocuments` | reload — `additional document`. Reachable only for a brand-new `AdditionalFiles` match the workspace has not loaded yet (no `DocumentId` yet, so it is never classified as incremental) — an *already-tracked* additional document is routed incrementally before this predicate runs (#276) |
+| 7 | path in any `Project.AnalyzerConfigDocuments` | reload — `analyzer config document`. This one *does* fire for an already-tracked `.editorconfig`/`.globalconfig`, since `InvalidateFile`/`FlushMSBuild` route `AnalyzerConfig`-classified paths here deliberately — `MSBuildWorkspace` has no incremental apply for that kind (#276) |
+| 8 | path matched by an `<AdditionalFiles Include="..." />` item of a project file, even one that did not exist when the workspace loaded | reload — `additional document` |
+| 9 | everything else | **no-op** |
 
-Comparisons are case-insensitive. Paths outside the workspace root are still classified
-(`Directory.Build.props` above a csproj-mode root is a legitimate input); only the
-excluded-directory walk is root-relative. Adhoc workspaces need no predicate —
+Extensions and file names are compared without regard to case, paths with
+`SecurityBoundary.PathComparer`. Paths outside the workspace root are still classified
+(`Directory.Build.props` above a csproj-mode root is a legitimate input); the
+excluded-directory walk is root-relative, except for a path outside the root (row 1). Adhoc workspaces need no predicate —
 `AddOrUpdateDocument` already ignores non-`.cs` paths, and `ReloadIfNeeded` clears any flag
 without loading.
 
@@ -538,6 +546,8 @@ always shows which file caused a reload, not just that one happened.
 ```
 FSW fires (Changed/Created/Deleted/Renamed)
   │
+  ├─ under a never-input directory (node_modules, .git, .vs, packages, configured names)? → dropped
+  │
   ├─ path in ignoredPaths[path] > 0?  → suppress (owned write, in progress)
   │
   └─ otherwise → ScheduleDebounced(300ms)
@@ -556,11 +566,10 @@ FSW fires (Changed/Created/Deleted/Renamed)
             → any flag: lazy reload on next GetCompilation() call
 ```
 
-The watcher's filter is `*.cs`, so today only `.cs` paths reach this flow in practice — the
-tracked-additional/analyzer-config branches above are reachable today only for the unusual case of
-an `AdditionalFiles` item that is itself a `.cs` file (`<AdditionalFiles Include="Template.cs" />`);
-they exist for parity with `InvalidateFile` and so widening the watcher filter (issue #275) needs no
-second rule. The classifier (`ClassifyTrackedDocument`) is shared with `InvalidateFile`.
+The watchers report every file, not only `.cs` (#276), so a project file, a props file, an
+additional or analyzer-config document reaches this flow like a source file. The classifier
+(`EditClassifier.Classify`, over `WorkspaceTextDocumentInfo` and `RequiresReload`) is shared with
+`InvalidateFile`.
 
 The debounce window (300ms) prevents rapid successive FSW events from triggering multiple
 reloads during a batch write operation.
@@ -593,7 +602,7 @@ gone, the report is the only word of that.
 3. **`ownedDeletePaths` is consumed by `ScheduleDebounced` for rename old-path deletes** — it is not cleared in `WriteAndInvalidate`'s `finally` block.
 4. **`CurrentSolution` is always consistent** — Roslyn's `ApplyChanges` is synchronous; the in-memory tree is never stale after a successful apply.
 5. **`TryRecoverTruncation` rewrites the intended bytes supplied by the caller** — not disk, and not by re-reading `CurrentSolution`.
-6. **A reload is flagged only when incremental apply is unsupported or unavailable** — for a path `RequiresReload` classifies as a compilation or evaluation input, or for a tracked analyzer-config document (`MSBuildWorkspace` has no incremental apply for that kind). `InvalidateFile` and `FlushMSBuild` share the same classification (`ClassifyTrackedDocument` + `RequiresReload`), and every flag is logged with path and reason (#273, #276).
+6. **A reload is flagged only when incremental apply is unsupported or unavailable** — for a path `RequiresReload` classifies as a compilation or evaluation input, or for a tracked analyzer-config document (`MSBuildWorkspace` has no incremental apply for that kind). `InvalidateFile` and `FlushMSBuild` share the same classification (`EditClassifier.Classify`: `WorkspaceTextDocumentInfo` + `RequiresReload`), and every flag is logged with path and reason (#273, #276).
 
 ---
 
