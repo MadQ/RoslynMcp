@@ -360,7 +360,7 @@ One exception: a fix to the security boundary may break anything above when noth
 
 ## Requirements
 
-- .NET 10 SDK to build from source (`net11.0` is auto-added when a .NET 11 SDK is detected)
+- The .NET 10 SDK `global.json` names, to build from source (`10.0.302` or a later `10.0` feature band)
 
 ---
 

@@ -10,7 +10,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- .NET 10 is the minimum runtime (GA LTS); net11.0 auto-added below when its SDK is present -->
+    <!-- .NET 10 is the minimum runtime (GA LTS). net11.0 is not targeted: global.json pins a 10.0
+         SDK with latestFeature, which never rolls to another major version. -->
     <TargetFrameworks>net10.0</TargetFrameworks>
     <!-- Declares the CI matrix RIDs so every restore resolves all of them and packages.lock.json
          stays multi-RID on any host — a plain local restore can't trim it to the host RID, and
@@ -76,29 +77,11 @@
     <DebugSymbols>true</DebugSymbols>
   </PropertyGroup>
 
-  <!-- Detect if .NET 11 SDK is available and add it to TargetFrameworks -->
-  <Target Name="DetectNet11SDK" BeforeTargets="BeforeBuild;BeforeRebuild;Restore">
-    <PropertyGroup>
-      <!-- Try to resolve if net11.0 is supported by checking NETCoreSdkVersion -->
-      <_Net11Available Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">true</_Net11Available>
-      <TargetFrameworks Condition="'$(_Net11Available)' == 'true'">net10.0;net11.0</TargetFrameworks>
-    </PropertyGroup>
-    <Message Importance="high" Text="Building for: $(TargetFrameworks)" />
-  </Target>
-
   <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Debug|net10.0|AnyCPU'">
     <NoWarn>1701;1702;NETSDK1209</NoWarn>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Debug|net11.0|AnyCPU'">
-    <NoWarn>1701;1702;NETSDK1209</NoWarn>
-  </PropertyGroup>
-
   <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Release|net10.0|AnyCPU'">
-    <NoWarn>1701;1702;NETSDK1209</NoWarn>
-  </PropertyGroup>
-
-  <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Release|net11.0|AnyCPU'">
     <NoWarn>1701;1702;NETSDK1209</NoWarn>
   </PropertyGroup>
 
