@@ -119,11 +119,19 @@ static class HookHintTests
 				expected: ["roslyn_search_files(pattern: \"SetupProject\", caseSensitive: true)", "roslyn_semantic_search"],
 				absent:   ["roslyn_read_file", "roslyn_list_files", "filePattern"]),
 			
-			// The grep is found past the && and before the |, and -i drops caseSensitive.
+			// The grep is found past the && and before the |, its clustered -rni is read as three
+			// switches, and -i drops caseSensitive.
 			Shell(ctx, "a grep inside a compound command is found", "Bash",
-				"git status && grep -n -i Foo *.cs | head -5",
+				"git status && grep -rni Foo --include=*.cs . | head -5",
 				expected: ["roslyn_search_files(pattern: \"Foo\")"],
 				absent:   ["caseSensitive", "roslyn_read_file"]),
+			
+			// Without -r, grep reads the files the shell expanded *.cs to in the current directory,
+			// and a call would search the whole workspace.
+			Shell(ctx, "a grep of the files in the current directory goes without a call", "Bash",
+				"grep -n Foo *.cs",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
 			
 			// After a cd the shell takes *.cs in src and the call would take it at the root: the hint
 			// names the tool and leaves the call out.
@@ -139,10 +147,35 @@ static class HookHintTests
 				absent:   ["roslyn_search_files("]),
 			
 			// Writing the hits to a text file is still a search of C# files, not an edit of one.
+			// Select-String -Path *.cs reads the current directory only, so the hint has no call.
 			Shell(ctx, "a search written to a text file is a search, not an edit", "PowerShell",
 				"Select-String -Path *.cs -Pattern Foo | Out-File hits.txt",
-				expected: ["roslyn_search_files(pattern: \"Foo\")"],
-				absent:   ["roslyn_replace_in_code", "roslyn_write_file"]),
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files(", "roslyn_replace_in_code", "roslyn_write_file"]),
+			
+			// What tail read is the end of the file; a call would search all of it.
+			Shell(ctx, "a search of part of a file goes without a call", "Bash",
+				"tail -n 20 src/App/Probe.cs | grep Foo",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// Two places to start from are not one pattern, the current directory included.
+			Shell(ctx, "find from two directories goes without a call", "Bash",
+				"find . src -name '*.cs'",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// -path narrows the listing to a directory; only the predicates a call says keep one.
+			Shell(ctx, "find narrowed by -path goes without a call", "Bash",
+				"find . -path './src/*' -name '*.cs'",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
+			
+			// An excluding glob is a selection no filePattern says.
+			Shell(ctx, "rg --files with an excluding glob goes without a call", "Bash",
+				"rg --files -g '*.cs' -g '!**/Tests/**'",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
 			
 			// The last lines of a file are not the file: a call that read it whole would fill the
 			// context with what the command left out.
@@ -222,7 +255,7 @@ static class HookHintTests
 			// Copilot CLI documents its tool arguments as of no fixed type, and its one example sends
 			// them as a JSON string. Read only as an object, every Copilot hint was silent.
 			Hint(ctx, "Copilot arguments sent as a JSON string are read",
-				new { toolName = "bash", toolArgs = "{\"command\":\"grep -n Foo *.cs\"}", toolResult = new { resultType = "success", textResultForLlm = "" } },
+				new { toolName = "bash", toolArgs = "{\"command\":\"grep -rn Foo --include=*.cs .\"}", toolResult = new { resultType = "success", textResultForLlm = "" } },
 				claudeFormat: false,
 				expected: ["roslyn_search_files(pattern: \"Foo\", caseSensitive: true)"],
 				absent:   ["roslyn_read_file"]),
