@@ -7,7 +7,7 @@ You have been asked to perform a full doc↔code sweep of the RoslynMcp reposito
 
 A comprehensive cross-reference of every .md file against every .cs file in the solution.
 Fixes go ONLY into .md files — source code is the authoritative truth.
-The ScratchPad*.md files (docs/ScratchPad.md, docs/ScratchPad2.md) may be read as reference context but are NOT authoritative.
+The ScratchPad*.md files (docs/ScratchPad.md, docs/ScratchPad2.md) are gitignored; where present, they may be read as reference context but are NOT authoritative.
 
 ## All .md files to read and audit
 
@@ -20,6 +20,7 @@ Root level:
 - ROADMAP.md
 - SECURITY.md
 - CODE_OF_CONDUCT.md
+- NUGET.md
 
 docs/:
 - docs/guides/TROUBLESHOOTING.md
@@ -27,8 +28,11 @@ docs/:
 - docs/reference/tools-assessment.md
 - docs/process/DOC_REVIEW_CHECKLIST.md
 - docs/process/RELEASE_CHECKLIST.md
+- docs/process/WORKING_TREE_ROLLBACK.md
+- docs/development/DEV_HOST.md
 - docs/development/DISCOVERY_PATTERN.md
-- docs/development/CODE_STYLE_ENFORCEMENT.md
+- docs/development/RENAME_FILE_BEHAVIOR.md
+- docs/development/WORKSPACE_SYNC.md
 - docs/troubleshooting/ISSUE_ONEDRIVE_CONTAMINATION.md
 - docs/tools/roslyn_get_trivia.md
 - docs/tools/roslyn_get_trivia_quickref.md
@@ -36,20 +40,17 @@ docs/:
 - docs/MSBUILD_API_ANALYSIS.md
 - docs/battle-test-results.md
 - docs/plans/apply-style-plan.md
-- docs/plans/v040-implementation.md
-- docs/plans/tool-suggestions.md
-- docs/plans/style-preservation.md
-- docs/plans/style-analysis-plan.md
-- docs/plans/pagination-cache.md
-- docs/plans/oop-dry-opportunities.md
-- docs/plans/mvp-alpha-release.md
-- docs/plans/multi-instance-architecture.md
-- docs/plans/code-audit.md
 - docs/plans/change-signature-tool.md
-- docs/sessions/HANDOFF.md (if it exists)
-- docs/sessions/roslyn-api-audit.md
-- docs/ScratchPad.md (reference only, not authoritative)
-- docs/ScratchPad2.md (reference only, not authoritative)
+- docs/plans/code-audit.md
+- docs/plans/code-refactorings.md
+- docs/plans/multi-instance-architecture.md
+- docs/plans/mvp-alpha-release.md
+- docs/plans/pagination-cache.md
+- docs/plans/style-analysis-plan.md
+- docs/plans/style-preservation.md
+- docs/sessions/HANDOFF.md (gitignored and local; reference only, if present)
+- docs/ScratchPad.md (gitignored; reference only, not authoritative, if present)
+- docs/ScratchPad2.md (gitignored; reference only, not authoritative, if present)
 
 .github/:
 - .github/copilot-instructions.md
@@ -57,47 +58,61 @@ docs/:
 - .github/ISSUE_TEMPLATE/feature_request.md
 - .github/ISSUE_TEMPLATE/bug_report.md
 - .github/agents/roslyn-compliance-reviewer.agent.md
+- .github/skills/pr-re-review/SKILL.md
 
-src/:
+Other:
+- benchmarks/BASELINE.md
+- src/RoslynMcp/Tools/CodeFix/README.md
 - src/RoslynMcp.Analyzers/AnalyzerReleases.Shipped.md
 - src/RoslynMcp.Analyzers/AnalyzerReleases.Unshipped.md
 
 ## All .cs files to read (source of truth)
 
 src/RoslynMcp/ (core server):
-- Program.cs, WorkspaceManager.cs, WorkspaceManager.Resolution.cs, WorkspaceManager.Instance.cs
-- WorkspaceResolver.cs, WorkspaceMode.cs, MSBuildBootstrap.cs
-- FileLogger.cs, PaginationCache.cs, ApprovalStore.cs, BackupStore.cs
-- SolutionDiff.cs, SymbolFormatter.cs, SymbolVisitors.cs
-- RoslynMcpJson.cs, Exceptions.cs, LogEntry.cs
-- Tools/RoslynMcpTool.cs, Tools/RoslynMcpTool.ToolScope.cs, Tools/RoslynMcpTool.Discovery.cs
-- Tools/ToolResults.cs, Tools/ErrorResult.cs, Tools/InfoTool.cs
-- Tools/ReloadTool.cs, Tools/DebugAttachTool.cs
-- Tools/Analysis/ (all files: DiagnosticsTool, FileOutlineTool, FindImplementationsTool, FindReferencesTool, GetLineCountTool, GetMemberBodyTool, GetSymbolDefinitionTool, GetSymbolDocumentationTool, GetSymbolsInScopeTool, GetTriviaTool, GetUsingsTool, ListTypesTool, ProjectInfoTool, ReadFileTool, SymbolInfoTool, TypeHierarchyTool, TypeMembersTool)
-- Tools/Build/ (BuildTool, CleanSolutionTool, RestorePackagesTool)
-- Tools/Editing/ (InsertLinesTool, LocalHistoryTool, ReplaceInCodeTool, ReplaceInFileTool, WriteFileTool)
+- Program.cs, ServerArgs.cs, ProjectConfig.cs, UserConfig.cs, VsVersionPin.cs
+- WorkspaceManager.cs, WorkspaceManager.Resolution.cs, WorkspaceManager.Instance.cs and every WorkspaceManager.Instance.*.cs
+- WorkspaceResolver.cs, WorkspaceMode.cs, WorkspaceChangeCounter.cs, WorkspaceTextDocumentInfo.cs, WorkspaceTextSetter.cs
+- WorkspaceWalker.cs, WorkspaceWatchSet.cs, WatchStatus.cs, SolutionSet.cs, GitWorktrees.cs, IgnoreRules.cs
+- MSBuildBootstrap.cs, MSBuildGate.cs, MefComposition.cs, AnalyzerLoading.cs, ShadowCopyAnalyzerLoader.cs
+- SecurityBoundary.cs, SecurityBoundary.PathComparer.cs, FileIdentity.cs
+- FileReader.cs, FileWriter.cs, TextLineReader.cs, BackupStore.cs, FilePruner.cs, Backoff.cs
+- FileLogger.cs, LogEntry.cs, ThreadPoolProbe.cs, ServerHeartbeat.cs
+- PaginationCache.cs, ApprovalStore.cs, PreviewFileStateBuilder.cs, PhysicalSolutionApply.cs
+- SolutionDiff.cs, SymbolFormatter.cs, SymbolVisitors.cs, RoslynMcpJson.cs, Exceptions.cs
+- Cli/ (AgentClient, AgentConfigPatcher, AgentDetector, CliCommand, HookCommand, HookCommand.ShellCommand, ListCommand, ProcessChecker, SetupCommand, SetupProjectCommand, ToolCommand, UpdateCommand, VerifyCommand)
+- CodeActions/ (CodeActionChangeValidator, CodeActionConfig, CodeActionHost, CodeActionOperations, CodeActionProviders, ExportedProviderTypes, NuGetPackageLocator)
+- Tools/RoslynMcpTool.cs, Tools/RoslynMcpTool.ToolScope.cs, Tools/RoslynMcpTool.Discovery.cs, Tools/RoslynMcpTool.SymbolProject.cs, Tools/RoslynMcpTool.AcrossSolutions.cs
+- Tools/ToolResults.cs, Tools/ErrorResult.cs, Tools/SourcePlace.cs, Tools/CodeActionApplyTool.cs
+- Tools/InfoTool.cs, Tools/ReloadTool.cs, Tools/IgnoreTool.cs, Tools/DebugAttachTool.cs
+- Tools/Analysis/ (all files: AnalyzeRegionTool, AnalyzeRegionTool.RegionResolver, AnnotateSourceTool, CheckDriftTool, CheckSyntaxTool, DiagnosticPlace, DiagnosticsTool, ExpressionFacts, FileOutlineTool, FindCallersTool, FindImplementationsTool, FindOverloadsTool, FindReferencesTool, FindUnusedTool, GetCallGraphTool, GetLineCountTool, GetMemberBodyTool, GetSymbolDefinitionTool, GetSymbolDocumentationTool, GetSymbolsInScopeTool, GetTriviaTool, GetUsingsTool, ListTypesTool, ProjectEvaluation, ProjectInfoTool, ReadFileTool, SymbolInfoTool, TypeDependenciesTool, TypeHierarchyTool, TypeMembersTool)
+- Tools/Build/ (BuildTool, CleanSolutionTool, DotnetRunner, RestorePackagesTool)
+- Tools/CodeFix/ (ApplyCodeFixTool, CodeFixTestProvider, PreviewCodeFixTool)
+- Tools/Editing/ (DocAttachment, EditChecks, EditPlan, InsertLinesTool, LocalHistoryTool, MultiEditTool, ReplaceInCodeTool, ReplaceInFileTool, WriteFileTool)
 - Tools/Rename/ (ApplyRenameTool, PreviewRenameTool)
-- Tools/Refactoring/ (ApplySignatureChangeTool, ChangeSignatureTool, and SignatureChange/ subfolder)
-- Tools/Search/ (ListFilesTool, SearchFilesTool, SemanticSearchTool)
+- Tools/Refactoring/ (ApplyRefactoringTool, ApplySignatureChangeTool, ChangeSignatureTool, ListRefactoringsTool, PreviewRefactoringTool, RefactoringResults, RefactoringToolBase, and the SignatureChange/ subfolder)
+- Tools/Search/ (EnclosingDeclaration, FindStringLiteralTool, GlobBraces, GlobMatcher, ListFilesTool, SearchFilesTool, SemanticSearchTool)
 
 src/RoslynMcp.Analyzers/:
-- PreferNintOverIntPtrAnalyzer.cs, PreferNintOverIntPtrCodeFixProvider.cs, ToolScopeAnalyzer.cs
+- PreferNintOverIntPtrAnalyzer.cs, PreferNintOverIntPtrCodeFixProvider.cs, ToolDescriptionAnalyzer.cs, ToolNamePrefixAnalyzer.cs
+- ToolScopeAnalyzer.cs, ToolScopeCodeFixProvider.cs, ToolScopeHelpers.cs, ToolScopeRefactoringProvider.cs
 
 src/TestHarness/:
-- TestHarnessProgram.cs
+- TestHarnessProgram.cs, HarnessGroups.cs, TestContext.cs, TestFixtures.cs, TestCase.cs, Skip.cs (and Tests/ for what a test checks)
 
 src/RoslynMcp.LogViewer/:
-- ViewerHtml.cs, LogViewerProgram.cs, LogTailer.cs, LogEntry.cs
+- ViewerHtml.cs, LogViewerProgram.cs, LogTailer.cs (LogEntry.cs is linked from src/RoslynMcp)
+
+src/RoslynMcp.DevHost/:
+- DevHostProgram.cs, DevHome.cs, HostLog.cs, HostSession.cs, LineReader.cs, MessageHead.cs, ServerProcess.cs
 
 ## Step 0: Resolve the authoritative tool count
 
 Before auditing any docs, run this search to get the real tool count from the source:
 
-  roslyn_search_files(pattern: '\[McpServerToolType\]', projectPath: "src/RoslynMcp/RoslynMcp.csproj")
+  roslyn_search_files(pattern: 'McpServerTool\\(Name = "roslyn_\\w+"', projectPath: "src/RoslynMcp/RoslynMcp.csproj")
 
-Count the distinct matches. That is the authoritative total. Cross-reference:
-- '[McpServerTool(... ReadOnly = false)]' → public tools
-- 'roslyn_debug_attach' → the 1 debug-only tool (roslyn_reload ships in every build)
+Read total_matches: one per [McpServerTool(Name = "roslyn_...")] attribute, so one per tool. (A bare 'Name = "roslyn_' also matches the test harness and comments across the solution.) ([McpServerToolType] marks a class, which may hold more than one tool, so it is not the count.) That is the authoritative total. Cross-reference:
+- 'roslyn_debug_attach' → the 1 debug-only tool (DEBUG builds only); every other tool is public
 
 Use only this computed count when fixing doc files. Do NOT trust any hardcoded number, including this prompt.
 

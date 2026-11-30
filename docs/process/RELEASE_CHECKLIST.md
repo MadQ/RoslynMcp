@@ -234,7 +234,7 @@ Guidelines for what gets which bump:
 ## First Public Release (v1.0.0) Criteria
 
 Before declaring v1.0.0, ensure:
-- [ ] All 43 public tools stable and well-tested (45 total including 2 debug-only)
+- [ ] All public tools stable and well-tested (every tool but the debug-only `roslyn_debug_attach`; count them with `roslyn_search_files` and the pattern `McpServerTool\(Name = "roslyn_\w+"`)
 - [ ] Comprehensive test coverage (>80%)
 - [ ] Documentation complete and polished
 - [ ] CI/CD pipeline operational

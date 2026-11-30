@@ -18,5 +18,5 @@ machine-specific — re-record this table when the reference machine changes.
 
 - **ColdSolutionLoad** swings by seconds between runs (MSBuild BuildHost startup, disk cache state). Treat only multi-second regressions as signal.
 - **WarmGetCompilation** is the cache-hit fast path — any jump above microseconds means the compilation cache broke.
-- Run benchmarks with nothing else building the repo: concurrent TestHarness runs create transient scratch `.cs` files in `src/RoslynMcp` that break the dependency build.
+- Run benchmarks with nothing else building the repo. (When this baseline was recorded, concurrent TestHarness runs created transient scratch `.cs` files in `src/RoslynMcp` that broke the dependency build; since #274 the harness writes its fixtures under the temp directory instead.)
 - The warm suite writes through to `Program.cs` during measurement and restores it in `GlobalCleanup`; a killed run can leave a trailing `// bench-a`/`// bench-b` marker to revert.

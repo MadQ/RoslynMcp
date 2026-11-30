@@ -45,7 +45,7 @@ Returns:
 ```json
 {
   "mode": "list_syntax_kinds",
-  "count": 568,
+  "count": 574,
   "common_kinds": [
     "IfStatement",
     "ElseClause",
@@ -81,7 +81,7 @@ Returns:
 }
 ```
 
-Use `common_kinds` as the quick shortlist and `all_kinds` when you need an exact Roslyn kind name.
+Use `common_kinds` as the quick shortlist and `all_kinds` when you need an exact Roslyn kind name. The counts are those of the Roslyn version the server ships with, and change with it.
 
 ## Response format
 

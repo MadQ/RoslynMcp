@@ -22,12 +22,12 @@ If all conditions pass, the `(OldPath, NewPath)` pair is stored in `PendingOpera
 
 ### Step 2: Apply (`roslyn_apply_rename`)
 
-Apply writes the renamed content first (via Roslyn's solution diff), then executes the file move:
+Apply writes the renamed content first (the previewed solution diff, through `PhysicalSolutionApplier`), then executes the file move as a separate phase:
 
 1. Write all changed documents to disk (type rename is already in the content at the old path)
 2. If `operation.FileRename` is set:
    - **Collision check**: if the destination file already exists (and it's not a case-only rename), fail with an actionable error — the symbol rename is already written, only the file rename failed
-   - **Normal rename**: `FileWriter.Move(oldPath, newPath)` wrapped in `WriteAndInvalidate` to suppress the FSW `Renamed` event for the new path
+   - **Normal rename**: `FileWriter.Move(oldPath, newPath)` wrapped in `WriteAndInvalidate(newPath, oldPath, …)`, which suppresses the FSW event for the new path and records the old path as an owned delete
    - **Case-only rename** (e.g. `Foo.cs` → `foo.cs`): two-step via temp file, because Windows' case-insensitive filesystem won't move a file to a name that differs only in case in a single step
 
 The result includes `filesRenamed: 1` when a file rename occurred.
@@ -52,7 +52,7 @@ This means `Renamer.RenameSymbolAsync` never adds or removes documents from the 
 
 | Event | Path | Suppressed? |
 |-------|------|-------------|
-| `Renamed` (old side, `deleted=true`) | `oldFilePath` | No — `deleted=true` always bypasses suppression. The workspace correctly sees the old path as gone. |
+| `Renamed` (old side, `deleted=true`) | `oldFilePath` | Yes — `deleted=true` bypasses `ignoredPaths`, but `WriteAndInvalidate` adds `oldFilePath` to `ownedDeletePaths` before the move, and `ScheduleDebounced` consumes that entry instead of queueing the delete (see Bug #2 in [WORKSPACE_SYNC.md](WORKSPACE_SYNC.md)). |
 | `Renamed` (new side) | `newFilePath` | Yes — `WriteAndInvalidate` adds `newFilePath` to the ignored paths set before the move. |
 
 After the move, `WriteAndInvalidate` calls `InvalidateFile(newFilePath)`. For MSBuild workspaces, if the new path isn't in the project file (SDK glob picks it up lazily), this increments `reloadVersion` and forces a full workspace reload on the next compilation request.

@@ -82,6 +82,32 @@ static class DiscoveryTests
 					new { projectPath = ctx.TargetPath },
 					data => data?["target_framework"]?.GetValue<string>()?.StartsWith("net") == true)),
 			
+			// A trivia filter is compared with each trivia's kind and nothing else, so a misspelled kind
+			// used to filter everything out and answer an empty list, which reads as a file without
+			// such trivia, while the description promised an error. 'comment' is no trivia kind, so it
+			// must be refused before any work, naming the kinds to use; the second test keeps a real
+			// kind (Program.cs has line comments) from being refused by the same check.
+			new("roslyn_get_trivia: an unknown triviaKind is an error, not an empty answer",
+				() => ctx.RunTestAsync(
+					"roslyn_get_trivia",
+					new { filePath = "Program.cs", triviaKind = "comment", projectPath = ctx.TargetPath },
+					data => data?["error"]?.GetValue<string>() == "unknown_trivia_kind"
+						&& data?["common_kinds"]?.AsArray().Any(kind => kind?.GetValue<string>() == "SingleLineCommentTrivia") == true)),
+			
+			new("roslyn_get_trivia: a known triviaKind is accepted",
+				() => ctx.RunTestAsync(
+					"roslyn_get_trivia",
+					new { filePath = "Program.cs", triviaKind = "SingleLineCommentTrivia", take = 5, projectPath = ctx.TargetPath },
+					data => data?["error"] is null && data?["results"]?.AsArray().Count > 0)),
+			
+			// An empty filter compared with each trivia's kind left nothing, the same misleading empty
+			// answer; a caller passing "" means no filter.
+			new("roslyn_get_trivia: an empty triviaKind is no filter",
+				() => ctx.RunTestAsync(
+					"roslyn_get_trivia",
+					new { filePath = "Program.cs", triviaKind = "", take = 5, projectPath = ctx.TargetPath },
+					data => data?["error"] is null && data?["results"]?.AsArray().Count > 0)),
+			
 			new("roslyn_get_usings: extract using directives from Program.cs",
 				() => ctx.RunTestAsync(
 					"roslyn_get_usings",

@@ -1,11 +1,11 @@
 # Code Fix Architecture
 
-RoslynMcp exposes bundled Roslyn code fixes through a two-step preview/apply workflow:
+RoslynMcp exposes Roslyn code fixes through a two-step preview/apply workflow:
 
 ```text
 roslyn_preview_code_fix
         -> resolve a diagnostic
-        -> collect bundled provider actions
+        -> collect the fix actions of every provider CodeActionHost offers for it
         -> calculate one selected action in memory
         -> validate the complete solution change
         -> build a unified diff and exact physical plan
@@ -23,37 +23,39 @@ roslyn_apply_code_fix
 
 Preview never writes source files. Apply never recalculates the selected `CodeAction` or re-encodes its changed text.
 
-## Phase 1 boundary
+## Change boundary
 
-Phase 1 supports targeted changes for a single diagnostic. Every physical effect must modify an existing source file that is:
+A fix targets a single diagnostic. `CodeActionChangeValidator` (in `src/RoslynMcp/CodeActions/`, shared with the refactoring preview) checks the complete solution change before a token is minted. Allowed:
 
-- A `.cs` file
-- Inside the canonical workspace
-- Writable
-- Non-generated
-- Represented by exactly one Roslyn document
+- Text changes to existing tracked documents: `.cs` source, declared `AdditionalFiles` items, and analyzer-config documents (`.editorconfig`, `.globalconfig`)
+- Creation and deletion of `.cs` source files inside the workspace's security boundary (a created file must not exist yet, and its directory must)
 
-Preview rejects the proposal without issuing a token if it attempts:
+Every changed file must be inside the canonical workspace, writable and non-generated. Preview rejects the proposal without issuing a token if it attempts:
 
-- File creation, deletion, moves, or renames
+- A document rename or move, by path or by document name
 - Linked or external source-file changes
-- Non-C# or generated-file changes
+- Generated-file changes (`bin`/`obj`/`generated`, `.g.cs`, an auto-generated header)
 - Read-only or otherwise non-writable files
+- Added or removed additional or analyzer-config documents
 - Project additions or removals
 - Project, metadata, or analyzer-reference changes
 - Compilation-option, parse-option, or project-identity changes
-- Additional-document or analyzer-config changes
-- Empty, custom, mixed, or multiple `CodeActionOperation` shapes
+- Anything other than exactly one `ApplyChangesOperation` (`CodeActionOperations`); navigation operations and Roslyn's editor-only `RecordCodeActionOperation` are ignored
 
-Fix All, project-system edits, arbitrary external providers, and file add/remove support are deferred.
+Fix All and project-system edits are not supported.
 
-## Provider boundary
+## Provider sources
 
-`CodeFixHost` owns a closed catalog of `CodeFixProvider` instances bundled with RoslynMcp. It does not load providers from the target project's analyzer references, NuGet packages, or arbitrary assemblies.
+`CodeActionHost` (in `src/RoslynMcp/CodeActions/`) holds every `CodeFixProvider` the server may run, by source:
 
-External analyzers may still produce diagnostics. If no bundled provider supports a diagnostic, preview returns `no fixes` and does not create a token.
+- **Built-in** — Roslyn's own fixers, read from the server's MEF composition
+- **Bundled** — the fixers of `RoslynMcp.Analyzers`, always on
+- **Project** — the fixers in the target project's analyzer references, loaded from shadow copies (unavailable in an `AdhocWorkspace`)
+- **Configured** — providers named in the `codeActions` section of a config file, from the local NuGet cache or an assembly path
 
-Phase 1 accepts exactly one `ApplyChangesOperation`. Provider registration or action-calculation failures return structured errors. Cancellation propagates as cancellation rather than being converted into a provider failure.
+`--code-actions off` (or `ROSLYNMCP_CODE_ACTIONS`) leaves only the bundled fixers. A deny-list (built-in plus configured `deny` entries) removes providers by export name, type name or stem.
+
+If no provider fixes a diagnostic, preview returns `no fixes` without a token; the answer names the switches that are off for the project and, in `providerProblems`, the provider sources that had a problem. A provider that throws is recorded, and the other providers' fixes are still offered. Cancellation propagates as cancellation rather than being converted into a provider failure.
 
 ## Preview and exact bytes
 
@@ -115,12 +117,13 @@ The physical applier verifies and reports each file independently:
 
 | State | Meaning |
 |---|---|
-| `written` | Final bytes match the intended hash |
+| `written` | Final bytes match the intended hash (also for a created file) |
+| `deleted` | A file the fix deletes is gone |
 | `untouched` | File still matches the original hash |
 | `truncated` | File is missing or unexpectedly empty |
 | `uncertain` | File matches neither original nor intended bytes |
 
-Responses contain operation-aware recovery guidance. Automatic rollback is intentionally avoided because rollback can fail or overwrite concurrent user work.
+Responses contain operation-aware recovery guidance: per file for a created or deleted file and for every file of an apply that did not succeed, and once, in the answer's `hint`, for existing files written by a successful apply. The answer also names `createdFiles` and `deletedFiles`. Automatic rollback is intentionally avoided because rollback can fail or overwrite concurrent user work.
 
 ## Test coverage
 
@@ -135,8 +138,9 @@ The focused harness covers:
 - Concurrent token claims
 - Stale modified and deleted targets
 - Generated, read-only, linked, and external file rejection
-- Create/delete and project-system change rejection
-- Bundled-provider restrictions
+- Created and deleted source files, previewed and applied
+- Rejection of created or deleted additional and analyzer-config documents, and of project-system changes
+- Diagnostics without a fixer, answered without a token and naming the provider sources that had a problem
 - UTF-8 with and without BOM
 - UTF-16 LE with BOM
 

@@ -4,6 +4,8 @@
 **Issue:** #85
 **Priority:** Post-MVP (v0.9.0 or v1.0.0)
 
+> **Note (November 2026, before v0.9.0):** This design has not been built; each MCP client still starts its own server process with its own workspace. The shared service is tracked in [#86](https://github.com/MadQ/RoslynMcp/issues/86). `roslyn_respawn`, named under *Open Questions*, has since been replaced by `roslyn_reload` (#554), which unloads the workspaces without ending the process.
+
 ---
 
 ## Problem
