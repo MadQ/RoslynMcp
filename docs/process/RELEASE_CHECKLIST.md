@@ -53,7 +53,8 @@ Use this checklist when preparing a new release of RoslynMcp.
 
 ### 1. Version Bump
 - [ ] Update `<VersionPrefix>` in `Directory.Build.props`. From `0.9.0` on, a release has no `<VersionSuffix>`
-- [ ] **`0.9.0` only: the preview wording that had to wait for the release.** In this same commit: remove `<VersionSuffix>beta</VersionSuffix>` from `Directory.Build.props`; take `--prerelease` out of the install and update commands in `README.md` and `INSTALLATION.md`, with the `README.md` note that says it is required; remove the beta badge from `README.md`; rewrite `<PackageReleaseNotes>` in `src/RoslynMcp/RoslynMcp.csproj`. These could not change earlier: `dev` is the default branch, and without `--prerelease` an install fails until a version without a suffix is on NuGet. Then delete this item
+- [ ] **`0.9.0` only: the preview wording that had to wait for the release.** In this same commit: remove `<VersionSuffix>beta</VersionSuffix>` from `Directory.Build.props`; take `--prerelease` out of the install and update commands in `README.md` and `INSTALLATION.md`, with the `README.md` note that says it is required; remove the beta badge from `README.md`; rewrite `<PackageReleaseNotes>` in `src/RoslynMcp/RoslynMcp.csproj`; take `--prerelease` out of the install hint in `scripts/Start-RoslynMcp.ps1`. These could not change earlier: `dev` is the default branch, and without `--prerelease` an install fails until a version without a suffix is on NuGet. Then delete this item
+- [ ] What names the version outside `Directory.Build.props`, in the same commit: the `--version` of the build-from-source install (Option C in `README.md` and `INSTALLATION.md`), which a clone of `dev` fails with after the bump; the latest tagged version in `ROADMAP.md`; and the benchmarks' `packages.lock.json`, refreshed by a restore of `benchmarks/RoslynMcp.Benchmarks` (CI never restores it, so nothing else notices)
 - [ ] `NUGET.md` links name this release's tag (`blob/vX.Y.Z/…`): it is the package's readme, and a link to `dev` would show docs of a later version
 - [ ] Confirm the GitHub milestone `vX.Y.Z` exists
 - [ ] Update CHANGELOG.md
@@ -121,7 +122,7 @@ gh release create vX.Y.Z --draft `
 # gh release edit vX.Y.Z --draft=false
 ```
 
-- [ ] Create draft release with all 3 zip artifacts
+- [ ] Create draft release with both zip artifacts
 - [ ] Verify zip contents and release page look correct
 - [ ] Publish (un-draft) — ⚠️ requires TWO explicit user confirmations; never publish unilaterally
 
@@ -225,7 +226,7 @@ Guidelines for what gets which bump:
 
 **Milestone naming:** `vX.Y.Z`, never with a suffix.
 
-**Tags and releases:** the tag is the version, `vX.Y.Z` (a suffix only where the version has one). A GitHub release is not marked pre-release from `0.9.0` on.
+**Tags and releases:** the tag is the version, `vX.Y.Z` (a suffix only where the version has one). A GitHub release is not marked pre-release from `0.9.0` on; an `-rc.N` build is the one exception: its release is marked pre-release (`gh release create --prerelease`), and it installs with `--prerelease`.
 
 ---
 
