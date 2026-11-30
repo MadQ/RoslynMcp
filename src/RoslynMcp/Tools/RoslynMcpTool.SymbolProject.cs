@@ -197,7 +197,7 @@ internal abstract partial class RoslynMcpTool
 		
 		if(found.Count == 0) {
 			
-			var (mentioning, cutShort) = SolutionsMentioning(root, set.Boundary, SimpleNameOf(symbolName), loaded, cancellationToken);
+			var (mentioning, cutShort) = SolutionsMentioning(root, set.Boundary, [SimpleNameOf(symbolName)], loaded, cancellationToken);
 			var complete               = cutShort is null;
 			
 			// Each part says only what was covered: a hint that sends an agent after a typo for a
@@ -237,7 +237,9 @@ internal abstract partial class RoslynMcpTool
 		
 		string[] holding = [..found.Select(entry => entry.Solution).Distinct(SecurityBoundary.PathComparer)];
 		
-		if(holding.Length > 1)
+		// A call that searches every solution holding the project (#555) starts in the first and
+		// goes on in the others, so there is nothing to choose.
+		if(holding.Length > 1 && CallLanding.Current is not { AllSolutions: true })
 			
 			return (resolved, new PathErrorResult(
 				$"'{symbolName}' is declared in {Path.GetFileName(projects[0].Project)}, which {holding.Length} loaded solutions hold ({coverage}). The answer differs by solution, so none is picked.",
@@ -245,8 +247,16 @@ internal abstract partial class RoslynMcpTool
 				FoundSolutions: [..holding.Select(Relative)])
 			{
 				Error = "symbol_in_shared_project",
-				Hint  = "Pass one of found_solutions as projectPath: the solution whose uses of the symbol are meant.",
+				Hint  = "Pass one of found_solutions as projectPath: the solution whose uses of the symbol are meant. roslyn_find_references, roslyn_find_callers and roslyn_find_implementations search all of them with allSolutions: true.",
 			});
+		
+		// Of several, which only a search across all of them gets here with, the project's own
+		// solution where it is among them: the answer starts where the symbol lives, whatever
+		// the names of the others sort to.
+		if(holding.Length > 1
+			&& SolutionSet.Above(projects[0].Project, root, IgnoreRules.ForRoot(root, logger), out _) is { } above
+			&& holding.FirstOrDefault(solution => SecurityBoundary.PathComparer.Equals(solution, Path.GetFullPath(above))) is { } own)
+			holding = [own];
 		
 		if(CallLanding.Current is { } landing)
 			(landing.ReportRoot, landing.Solution) = (root, holding[0]);
@@ -268,7 +278,7 @@ internal abstract partial class RoslynMcpTool
 	
 	/// <summary>
 	///     The solutions of the set, <paramref name="loaded"/> ones left out, that have a source
-	///     file mentioning <paramref name="name"/> as a whole word: where a symbol that no loaded
+	///     file mentioning one of <paramref name="names"/> as a whole word: where a symbol that no loaded
 	///     solution declares could be. A text scan from disk, since nothing is loaded for it, of
 	///     the files a search of the root would read (the same pruning, and no file a link leads
 	///     out of the root to); read line by line, so a hit ends its file and a cancelled call or
@@ -277,7 +287,7 @@ internal abstract partial class RoslynMcpTool
 	///     nothing: a mention is not a declaration. <c>CutShort</c> is why not every file was
 	///     searched, or null when all were: the caller's answer must not claim more.
 	/// </summary>
-	(string[] Solutions, string? CutShort) SolutionsMentioning(string root, SecurityBoundary boundary, string name, string[] loaded, CancellationToken cancellationToken)
+	(string[] Solutions, string? CutShort) SolutionsMentioning(string root, SecurityBoundary boundary, IReadOnlyCollection<string> names, string[] loaded, CancellationToken cancellationToken)
 	{
 		var started  = System.Diagnostics.Stopwatch.GetTimestamp();
 		var skip     = new HashSet<string>(loaded, SecurityBoundary.PathComparer);
@@ -329,7 +339,7 @@ internal abstract partial class RoslynMcpTool
 								break;
 						}
 						
-						if(!MentionsWord(line, name))
+						if(!MentionsAny(line, names))
 							continue;
 						
 						hits.Add(owner);
@@ -364,6 +374,17 @@ internal abstract partial class RoslynMcpTool
 		};
 		
 		return ([..hits.Order(StringComparer.OrdinalIgnoreCase)], cutShort);
+	}
+	
+	// Whether a line holds one of the names as a whole word.
+	static bool MentionsAny(ReadOnlySpan<char> line, IReadOnlyCollection<string> names)
+	{
+		foreach(var name in names)
+			if(MentionsWord(line, name))
+				
+				return true;
+		
+		return false;
 	}
 	
 	// Whether a line holds a name with no identifier character on either side of it.
@@ -414,7 +435,8 @@ internal abstract partial class RoslynMcpTool
 	{
 		try {
 			
-			if(workspace.SolutionSetRoot is not { } root || CallLanding.Current is not { Solution: { } solution } landing)
+			// A search that goes on in the other solutions (#555) says per solution what it did.
+			if(workspace.SolutionSetRoot is not { } root || CallLanding.Current is not { Solution: { } solution, AllSolutions: false } landing)
 				
 				return;
 			
@@ -466,7 +488,7 @@ internal abstract partial class RoslynMcpTool
 			
 			activeScope.Value?.AddCaution(changes
 				? $"This change to {asked} is made in {here} only. {named} is also a project of {also}: code there that uses the symbol is not changed, and may no longer compile once this is applied."
-				: $"The search for {asked} covers {here} only. {named} is also a project of {also}: uses there are not in this answer. Ask again with one of them as projectPath.");
+				: $"The search for {asked} covers {here} only. {named} is also a project of {also}: uses there are not in this answer. Ask again with allSolutions: true to search them too, or with one of them as projectPath.");
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			

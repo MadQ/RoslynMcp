@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FindSymbols;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using RoslynSymbolFinder = Microsoft.CodeAnalysis.FindSymbols.SymbolFinder;
 
@@ -33,10 +34,13 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		"Several names can be asked in one call (symbolName 'A|B|C'): the answer is then symbols[], one entry per name with its " +
 		"declarations, its total and its first references (take applies per name, and there is no page token: ask a name alone " +
 		"to page through it), or with that name's own error. " +
+		"In a session whose root holds several solutions the search covers the solution the call lands in; allSolutions: true goes on " +
+		"in the other solutions that hold the symbol's project and answers once for all (solutions[] says what was done with each; one name per call). " +
 		"Results are paged; use skip/take for large result sets.")]
 	public async Task<object> FindReferences(
 		[Description("The symbol name to find, e.g. 'WindowKey', 'RestoreFromPlacements', 'trackedWindows'." + SeveralNamesDescription)] string symbolName,
 		CancellationToken cancellationToken,
+		IProgress<ProgressNotificationValue> progress,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional type name to disambiguate when multiple types have a member with the same name, e.g. 'WindowTracker'. Without this, all symbols matching symbolName are searched and their references are combined.")] string? containingType = null,
 		[Description("Number of references to skip. Default: 0.")] int skip = 0,
@@ -44,9 +48,11 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		[Description(PageTokenDescription)] string? page_token = null,
 		[Description("Optional relative file path for position-based resolution, e.g. 'Core/Foo.cs'. Required when line is specified.")] string? filePath = null,
 		[Description("Optional 1-based line number. When > 0, resolves the symbol at filePath:line:column instead of by name.")] int line = 0,
-		[Description("1-based column for position-based resolution. Default: 1.")] int column = 1)
+		[Description("1-based column for position-based resolution. Default: 1.")] int column = 1,
+		[Description(AllSolutionsDescription)] bool allSolutions = false,
+		[Description(MaxSecondsDescription)] int maxSeconds = 60)
 	{
-		using var scope = BeginTool("roslyn_find_references", symbolName, new { projectPath, containingType, skip, take, filePath, line, column });
+		using var scope = BeginTool("roslyn_find_references", symbolName, new { projectPath, containingType, skip, take, filePath, line, column, allSolutions, maxSeconds });
 		
 		if(!TryStripChatSymbolRef(ref symbolName, out var refError) || !TryStripChatSymbolRefOptional(ref containingType, out refError))
 			
@@ -62,6 +68,12 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		
 		if(names is [var only])
 			symbolName = only;
+		
+		// One name, or a position: a list of names is one lookup each, and stays in one solution.
+		allSolutions &= names.Length <= 1;
+		
+		if(CallLanding.Current is { } landing)
+			landing.AllSolutions = allSolutions;
 		
 		// Several names: each is one lookup, with its own project and its own answer.
 		if(names.Length > 1) {
@@ -110,12 +122,15 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		SourcePlace[] allResults;
 		DeclaredAt[]  declarations;
 		string[]      symbolsSearched;
+		ISymbol[]     searched;
+		Solution      searchedIn;
+		string        reportRoot;
 		
 		// By name: when containingType is specified, one symbol; without it ALL symbols matching the
 		// name, which prevents silently incomplete results when multiple types share a member name.
 		if(line <= 0) {
 			
-			var (references, failed, failure) = await ReferencesOfAsync(symbolName, containingType, projectPath, filePath, cancellationToken);
+			var (references, failed, failure) = await ReferencesOfAsync(symbolName, containingType, projectPath, filePath, cancellationToken, allSolutions);
 			
 			if(references is null)
 				
@@ -123,6 +138,7 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			
 			projectPath = references.Project;
 			(allResults, declarations, symbolsSearched) = (references.Locations, references.Declarations, references.Searched);
+			(searched, searchedIn, reportRoot)          = (references.Symbols, references.Solution, references.ReportRoot);
 		}
 		else {
 			
@@ -163,11 +179,49 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 				
 				return scope.Failed("symbol not found", SymbolNotFoundError(symbolName, projectPath));
 			
-			(allResults, declarations, symbolsSearched) = await CollectAsync([positional], solution, rootPath, cancellationToken);
+			// The position was found against the call's own root; the places are reported against this one.
+			reportRoot = ReportRootFor(allSolutions, rootPath);
+			
+			(searched, searchedIn) = ([positional], solution);
+			(allResults, declarations, symbolsSearched) = await CollectAsync(searched, solution, reportRoot, cancellationToken);
 		}
 		
 		// In the page shape, so that a later page cut from the kept result says it too.
 		var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
+		
+		if(allSolutions) {
+			
+			var across = await SearchOtherSolutionsAsync(
+				searched, searchedIn,
+				async (same, other, token) => (await CollectAsync(same, other, reportRoot, token)).Locations,
+				maxSeconds, progress, cancellationToken);
+			
+			caution = JoinCautions(caution, across.Note);
+			
+			// Not kept between calls: nothing watches a solution that was loaded for the search, so
+			// a page cut from a kept result could not be known to still stand.
+			if(across.Applied) {
+				
+				var (places, seenFrom) = Merge(allResults, across);
+				
+				skip = Math.Clamp(skip, 0, places.Length);
+				take = take <= 0 ? 50 : Math.Min(take, 200);
+				
+				var page = places[skip..Math.Min(skip + take, places.Length)];
+				var more = skip + page.Length < places.Length;
+				
+				scope.Record(SourcePlace.GroupingNote(page, "reference(s)"));
+				
+				return scope.Outcome($"{page.Length}/{places.Length} reference(s) across {symbolsSearched.Length} symbol(s) and {1 + across.Found.Length} solution(s)",
+					new FindReferencesResult(places.Length, symbolsSearched, skip, take, GroupAcross(page, seenFrom), null, more) {
+						
+						Declarations = declarations,
+						Solutions    = across.ReportWith(allResults.Length),
+						Caution      = caution,
+						Hint         = more ? AcrossPagingHint : null,
+					});
+			}
+		}
 		
 		if(allResults.Length == 0)
 			
@@ -183,14 +237,14 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 	}
 	
 	/// <summary>What the search for one name found: every reference, where the symbols are declared, which symbols they were, and the project they were found in.</summary>
-	sealed record Found(SourcePlace[] Locations, DeclaredAt[] Declarations, string[] Searched, string Project);
+	sealed record Found(SourcePlace[] Locations, DeclaredAt[] Declarations, string[] Searched, string Project, ISymbol[] Symbols, Solution Solution, string ReportRoot);
 	
 	/// <summary>
 	///     The references of one name, for a single-name call and for each name of a list alike: the
 	///     project that declares the name (or holds <paramref name="filePath"/>), every symbol of
 	///     that name in it. Or the error the call fails with for that name, and the reason for the log.
 	/// </summary>
-	async Task<(Found? References, object? Failed, string? Failure)> ReferencesOfAsync(string symbolName, string? containingType, string? projectPath, string? filePath, CancellationToken cancellationToken)
+	async Task<(Found? References, object? Failed, string? Failure)> ReferencesOfAsync(string symbolName, string? containingType, string? projectPath, string? filePath, CancellationToken cancellationToken, bool allSolutions = false)
 	{
 		var (resolvedProject, projectError) = await ResolveSymbolProjectArgAsync(projectPath, symbolName, containingType, SymbolSought.All, filePath, cancellationToken);
 		
@@ -220,9 +274,11 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			
 			return (null, SymbolNotFoundError(symbolName, projectPath), "symbol not found");
 		
+		rootPath = ReportRootFor(allSolutions, rootPath);
+		
 		var (locations, declarations, searched) = await CollectAsync(symbols, solution, rootPath, cancellationToken);
 		
-		return (new(locations, declarations, searched, projectPath), null, null);
+		return (new(locations, declarations, searched, projectPath, symbols, solution, rootPath), null, null);
 	}
 	
 	/// <summary>
