@@ -444,7 +444,19 @@ static class IgnoreToolTests
 					
 					return Verdict(false, $"expected Alpha visible and no .gitignore group at a root of several solutions; Alpha: {Show(alpha)}; list: {rules}", sw);
 				
-				var result = await Ignore(setServer!, new { action = "add", entry = "Beta" });
+				// A search over the whole root reads every file from disk, by a walk the rules
+				// steer: Beta's source is found before the change and must not be after it. This
+				// is where "a hidden directory's source is still searched" would be untrue.
+				Task<JsonNode?> SearchBeta() => setServer!.CallToolJsonAsync("roslyn_search_files", new { projectPath = set.Dir, pattern = "BetaType" });
+				
+				var foundBefore = (await SearchBeta())?["files"]?.AsArray().Count;
+				var result      = await Ignore(setServer!, new { action = "add", entry = "Beta" });
+				var foundAfter  = (await SearchBeta())?["files"]?.AsArray().Count;
+				
+				if(foundBefore != 1 || foundAfter != 0)
+					
+					return Verdict(false, $"expected a search over the root to find Beta's source before the change and not after; files before: {foundBefore}, after: {foundAfter}; add: {Show(result)}", sw);
+				
 				var after  = Show((await setServer!.CallToolJsonAsync("roslyn_info", new { }))?["default_workspace"]);
 				
 				return Verdict(

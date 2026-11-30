@@ -47,7 +47,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		"An entry with a leading '!' ('!Packages/Wanted') is an exception: it brings one directory back, whatever rule hides it. " +
 		"action 'remove' with entry takes an entry out again. " +
 		"add and remove are saved to the 'ignore' list of .madq_roslynmcp.json in the workspace root, take effect at once, and hold for the next session and for everyone who shares the file. " +
-		"The rules decide what a walk of the directories finds: a source file that a loaded project compiles is still searched and analysed, whatever directory it is in. " +
+		"The rules decide what a walk of the directories finds: a source file that a loaded project compiles is still analysed, and still found by a search of its project or solution. " +
 		"Only add or remove when the user asks for it: an ignored directory makes every later search cover less without saying so, and the file is committed. A noisy search result is a reason to narrow the search (filePattern), not to ignore a directory. " +
 		"Refused, with the reason: an entry outside the root ('..', a rooted path), an exception for .git, .vs, node_modules, bin or obj, a config file that lies above the root, and any change while --ignore or ROSLYNMCP_IGNORE replaces the file's list.")]
 	public async Task<object> Ignore(
@@ -168,8 +168,13 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		// At a root of several solutions the .gitignore that counts for a directory is the one of
 		// the directory directly below the root that it lies in, with paths from there.
 		var first    = relative.IndexOf('/') is var cut and >= 0 ? relative[..cut] : relative;
-		var ownGit   = isSet ? IgnoreRules.ForRoot(System.IO.Path.Combine(rootPath, first), logger).Sources : sources;
+		var member   = System.IO.Path.Combine(rootPath, first);
+		var ownGit   = isSet ? IgnoreRules.ForRoot(member, logger).Sources : sources;
 		var gitStart = isSet ? first.Length + 1 : 0;
+		
+		// And where that directory has a config file of its own, the names that count inside it
+		// are that file's, not the root's: its rules are made from the nearest config file.
+		var ownConfig = isSet && SecurityBoundary.PathComparer.Equals(System.IO.Path.GetDirectoryName(ProjectConfig.FindFile(member)), member);
 		var names   = StringComparer.OrdinalIgnoreCase;
 		var paths   = IgnoreRules.PathNameComparer;
 		
@@ -199,7 +204,12 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			if(sources.BuildOutput.Contains(name, names))
 				matches.Add(new(here, "built-in (build output)", name));
 			
-			if(sources.Configured.Contains(name, names))
+			if(ownConfig && from >= gitStart && !ServerArgs.Current.IgnoreSpecified) {
+				
+				if(ownGit.Configured.Contains(name, names))
+					matches.Add(new(here, $"{first}/{ProjectConfig.FileName}", name));
+			}
+			else if(sources.Configured.Contains(name, names))
 				matches.Add(new(here, ServerArgs.Current.IgnoreSpecified ? "--ignore / ROSLYNMCP_IGNORE" : "config file", name));
 			
 			if(from >= gitStart) {
@@ -254,9 +264,14 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			notes.Add("The list in effect comes from --ignore or ROSLYNMCP_IGNORE and is changed where that is set, not with this tool.");
 		else if(found.Length > 0 && !SecurityBoundary.PathComparer.Equals(System.IO.Path.GetDirectoryName(found), rootPath))
 			notes.Add($"The config file in effect is '{found}', above the workspace root: its 'ignore' list is edited by hand, with entries relative to its own directory.");
-		else if(listing != IgnoreRules.PathState.Visible && matches.FirstOrDefault(match => match.Source is "config file" or "config file (path)") is { } own)
+		else if(listing != IgnoreRules.PathState.Visible
+			&& matches.Where(match => match.Source != "config file (exception)").ToArray() is [{ Source: "config file" or "config file (path)" } own]
+			&& !own.Entry.EndsWith('*'))
 			
-			// The config file's own entry hides it: the entry is taken out, not excepted from.
+			// The config file's own entry hides it, and nothing else does: the entry is taken out,
+			// not excepted from. Not where another rule hides the directory as well, which a
+			// remove would leave hidden, nor for a wildcard, whose removal shows every sibling
+			// where an exception shows the one directory asked about.
 			notes.Add($"To bring it back, when the user asks: roslyn_ignore with action 'remove' and entry '{own.Entry}'.");
 		else if(listing == IgnoreRules.PathState.Visible)
 			notes.Add($"To hide it, when the user asks: roslyn_ignore with action 'add' and entry '{relative}'{(relative.Contains('/') ? "" : $" hides every directory named '{relative}', at any depth")}.");
@@ -266,7 +281,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			notes.Add($"It cannot be brought back by an exception: {whyNot}.");
 		
 		if(isSet)
-			notes.Add("This root holds several solutions: its own .gitignore has no say, and a directory is judged by the .gitignore of the directory directly below the root that it lies in.");
+			notes.Add($"This root holds several solutions: its own .gitignore has no say, and a directory is judged by the .gitignore of the directory directly below the root that it lies in, and by that directory's own {ProjectConfig.FileName} when it has one (whose path entries are not shown here).");
 		
 		return new IgnoreExplainResult(relative, StateText(listing), hiddenFrom, [..matches], exists) { Hint = string.Join(" ", notes) };
 	}
@@ -392,7 +407,9 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		// regard to case, as the rules take them everywhere.
 		var same    = isPath ? IgnoreRules.PathNameComparer : StringComparer.OrdinalIgnoreCase;
 		var present = false;
-		var count   = 0;
+		
+		// Counted as the parser counts: distinct entries, of which it reads a fixed number.
+		var counted = new HashSet<string>(same);
 		
 		// Compared as the parser reads them: an entry written 'docs\api\' in the file is 'docs/api',
 		// and one written './docs/api' is none, since the parser drops it. Counting that one as
@@ -404,7 +421,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			if(!TryNormalizeEntry(text, asWritten: true, out var existing, out var existingIsPath, out _) || existingIsPath != isPath)
 				continue;
 			
-			count++;
+			counted.Add(existing);
 			
 			if(!same.Equals(existing, normalized))
 				continue;
@@ -427,9 +444,9 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		
 		if(add) {
 			
-			if(count >= IgnoreRules.MaxConfiguredNames)
+			if(counted.Count >= IgnoreRules.MaxConfiguredNames)
 				
-				return new IgnoreRefusal("too_many_entries", $"The 'ignore' list of {fileLabel} already has {count} {(isPath ? "paths" : "names")}, and the server reads {IgnoreRules.MaxConfiguredNames} of each at most. Nothing was written.", "Take an entry out first (action 'remove').");
+				return new IgnoreRefusal("too_many_entries", $"The 'ignore' list of {fileLabel} already has {counted.Count} {(isPath ? "paths" : "names")}, and the server reads {IgnoreRules.MaxConfiguredNames} of each at most. Nothing was written.", "Take an entry out first (action 'remove').");
 			
 			list.Add(JsonValue.Create(normalized));
 			
@@ -594,15 +611,22 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		var loaded = workspace.DescribeWatching();
 		var hides  = add && !normalized.StartsWith('!');
 		
+		// The workspaces this root's rules have to do with: loaded from the root or from below it.
+		// The server holds others, of which nothing is to be said here.
+		var here = loaded.Any(held => SecurityBoundary.IsUnderDirectory(held.Root, rootPath));
+		
 		// A walk of the directories is what the rules steer. The documents of a loaded workspace
-		// are not found by one: a search of C# source and every symbol tool go on answering from
-		// a file a project compiles, wherever it lies.
-		if(hides && loaded.Length > 0)
-			cautions.Add("Source files that a loaded project compiles are still searched and analysed: the entry decides what a walk of the directories finds, not what a project compiles.");
+		// are not found by one: every symbol tool, and a search of the workspace's C# source, go on
+		// answering from a file a project compiles, wherever it lies. A search over a root of
+		// several solutions is the exception: it reads every file from disk, by a walk.
+		if(hides && here)
+			cautions.Add(isSet
+				? "Source files that a loaded project compiles are still analysed, and found by a search that names their solution or a file in it; a search over this whole root reads from disk and leaves them out."
+				: "Source files that a loaded project compiles are still searched and analysed: the entry decides what a walk of the directories finds, not what a project compiles.");
 		
 		if(!isPath) {
 			
-			if(loaded.Length > 0)
+			if(here)
 				cautions.Add($"A workspace that is already loaded keeps its rules for names: it {(add ? "still watches such directories, and an AdhocWorkspace still holds their sources" : "does not watch such directories yet")}, until roslyn_reload.");
 			
 			if(isSet)
