@@ -99,8 +99,10 @@ internal static class DocAttachment
 			// it was given, and said.
 			if(moves.All(move => !left.Any(other => other.BlockStart == move.Split.BlockStart && other.Fault is Fault.Taken or Fault.Orphaned))) {
 				
+				var lines = before.GetText().Lines;
+				
 				foreach(var (_, split, from) in moves)
-					notes.Add($"The insertion at line {LineOf(original, from)} was moved up to line {LineOf(original, LineStart(original, split.BlockStart))}, above the doc comment and attributes of '{split.Member}', which it would have separated from '{split.Member}'.");
+					notes.Add($"The insertion at line {lines.GetLineFromPosition(from).LineNumber + 1} was moved up to line {lines.GetLineFromPosition(split.BlockStart).LineNumber + 1}, above the doc comment and attributes of '{split.Member}', which it would have separated from '{split.Member}'.");
 				
 				splits = left;
 			}
@@ -144,6 +146,9 @@ internal static class DocAttachment
 	static List<Split> Find(SyntaxTree before, TextChange[] sorted)
 	{
 		var original = before.GetText();
+		
+		sorted = Slid(original.ToString(), sorted);
+		
 		var changed  = original.WithChanges(sorted).ToString();
 		var after    = CSharpSyntaxTree.ParseText(changed, (CSharpParseOptions) before.Options, before.FilePath);
 		var newRoot  = after.GetRoot();
@@ -189,7 +194,7 @@ internal static class DocAttachment
 						split = new(Fault.Orphaned, attribute, line, NameOf(declaration), null, blockStart, head);
 					
 					else if(Key(owner) != key)
-						split = new(Fault.Taken, attribute, line, NameOf(declaration), NameOf(owner), blockStart, head);
+						split = Named(Fault.Taken, attribute, line, declaration, owner, blockStart, head);
 				}
 				
 				// Removed or renamed: what has it now may be the declaration that took its place, but
@@ -198,7 +203,7 @@ internal static class DocAttachment
 					split = new(Fault.LeftWithNothing, attribute, line, NameOf(declaration), null, blockStart, head);
 				
 				else if(keysBefore.Contains(Key(owner)))
-					split = new(Fault.LeftBehind, attribute, line, NameOf(declaration), NameOf(owner), blockStart, head);
+					split = Named(Fault.LeftBehind, attribute, line, declaration, owner, blockStart, head);
 				
 				if(split is not null) {
 					
@@ -213,8 +218,9 @@ internal static class DocAttachment
 		return splits;
 	}
 
-	// What a declaration is, as far as a doc comment cares: its kind, the types it is in, its name,
-	// and for what can be overloaded its parameter types.
+	// What a declaration is, as far as a doc comment cares: its kind, the namespaces and types it is
+	// in, an explicitly implemented interface, its name and number of type parameters, and for what can
+	// be overloaded its parameters with their modifiers (M(int) and M(ref int) are two members).
 	static string Key(MemberDeclarationSyntax declaration)
 	{
 		var parameters = declaration switch {
@@ -225,11 +231,51 @@ internal static class DocAttachment
 			_                                   => default,
 		};
 		
-		var key = $"{declaration.Kind()} {NameOf(declaration)}({string.Join(",", parameters.Select(parameter => parameter.Type?.ToString()))})";
+		var arity = declaration switch {
+			
+			MethodDeclarationSyntax method      => method.TypeParameterList?.Parameters.Count ?? 0,
+			TypeDeclarationSyntax type          => type.TypeParameterList?.Parameters.Count ?? 0,
+			DelegateDeclarationSyntax @delegate => @delegate.TypeParameterList?.Parameters.Count ?? 0,
+			_                                   => 0,
+		};
 		
-		return declaration.Parent is MemberDeclarationSyntax container and not BaseNamespaceDeclarationSyntax
-			? Key(container) + "." + key
-			: key;
+		var implemented = declaration switch {
+			
+			MethodDeclarationSyntax method     => method.ExplicitInterfaceSpecifier,
+			BasePropertyDeclarationSyntax prop => prop.ExplicitInterfaceSpecifier,
+			_                                  => null,
+		};
+		
+		var key = $"{declaration.Kind()} {implemented?.Name}{(implemented is null ? "" : ".")}{NameOf(declaration)}`{arity}({string.Join(",", parameters.Select(parameter => $"{parameter.Modifiers} {parameter.Type}".Trim()))})";
+		
+		return declaration.Parent switch {
+			
+			BaseNamespaceDeclarationSyntax space => NamespaceOf(space) + key,
+			MemberDeclarationSyntax container    => Key(container) + "." + key,
+			_                                    => key,
+		};
+		
+		static string NamespaceOf(BaseNamespaceDeclarationSyntax space)
+			=> (space.Parent is BaseNamespaceDeclarationSyntax outer ? NamespaceOf(outer) : "") + space.Name + "."
+		;
+	}
+
+	// A separation, named: a member and what has its comment now, with the parameter types where the
+	// two share a name, since "of 'Foo' now belongs to 'Foo'" says nothing.
+	static Split Named(Fault fault, bool attribute, int line, MemberDeclarationSyntax member, MemberDeclarationSyntax owner, int blockStart, int head)
+	{
+		var (memberName, ownerName) = (NameOf(member), NameOf(owner));
+		
+		if(memberName == ownerName)
+			(memberName, ownerName) = (WithParameters(member), WithParameters(owner));
+		
+		return new(fault, attribute, line, memberName, ownerName, blockStart, head);
+		
+		static string WithParameters(MemberDeclarationSyntax declaration) => declaration switch {
+			
+			BaseMethodDeclarationSyntax method => $"{NameOf(declaration)}({string.Join(", ", method.ParameterList.Parameters.Select(parameter => $"{parameter.Modifiers} {parameter.Type}".Trim()))})",
+			_                                  => NameOf(declaration),
+		};
 	}
 	
 	// The declarations of types and their members, and of what a namespace or the file holds,
@@ -247,11 +293,14 @@ internal static class DocAttachment
 			: declaration.AttributeLists[^1].GetLastToken().GetNextToken()
 	;
 	
+	// The declaration a doc comment belongs to, found by a position the comment holds: its first line,
+	// or a line inside it when lines were added on top of it, which makes one comment of the two.
 	static MemberDeclarationSyntax? DocOwner(SyntaxNode root, int position)
 	{
 		var trivia = root.FindTrivia(position);
 		
-		if(trivia.SpanStart != position || !(trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia)))
+		if(!(trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia))
+			|| position < trivia.SpanStart || position >= trivia.Span.End)
 			
 			return null;
 		
@@ -313,18 +362,53 @@ internal static class DocAttachment
 		return position + shift;
 	}
 	
+	// The changes as the alike alternative that keeps a declaration's lines together. A diff of a
+	// block that repeats the lines around it can be placed several ways: deleting one of two methods
+	// that both open with [Fact] came out as the deletion of the first one's head and the second
+	// one's [Fact], which leaves the first [Fact] where the second was, and judged so it was left
+	// behind. A whole-line insertion or deletion is moved up while the line above it is its own last
+	// line, never across another change: the text it makes is the same.
+	static TextChange[] Slid(string text, TextChange[] sorted)
+	{
+		var result = sorted.ToArray();
+		
+		for(var i = 0; i < result.Length; i++) {
+			
+			var change = result[i];
+			var floor  = i == 0 ? 0 : result[i - 1].Span.End;
+			
+			var block = change.Span.Length == 0                          ? change.NewText!
+				: string.IsNullOrEmpty(change.NewText)                     ? text.Substring(change.Span.Start, change.Span.Length)
+				: null
+			;
+			
+			if(block is not { Length: > 0 } || !IsLineStart(text, change.Span.Start) || !block.EndsWith('\n'))
+				continue;
+			
+			var start = change.Span.Start;
+			
+			while(start > floor) {
+				
+				var above = LineStart(text, start - 1);
+				var last  = LineStart(block, block.Length - 1);
+				
+				if(above < floor || !text.AsSpan(above, start - above).SequenceEqual(block.AsSpan(last)))
+					break;
+				
+				block = text[above..start] + block[..last];
+				start = above;
+			}
+			
+			if(start != change.Span.Start)
+				result[i] = change.Span.Length == 0
+					? new TextChange(new TextSpan(start, 0), block)
+					: new TextChange(new TextSpan(start, block.Length), "");
+		}
+		
+		return result;
+	}
+	
 	static int LineStart(string text, int position) => position == 0 ? 0 : text.LastIndexOf('\n', position - 1) + 1;
 	
 	static bool IsLineStart(string text, int position) => position == 0 || text[position - 1] == '\n';
-	
-	static int LineOf(string text, int position)
-	{
-		var line = 1;
-		
-		for(var i = 0; i < position && i < text.Length; i++)
-			if(text[i] == '\n')
-				line++;
-		
-		return line;
-	}
 }

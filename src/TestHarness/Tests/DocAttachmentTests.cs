@@ -30,6 +30,20 @@ static class DocAttachmentTests
 		foreach(var name in names)
 			fx.Write($"{name}.cs", Source(name));
 		
+		// Lines added on top of a doc comment make one comment of the two, which still documents Beta.
+		fx.Write("Remarked.cs", Source("Remarked"));
+		
+		// Two members that open with the same attribute, with no blank line between them: a diff of
+		// deleting the first can be placed as the deletion of its head and the second one's
+		// attribute, which looks like the first attribute left behind on the second member.
+		fx.Write("Twins.cs", "namespace DocSplits;\n\nclass Twins\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n\t[System.Obsolete(\"t\")]\n\tpublic void Two() { }\n}\n");
+		
+		// An overload that differs from the documented member by a ref modifier only.
+		fx.Write("Overloaded.cs", "namespace DocSplits;\n\nclass Overloaded\n{\n\t/// <summary>Documents M.</summary>\n\tpublic void M(int value) { }\n}\n");
+		
+		// The template with Windows line endings.
+		fx.Write("Crlf.cs", Source("Crlf").ReplaceLineEndings("\r\n"));
+		
 		static string Source(string type) => $$"""
 			namespace DocSplits;
 			
@@ -139,6 +153,47 @@ static class DocAttachmentTests
 					&& Attached("Wedged", "Beta", "Wedge"), answer, Text("Wedged"));
 			}),
 		};
+		
+		tests.AddRange([
+			
+			new("doc comments: lines added on top of a doc comment separate nothing", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Remarked.cs"), text = "\t/// <remarks>More.</remarks>", insertBefore = "/// <summary>Documents Beta", projectPath = fx.Csproj });
+				
+				return Verdict(answer?["error"] is null && CautionOf(answer) is null
+					&& Text("Remarked").Contains("/// <remarks>More.</remarks>\n\t/// <summary>Documents Beta.</summary>\n\tpublic void Beta()"), answer, Text("Remarked"));
+			}),
+			
+			new("doc comments: deleting one of two members that open alike leaves nothing behind", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_replace_in_code", new { filePath = fx.PathOf("Twins.cs"), nodeKind = "method", textPattern = "One", replacement = "", projectPath = fx.Csproj });
+				var text   = Text("Twins");
+				
+				return Verdict(answer?["error"] is null && CautionOf(answer)?.Contains("left behind") != true
+					&& !text.Contains("One") && text.Contains("[System.Obsolete(\"t\")]\n\tpublic void Two()"), answer, text);
+			}),
+			
+			// M(ref int) is another member than M(int): put between M(int) and its doc comment, it
+			// takes the comment over, and is moved.
+			new("doc comments: an overload that differs by a ref modifier is another member", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Overloaded.cs"), text = "\tpublic void M(ref int value) { }\n", insertBefore = "public void M(int", projectPath = fx.Csproj });
+				
+				return Verdict(CautionOf(answer)?.Contains("moved up") == true
+					&& Text("Overloaded").Contains("/// <summary>Documents M.</summary>\n\tpublic void M(int value)"), answer, Text("Overloaded"));
+			}),
+			
+			// The line positions of a moved insertion in a file with Windows line endings, which stay so.
+			new("doc comments: an insertion is moved in a file with Windows line endings", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Crlf.cs"), text = "\tpublic void Inserted() { }\n", insertBefore = "public void Beta", projectPath = fx.Csproj });
+				var raw    = File.ReadAllText(fx.PathOf("Crlf.cs"));
+				
+				return Verdict(CautionOf(answer)?.Contains("moved up") == true
+					&& Attached("Crlf", "Beta", "Beta")
+					&& raw.Replace("\r\n", "").IndexOf('\n') < 0, answer, raw);
+			}),
+		]);
 		
 		return new TestGroup($"Doc Comment Splits ({tests.Count} tests)", tests, Teardown: () => {
 			
