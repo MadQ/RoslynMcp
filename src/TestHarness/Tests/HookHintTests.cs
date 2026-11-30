@@ -207,11 +207,12 @@ static class HookHintTests
 				absent:   ["roslyn_search_files(", "roslyn_list_files"]),
 			
 			// A native program after Get-ChildItem gets the listing's text, not its files: findstr
-			// searches names and dates there, and the hint is the listing's.
+			// searches names and dates there, and the hint is the listing's. The listing is filtered,
+			// so no listing call stands in for it either.
 			Shell(ctx, "a native search after a PowerShell listing searches its text", "PowerShell",
 				"Get-ChildItem -Recurse -Filter *.cs | findstr Foo",
 				expected: ["roslyn_list_files"],
-				absent:   ["roslyn_search_files"]),
+				absent:   ["roslyn_list_files(", "roslyn_search_files"]),
 			
 			// ls -R lists what the shell expanded *.cs to in the current directory, not the tree.
 			Shell(ctx, "ls -R of a glob goes without a call", "Bash",

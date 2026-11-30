@@ -577,7 +577,9 @@ static partial class HookCommand
 		{
 			recursive = false;
 			
-			if(stage.Unplain || stage.NamedOther || !Allowed(stage))
+			// A listing that a later stage filters or cuts down (| findstr Foo, | head -5) shows
+			// something other than the files.
+			if(stage.Unplain || stage.NamedOther || !stage.Last || !Allowed(stage))
 				
 				return null;
 			
