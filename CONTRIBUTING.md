@@ -21,13 +21,18 @@ By contributing, you're helping AI agents work better with C# code. That's worth
 The short path. Everything after this section is detail you can look up when you need it.
 
 1. **Pick something.** Issues labelled [`good first issue`](https://github.com/MadQ/RoslynMcp/labels/good%20first%20issue) are small and self-contained; [`help wanted`](https://github.com/MadQ/RoslynMcp/labels/help%20wanted) are larger. A typo or a clearer tool description needs no issue. For anything bigger, comment on the issue first, so two people do not build the same thing.
-2. **Fork, and branch from `dev`**: `feat/issue-NNN-short-name`, or `fix/…` / `docs/…`.
+2. **Fork, clone, and branch from `dev`**: `feat/issue-NNN-short-name`, or `fix/…` / `docs/…`. You need the .NET SDK `global.json` names (`10.0.302`, or a later `10.0` feature band; a .NET 11 SDK alone does not build it). Once after cloning, run `git config core.hooksPath .githooks`: the hook strips the byte-order marks Visual Studio adds to `.cs` files.
 3. **Make the change, in your own style.** Keep the style of the code around a small edit; new code is formatted as you like (see [Code Style Guidelines](#code-style-guidelines)).
-4. **Run the tests your change touches**, not the whole suite: `dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --list` names the groups, and `-- --quiet --only "group name"` runs one. A new tool or behaviour gets a test in its group.
-5. **Add a line to `CHANGELOG.md`** under `[Unreleased]`, saying what changed for a user.
-6. **Open a pull request against `dev`.** CI runs the full test suite on Linux for every pull request, so you do not need a full local run. The maintainer reviews and merges.
+4. **Run the tests your change touches**, not the whole suite. A new tool or behaviour gets a test in its group.
+   ```bash
+   dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --list
+   dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --quiet --only "group name"
+   ```
+   The first names the groups; the second runs the groups whose name contains the text.
+5. **Add a line to `CHANGELOG.md`** under `[Unreleased]`, saying what changed for a user or a contributor.
+6. **Open a pull request against `dev`.** CI runs the full test suite on Linux for every pull request, so you do not need a full local run; on a first pull request from a fork, the run starts once the maintainer approves it. The maintainer reviews and merges.
 
-What you can skip: the per-issue loop, the review loops and the git rules in `AGENTS.md` are the maintainer's own workflow and that of the maintainer's agents. If you work with an AI agent, do point it at `AGENTS.md`: its tool rules (the `roslyn_*` tools for C#, never a shell build or grep) are written for it.
+What you can skip: the per-issue loop, the review loops and the git rules in `AGENTS.md` are the maintainer's own workflow and that of the maintainer's agents. What `AGENTS.md` describes of the code you do keep current: a new tool gets its row in the architecture table and the tool count (see [Adding a New Tool](#adding-a-new-tool)). If you work with an AI agent, do point it at `AGENTS.md`: its tool rules (the `roslyn_*` tools for C#, never a shell build or grep) are written for it.
 
 ---
 
@@ -49,12 +54,12 @@ What you can skip: the per-issue loop, the review loops and the git rules in `AG
 1. **Fork the repository** and create a feature branch from `dev`
 2. **Follow the code style** (see `AGENTS.md`)
 3. **Add tests** for new tools or significant changes
-4. **Update documentation** (README.md, AGENTS.md, CHANGELOG.md, etc.)
-5. **Run the test suite** and ensure all tests pass:
+4. **Update documentation** (README.md, CHANGELOG.md, and for a new tool the architecture table and tool count in AGENTS.md, etc.)
+5. **Build, and run the test groups your change touches** (the full suite runs in CI for every pull request):
    ```bash
    # AI agents should use roslyn_build_project / roslyn_get_diagnostics.
    dotnet build src/RoslynMcp/RoslynMcp.csproj -f net10.0
-   dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0
+   dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --quiet --only "group name"
    ```
 6. **Commit with clear messages** — describe *what* and *why*, not *how*
 7. **Submit PR against `dev` branch** (not `main`)
@@ -65,7 +70,7 @@ What you can skip: the per-issue loop, the review loops and the git rules in `AG
 
 ### Prerequisites
 
-- .NET 10 or 11 SDK
+- The .NET SDK `global.json` names: `10.0.302`, or a later `10.0` feature band (a .NET 11 SDK alone does not build the repository)
 - Git
 - Your preferred code editor (Visual Studio, VS Code, Rider, etc.)
 
@@ -98,11 +103,14 @@ dotnet build src/RoslynMcp/RoslynMcp.csproj -f net10.0
 ### Running Tests
 
 ```bash
-# Run the comprehensive integration test suite
-dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0
+# The groups your change touches (--list names them)
+dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --quiet --only "group name"
+
+# The whole suite, about three minutes on Windows
+dotnet run --project src/TestHarness/TestHarness.csproj -f net10.0 -- --quiet
 ```
 
-Tests run RoslynMcp against itself (dogfooding). All tests should pass before submitting a PR.
+Tests run RoslynMcp against itself (dogfooding). The groups your change touches should pass before you open a pull request; CI runs the whole suite on Linux for every pull request, and on Windows, Linux and macOS every night.
 
 ### Testing Locally with MCP Client
 
