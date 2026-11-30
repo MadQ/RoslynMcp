@@ -41,6 +41,9 @@ static class DocAttachmentTests
 		// An overload that differs from the documented member by a ref modifier only.
 		fx.Write("Overloaded.cs", "namespace DocSplits;\n\nclass Overloaded\n{\n\t/// <summary>Documents M.</summary>\n\tpublic void M(int value) { }\n}\n");
 		
+		// A generic member of the same name and parameters as the documented one.
+		fx.Write("Generic.cs", "namespace DocSplits;\n\nclass Generic\n{\n\t/// <summary>Documents M.</summary>\n\tpublic void M(int value) { }\n}\n");
+		
 		// The template with Windows line endings.
 		fx.Write("Crlf.cs", Source("Crlf").ReplaceLineEndings("\r\n"));
 		
@@ -181,6 +184,15 @@ static class DocAttachmentTests
 				
 				return Verdict(CautionOf(answer)?.Contains("moved up") == true
 					&& Text("Overloaded").Contains("/// <summary>Documents M.</summary>\n\tpublic void M(int value)"), answer, Text("Overloaded"));
+			}),
+			
+			// Two members of one name and parameters, told apart in the caution by the type
+			// parameters: "of 'M(int)' now belongs to 'M(int)'" would say nothing.
+			new("doc comments: a caution tells two members of one name and parameters apart", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = fx.PathOf("Generic.cs"), pattern = "\tpublic void M(int value) { }", replacement = "\tpublic void M<T>(int value) { }\n\tpublic void M(int value) { }", projectPath = fx.Csproj });
+				
+				return Verdict(CautionOf(answer) is { } caution && caution.Contains("'Generic.M(int)'") && caution.Contains("'Generic.M<T>(int)'"), answer, Text("Generic"));
 			}),
 			
 			// The line positions of a moved insertion in a file with Windows line endings, which stay so.

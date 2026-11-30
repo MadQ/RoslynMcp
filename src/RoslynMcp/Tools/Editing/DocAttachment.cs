@@ -260,22 +260,47 @@ internal static class DocAttachment
 		;
 	}
 
-	// A separation, named: a member and what has its comment now, with the parameter types where the
-	// two share a name, since "of 'Foo' now belongs to 'Foo'" says nothing.
+	// A separation, named: a member and what has its comment now. Where the two share a name, with the
+	// parameters; where those are the same too, with the type they are in, the interface they
+	// implement and their type parameters, since "of 'Foo' now belongs to 'Foo'" says nothing.
 	static Split Named(Fault fault, bool attribute, int line, MemberDeclarationSyntax member, MemberDeclarationSyntax owner, int blockStart, int head)
 	{
 		var (memberName, ownerName) = (NameOf(member), NameOf(owner));
 		
 		if(memberName == ownerName)
-			(memberName, ownerName) = (WithParameters(member), WithParameters(owner));
+			(memberName, ownerName) = (Signature(member, full: false), Signature(owner, full: false));
+		
+		if(memberName == ownerName)
+			(memberName, ownerName) = (Signature(member, full: true), Signature(owner, full: true));
 		
 		return new(fault, attribute, line, memberName, ownerName, blockStart, head);
 		
-		static string WithParameters(MemberDeclarationSyntax declaration) => declaration switch {
+		static string Signature(MemberDeclarationSyntax declaration, bool full)
+		{
+			var name = declaration switch {
+				
+				IndexerDeclarationSyntax indexer   => $"this[{Parameters(indexer.ParameterList.Parameters)}]",
+				BaseMethodDeclarationSyntax method => $"{NameOf(declaration)}{(full && declaration is MethodDeclarationSyntax { TypeParameterList: { } generic } ? generic.ToString() : "")}({Parameters(method.ParameterList.Parameters)})",
+				_                                  => NameOf(declaration),
+			};
 			
-			BaseMethodDeclarationSyntax method => $"{NameOf(declaration)}({string.Join(", ", method.ParameterList.Parameters.Select(parameter => $"{parameter.Modifiers} {parameter.Type}".Trim()))})",
-			_                                  => NameOf(declaration),
-		};
+			if(!full)
+				
+				return name;
+			
+			var implemented = declaration switch {
+				
+				MethodDeclarationSyntax { ExplicitInterfaceSpecifier: { } method }       => method.Name + ".",
+				BasePropertyDeclarationSyntax { ExplicitInterfaceSpecifier: { } member } => member.Name + ".",
+				_                                                                         => "",
+			};
+			
+			return (declaration.Parent is BaseTypeDeclarationSyntax type ? NameOf(type) + "." : "") + implemented + name;
+		}
+		
+		static string Parameters(SeparatedSyntaxList<ParameterSyntax> parameters)
+			=> string.Join(", ", parameters.Select(parameter => $"{parameter.Modifiers} {parameter.Type}".Trim()))
+		;
 	}
 	
 	// The declarations of types and their members, and of what a namespace or the file holds,
