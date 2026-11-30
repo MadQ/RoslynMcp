@@ -101,6 +101,8 @@ static int PrintHelp()
                                       roslyn_list_refactorings / preview / apply tools and the
                                       non-bundled fixers of roslyn_preview_code_fix). Default: on,
                                       unless a config file turns them off.
+              --no-buildhost-pin      Let Roslyn's MSBuild BuildHost pick its own Visual Studio
+                                      instead of the one the server resolved.
               --trust-project-providers
                                       Let a committed .madq_roslynmcp.json load provider assemblies
                                       by path — third-party code from a checkout, so off by default.
@@ -127,6 +129,7 @@ static int PrintHelp()
           ROSLYNMCP_MAX_CACHED_WORKSPACES LRU workspace cache size (default: 5)
           ROSLYNMCP_LOAD_TIMEOUT_SECONDS  MSBuild load timeout (default: 300; 0 = no timeout)
           ROSLYNMCP_DISABLE_PATH_CACHE    Set to true to disable the path resolution cache
+          ROSLYNMCP_NO_BUILDHOST_PIN      Set to true to enable --no-buildhost-pin
           ROSLYNMCP_CODE_ACTIONS          on|off (same as --code-actions)
           ROSLYNMCP_TRUST_PROJECT_PROVIDERS  Set to true to enable --trust-project-providers
           ROSLYNMCP_USER_CONFIG           The user config file (default: %LOCALAPPDATA%\RoslynMcp\config.json)
@@ -134,8 +137,8 @@ static int PrintHelp()
         Project config:
           A committed .madq_roslynmcp.json at the repo root (written by 'setup-project')
           can set elicit, workspace, vsVersion, solution (which of several solutions
-          beside it is the default workspace), ignore (an array of extra directory
-          names to skip), and codeActions per project. Explicit settings always win:
+          beside it is the default workspace), ignore (directory names and paths
+          to skip, with '!' exceptions), and codeActions per project. Explicit settings always win:
           CLI arg > env var > project file > user file > built-in default.
 
         User config:

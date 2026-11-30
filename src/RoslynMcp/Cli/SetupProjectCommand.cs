@@ -76,8 +76,8 @@ internal class SetupProjectCommand : CliCommand
 			Console.WriteLine();
 			Console.WriteLine("  Note: --elicit/--workspace/--vs-version/--code-actions args in an agent's global MCP config (written by");
 			Console.WriteLine("  '" + ToolCommand.Name + " setup') override the project file. Precedence:");
-			Console.WriteLine("  CLI arg > env var > project file > default. Running servers pick up changes");
-			Console.WriteLine("  on restart.");
+			Console.WriteLine("  CLI arg > env var > project file > default. Running servers read the file");
+			Console.WriteLine("  again when it changes; a loaded workspace keeps its mode until roslyn_reload.");
 		}
 		
 		if(ExecutablePath is null) {
