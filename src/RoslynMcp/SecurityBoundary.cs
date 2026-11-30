@@ -638,10 +638,11 @@ internal sealed partial class SecurityBoundary
 				// The path so far is not below the directory as written where a readable link lies
 				// above the unreadable one, since that link has been followed (#586: on macOS every
 				// such workspace below the temp directory, and such a link was refused there). So
-				// the link may also lie below the directory as this walk has it, which is the same
-				// place: a walk that left through ".." is below neither, and cannot come back to
-				// either without meeting the unreadable link the strict way. A target written in
-				// that form is trusted for its parts likewise.
+				// the link may also lie below the directory as this walk has it, the path every
+				// strict check below the directory is made on already: a walk that left through
+				// ".." is below neither, and cannot come back to either without meeting the
+				// unreadable link the strict way. A target written in that form is trusted for its
+				// parts likewise.
 				var trustedParts = !strict || lenientSegments <= 0 || !Path.IsPathFullyQualified(target)
 					|| !(IsUnderDirectory(candidate, strictBelow!) || walkedBelow is not null && IsUnderDirectory(candidate, walkedBelow)) ? 0
 					: IsUnderDirectory(target, strictBelow!)                              ? lenientSegments
