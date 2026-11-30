@@ -427,7 +427,61 @@ internal sealed partial class SecurityBoundary
 				
 				return true;
 		
+		// On Windows a place has more spellings than its links account for (#335): a root on a
+		// substituted or mapped drive (Q:\ws for J:\real\ws) is no link and stays as written,
+		// while a junction inside it names its target on the real drive, and an 8.3 short name
+		// is another spelling again. Such a path was under no root as text, and every file
+		// behind a link inside the workspace was refused. So before a refusal the system is
+		// asked where both really are. Only then: it costs an open per root, and the answer
+		// above is yes for every path without such a spelling. Elsewhere a path with its
+		// links followed is the real one already.
+		if(!OperatingSystem.IsWindows() || FinalForm(resolved) is not { } final)
+			
+			return false;
+		
+		foreach(var root in roots.AsSpan())
+			if(FileIdentity.FinalPath(root) is { } finalRoot && IsUnderDirectory(final, finalRoot))
+				
+				return true;
+		
 		return false;
+	}
+	
+	// The system's final path of a path whose end may not exist yet, a file about to be created:
+	// that of the deepest directory that exists, and the names below it as written, which name
+	// nothing and so lead nowhere else. Null when a part that exists cannot be opened.
+	internal static string? FinalForm(string path)
+	{
+		var existing = path;
+		
+		while(existing.Length > 0) {
+			
+			if(FileIdentity.FinalPath(existing) is { } final)
+				
+				return existing.Length == path.Length ? final
+					: Path.Join(final, path[existing.Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+			
+			// Only a part that is not there is taken as written. One that is there and cannot be
+			// opened may be a link, and where it leads is then not known.
+			try {
+				
+				File.GetAttributes(existing);
+				
+				return null;
+			}
+			catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) { }
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
+				
+				return null;
+			}
+			
+			if(Path.GetDirectoryName(existing) is not { Length: > 0 } parent || parent.Length >= existing.Length)
+				break;
+			
+			existing = parent;
+		}
+		
+		return null;
 	}
 	
 	/// <summary>

@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 ///     replaced by a regular file and silently cut off from the file it pointed at, while every
 ///     other write tool wrote through the link (#322).
 ///     <para>
-///         Four rules are pinned, one test each, all through <c>roslyn_apply_rename</c> because
+///         Five rules are pinned, one test each, all through <c>roslyn_apply_rename</c> because
 ///         the three tools share the one apply step:
 ///     </para>
 ///     <list type="bullet">
@@ -42,6 +42,15 @@ using System.Text.Json.Nodes;
 ///             else. The repointing itself cannot be staged through a tool call; what the test
 ///             pins is that the resolved path is the right file and both links survive.
 ///         </item>
+///         <item>
+///             A regular source file <b>below a linked directory that leads out</b> is not written
+///             at all (#335). <c>vendor</c> is a directory link to a second fixture directory, and
+///             the project compiles <c>vendor/Vendored.cs</c> through it. The boundary used to be
+///             asked only about a document that is itself a link, so the rename rewrote the file
+///             where the directory led. A link to a directory cannot be replaced by a file as a
+///             file link is, and a rename without that file would leave the code half renamed, so
+///             the change is refused whole, at the preview, naming the file.
+///         </item>
 ///     </list>
 ///     <para>
 ///         The class names differ from the file names on purpose: a rename of a type whose name
@@ -73,11 +82,14 @@ static class ApplyLinkTests
 		var viaReal     = fx.Write("store/Via.source", "class ViaTargetOld { }\n");
 		var alias       = fx.PathOf("alias");
 		var viaLink     = fx.PathOf("LinkVia.cs");
+		var vendorReal  = outside.Write("vendored/Vendored.cs", "class VendoredOld { }\n");
+		var vendor      = fx.PathOf("vendor");
 		var linked      = false;
 		
 		try {
 			
 			Directory.CreateSymbolicLink(alias,  fx.PathOf("store"));
+			Directory.CreateSymbolicLink(vendor, outside.PathOf("vendored"));
 			File.CreateSymbolicLink(viaLink,     Path.Combine(alias, "Via.source"));
 			File.CreateSymbolicLink(insideLink,  insideReal);
 			File.CreateSymbolicLink(outsideLink, outsideReal);
@@ -198,15 +210,36 @@ static class ApplyLinkTests
 						? (true,  "PASS")
 						: (false, $"FAIL  (file link kept: {fileLinkKept}; directory link kept: {dirLinkKept}; file behind them: {content.Trim()}; result: {Show(result)})");
 				}),
+			
+			// The document is a regular file; the link is the directory above it. No token may be
+			// handed out for the change, and the file outside must keep its text. What Rename
+			// returns here is the preview's answer, since there is no token to apply.
+			new("apply through links: a source file below a linked directory that leads out is not written",
+				async () => {
+					
+					if(!linked)
+						
+						return Skip.SetupUnavailable(noLinks);
+					
+					var result = await Rename("VendoredOld", "VendoredNew");
+					
+					var content = File.ReadAllText(vendorReal);
+					var refusal = result?["message"]?.GetValue<string>();
+					
+					return refusal?.Contains("outside the workspace") == true && refusal.Contains("Vendored.cs") && result?["token"] is null && content == "class VendoredOld { }\n"
+						? (true,  "PASS")
+						: (false, $"FAIL  (file outside: {content.Trim()}; result: {Show(result)})");
+				}),
 		};
 		
 		return new TestGroup($"Apply Through Links ({tests.Count} tests)", tests, Teardown: () => {
 			
-			try {
-				if(new DirectoryInfo(alias).LinkTarget is not null)
-					Directory.Delete(alias);
-			}
-			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+			foreach(var directoryLink in new[] { alias, vendor })
+				try {
+					if(new DirectoryInfo(directoryLink).LinkTarget is not null)
+						Directory.Delete(directoryLink);
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 			
 			// The links first, and only the links: the file one of them points at is in the
 			// other fixture.

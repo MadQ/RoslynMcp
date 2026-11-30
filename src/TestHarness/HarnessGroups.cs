@@ -69,6 +69,7 @@ static class HarnessGroups
 		Group("Linked Workspace",                          g => LinkedWorkspaceTests.Build(g.Ctx)),
 		Group("File Rewrite",                              g => FileRewriteTests.Build(g.Ctx)),
 		Group("Apply Through Links",                       g => ApplyLinkTests.Build(g.Ctx)),
+		Group("Substituted Drive",                         g => SubstDriveTests.Build(g.Ctx)),
 		Group("Link Write Sync",                           g => LinkWriteSyncTests.Build(g.Ctx)),
 		Group("Linked Files",                              g => LinkedFileTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Watcher Start-up",                          g => WatcherStartupTests.Build(g.Ctx)),

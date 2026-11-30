@@ -268,6 +268,9 @@ static class TestFixtures
 	{
 		var cutoff = DateTime.UtcNow - olderThan;
 		
+		// Before the trees go: a drive is judged by the age of the tree it names.
+		ReleaseStaleDrives(cutoff);
+		
 		foreach(var dir in EnumerateStaleTrees(cutoff)) {
 			
 			try {
@@ -297,6 +300,31 @@ static class TestFixtures
 				
 				if(IsLegacyDogfoodScratch(file, cutoff))
 					File.Delete(file);
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+		}
+	}
+	
+	// Gives back the drive letters a killed run left substituted (Substituted Drive, #335): a
+	// substitution lasts until logoff, and each killed run would take one more letter. Only one
+	// that names a fixture tree of this harness, and only when that tree is gone or stale, so a
+	// run going on beside this one keeps its drive.
+	static void ReleaseStaleDrives(DateTime cutoff)
+	{
+		if(!OperatingSystem.IsWindows() || RunTool("subst") is not (true, var listed))
+			
+			return;
+		
+		// A line reads "Z:\: => D:\Temp\RoslynMcp.TestHarness\SubstDrive.1234".
+		foreach(var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+			
+			if(line.Split(" => ", 2) is not [{ Length: >= 2 } drive, var target] || !target.StartsWith(TempRoot, StringComparison.OrdinalIgnoreCase))
+				continue;
+			
+			try {
+				
+				if(!Directory.Exists(target) || Directory.GetCreationTimeUtc(target) < cutoff)
+					RunTool("subst", drive[..2], "/D");
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 		}

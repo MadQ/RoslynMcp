@@ -315,6 +315,44 @@ static class ClaudeHookSetupTests
 					: $"link kept: {stillLink}; file behind it created: {File.Exists(real)}";
 			}),
 			
+			// A link whose target has ".." after a directory that is itself a link (#335). Where
+			// "hop/../tricky-target.json" leads depends on who reads it: as text it is the file
+			// beside the link, while a Unix kernel applies ".." to the place hop leads to and
+			// opens the file one level above that. The writer took the textual reading and could
+			// write a file the link does not name. Both candidates exist here, and neither may
+			// change: a write that cannot know its file fails, whichever way it fails.
+			Case("a settings link whose target has '..' after a linked directory is not written", () => {
+				
+				var led     = Path.Combine(dir, "tricky", "sub");
+				var hop     = Path.Combine(dir, "hop");
+				var asText  = Path.Combine(dir, "tricky-target.json");
+				var asPlace = Path.Combine(dir, "tricky", "tricky-target.json");
+				var link    = Path.Combine(dir, "tricky-settings.json");
+				
+				Directory.CreateDirectory(led);
+				File.WriteAllText(asText,  "{ }");
+				File.WriteAllText(asPlace, "{ }");
+				
+				try {
+					Directory.CreateSymbolicLink(hop, led);
+					File.CreateSymbolicLink(link, Path.Combine("hop", "..", "tricky-target.json"));
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+					throw new SkipTest(Skip.SetupUnavailable("this machine may not create symbolic links"));
+				}
+				
+				bool written;
+				
+				try { written = Upsert(ctx, link); }
+				catch(System.Reflection.TargetInvocationException) { written = false; }
+				
+				var stillLink = new FileInfo(link).LinkTarget is not null;
+				
+				return !written && stillLink && File.ReadAllText(asText) == "{ }" && File.ReadAllText(asPlace) == "{ }"
+					? null
+					: $"reported written: {written}; link kept: {stillLink}; beside the link: {File.ReadAllText(asText)}; where the directory leads: {File.ReadAllText(asPlace)}";
+			}),
+			
 			// A settings file that setup creates is private from the start (#322): it lives in the
 			// home directory and can come to hold tokens. Only a file created here — the test
 			// above pins that an existing one keeps whatever mode it has.

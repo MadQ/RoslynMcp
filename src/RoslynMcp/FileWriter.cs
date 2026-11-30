@@ -153,7 +153,8 @@ internal static class FileWriter
     /// <summary>
     ///     The Unix permission bits of the content at <paramref name="path"/>, or null on Windows
     ///     and when there is nothing there. Read through a symbolic link: a link has permission
-    ///     bits of its own, wide open, that say nothing about the file behind it.
+    ///     bits of its own, wide open, that say nothing about the file behind it. Owner-only for a
+    ///     link that cannot be followed.
     ///     <para>
     ///         Pass the result to <see cref="WriteAllBytes(string, byte[], UnixFileMode?)"/> when
     ///         writing a copy of a file — a backup, a snapshot — so the copy is never readable by
@@ -165,7 +166,19 @@ internal static class FileWriter
         if(OperatingSystem.IsWindows())
             return null;
 
-        var target = FollowLink(path);
+        string target;
+
+        try {
+            target = FollowLink(path);
+        }
+        catch(IOException) {
+
+            // A link that cannot be followed to its file (#335): what the file's bits are is not
+            // known, and a copy of it must not be readable by more people than the file, so the
+            // answer is the narrowest. No reason to fail: the caller is writing a backup, or the
+            // regular file such a link is replaced by.
+            return UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
 
         return File.Exists(target) ? File.GetUnixFileMode(target) : null;
     }
@@ -269,11 +282,20 @@ internal static class FileWriter
             var info = new FileInfo(target);
 
             // LinkTarget is null for anything that is not a link, a missing file included.
-            // A chain that cannot be followed to its end — it loops, or is too deep — throws,
-            // and the write fails. Settling for one hop would overwrite another link, or the
-            // link itself when it points at itself.
-            if(info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } final)
-                target = final.FullName;
+            // A chain that cannot be followed to its end — it loops, or is too deep — fails the
+            // write. Settling for one hop would overwrite another link, or the link itself when
+            // it points at itself.
+            //
+            // Followed one part of the path at a time, as the workspace boundary follows a
+            // link (#335). Asking the system for the final target and taking its name collapses
+            // ".." as text, while the kernel applies ".." to the place a link leads to: for
+            // "config -> d/../x" with d itself a link, the write landed in another file than
+            // the one the link names. A target the boundary's walk refuses to guess at is
+            // refused here too. Strict below the file's directory: a link there whose target
+            // cannot be read is no place to write.
+            if(info.LinkTarget is not null)
+                target = SecurityBoundary.ResolveLinks(target, Path.GetDirectoryName(target) ?? target)
+                    ?? throw new IOException($"The link '{target}' could not be followed to the file it leads to: its chain loops, a target cannot be read, or a target has '..' after a name.");
         }
 
         return target;
