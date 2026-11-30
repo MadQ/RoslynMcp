@@ -58,14 +58,18 @@ using System.Text.Json.Nodes;
 ///             to <c>lib</c>, so <c>lib/Dir.cs</c> and <c>through/Dir.cs</c> are one file and two
 ///             documents, an empty partial class as above. Every entry is written at the place
 ///             the boundary resolved, so both entries name the one real file and it is written
-///             once.
+///             once. The outcome is the one before #583, when the two entries were known as
+///             one file by their directory; the test pins that the resolved place is the right
+///             one and that the check before each swap aborts neither entry.
 ///         </item>
 ///         <item>
 ///             A file <b>created</b> below that linked directory is created in the real one
 ///             (#583). <c>through/Two.cs</c> holds two classes and is compiled under that name
 ///             only; moving one of them to a file of its own creates <c>through/TwoFirst.cs</c>,
 ///             which must arrive as <c>lib/TwoFirst.cs</c>. A new file is the entry the change
-///             of #583 matters for: nothing but its path says where it goes.
+///             of #583 matters for: nothing but its path says where it goes. With the link
+///             left alone the file arrived there before as well, through the link; the test
+///             pins the resolved place, not the race.
 ///         </item>
 ///     </list>
 ///     <para>
@@ -308,12 +312,20 @@ static class ApplyLinkTests
 						
 						return Skip.SetupUnavailable(noLinks);
 					
+					var probe = await Call("roslyn_read_file", new { filePath = "through/Two.cs", projectPath = fx.Csproj });
+					
+					if(probe?["source"]?.GetValue<string>() != "roslyn")
+						
+						return Skip.NotApplicable("the project system does not compile files under a linked directory here");
+					
+					// From here on the file is a document, and a list without actions is a failure of
+					// the tool, never a reason to skip.
 					var at   = new { filePath = "through/Two.cs", line = 3, column = 14, projectPath = fx.Csproj };
 					var list = await Call("roslyn_list_refactorings", at);
 					
 					if(list?["actions"] is null)
 						
-						return Skip.NotApplicable("the project system does not compile files under a linked directory here");
+						return (false, $"FAIL  (no list of refactorings: {Show(list)})");
 					
 					var index = list["actions"]!.AsArray()
 						.Where(action => action?["provider"]?.GetValue<string>().EndsWith(".MoveTypeCodeRefactoringProvider", StringComparison.Ordinal) == true)

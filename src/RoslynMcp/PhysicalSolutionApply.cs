@@ -650,10 +650,14 @@ internal sealed class PhysicalSolutionApplier
 		;
 	}
 	
-	// The place of a link that is not followed: the directory it sits in, resolved, and its own name.
+	// The place of a link that is not followed: the directory it sits in, resolved, and its own
+	// name. Only a link the boundary trusts as a single file (#568), which lies under no root, has
+	// no directory to resolve and keeps its path as written. A link below a root whose directory
+	// the boundary refuses sits outside the workspace, behind a directory link that leads out, and
+	// is not touched even when it leads back inside.
 	static string? WhereLinkSits(string path, SecurityBoundary boundary)
 		=> Path.GetDirectoryName(path) is { } sitsIn && boundary.ResolveAllowed(sitsIn) is { } directory ? Path.Combine(directory, Path.GetFileName(path))
-		: boundary.IsPathAllowed(path)                                                                      ? path
+		: !boundary.IsUnderARoot(path) && boundary.IsPathAllowed(path)                                     ? path
 		: null
 	;
 	
@@ -762,10 +766,9 @@ internal sealed class PhysicalSolutionApplier
 						
 						// Innermost stale check, before every attempt: re-verify this one file
 						// immediately before the swap, at the place it is swapped. Backups, the temp
-						// write and a retry's wait
-						// take real wall-clock time during which the target could change on disk;
-						// this is the last TOCTOU gate that still lets us abort without corrupting
-						// the file.
+						// write and a retry's wait take real wall-clock time during which the target
+						// could change on disk; this is the last TOCTOU gate that still lets us abort
+						// without corrupting the file.
 						if(PhysicalSolutionApplyPlan.ValidateCurrentState(file, target.Path) is { } staleError)
 							throw new IOException(staleError);
 						
