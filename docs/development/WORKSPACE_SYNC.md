@@ -85,14 +85,14 @@ Every mutation of a `.cs` file in the workspace flows through one of these paths
 | # | Path | Tool | Mechanism |
 |---|------|------|-----------|
 | 1 | Roslyn-managed write | `ApplyRenameTool`, `ApplySignatureChangeTool` | `workspace.ApplyChanges()` → in-memory first, then `WriteAndInvalidate` for disk sync |
-| 2 | Text replacement | `ReplaceInFileTool`, `MultiEditTool` | `ApplyTextChange()` for every file: an FSW-suppressed Roslyn write for a document the workspace tracks, else the `WriteAndInvalidate` fallback |
+| 2 | Text replacement | `ReplaceInFileTool`, `MultiEditTool` | `ApplyTextChange()` for every file: an FSW-suppressed Roslyn write for a document an MSBuildWorkspace tracks, else (an untracked file, or any file of an AdhocWorkspace) the `WriteAndInvalidate` fallback |
 | 3 | Code node replacement | `ReplaceInCodeTool` | Tracked `.cs`: `workspace.ApplyChanges()` (same as Path 1). Untracked `.cs`: `WriteAndInvalidate` + `FileWriter.WriteAllTextAsync` |
 | 4 | Line insertion | `InsertLinesTool` | `ApplyTextChange()` for every file (same as Path 2) |
 | 5 | Full file write | `WriteFileTool` | `WriteAndInvalidate` around the atomic `FileWriter.ReplaceAtomicAsync`, for every file |
 | 6 | External writes | User, git, IDE | FSW fires → `ScheduleDebounced` → reload |
 
-Paths 1–5 are **owned writes**: the tool knows it is writing. Every one of them, whatever the
-file's extension, suppresses the watcher's report of its own write with the `ignoredPaths`
+Paths 1–5 are **owned writes**: the tool knows it is writing. For a loaded workspace, every one of them,
+whatever the file's extension, suppresses the watcher's report of its own write with the `ignoredPaths`
 counter (directly via `WriteAndInvalidate` or `ApplyChangesToDisk`). A file the workspace does
 not track as a source document is then classified by `InvalidateFile` (see
 [`InvalidateFile` Contract](#invalidatefile-contract)): a tracked `AdditionalFiles` item (e.g. a
