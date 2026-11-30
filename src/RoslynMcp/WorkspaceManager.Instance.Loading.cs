@@ -643,17 +643,32 @@ internal sealed partial class WorkspaceManager
 						.Where(p => p.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
 					;
 					
+					// The project files the workspace holds so far. Opening a project also loads the
+					// projects it references, so one listed after its referrer is there already
+					// (#557). Opened again it was evaluated by MSBuild a second time and then
+					// refused by Roslyn ("'Name' is already part of the workspace", which goes by
+					// the project's id, not its name), and the load logged a skip for it: seven of
+					// 22 projects in one solution, on every load. Known by its file, so two project
+					// files with one name are two projects.
+					var loaded = new HashSet<string>(SecurityBoundary.PathComparer);
+					
 					foreach(var projectPath in projectPaths) {
+						
+						if(loaded.Contains(projectPath))
+							continue;
 						
 						try {
 							msbuildWorkspace.OpenProjectAsync(projectPath, cancellationToken: loadCts.Token).GetAwaiter().GetResult();
 						}
 						catch(Exception ex) when(ex is not OperationCanceledException) {
-							// Multi-TFM projects or transitive references may already be loaded
-							// by a previous OpenProjectAsync call. Log and skip.
+							
+							// A project file that cannot be opened, or one the workspace holds under
+							// another spelling of its path. The rest of the solution still loads.
 							log?.LogInfo("Load", $"Skipped {Path.GetFileName(projectPath)}: {ex.GetType().Name}: {ex.Message}")
 							;
 						}
+						
+						loaded.UnionWith(msbuildWorkspace.CurrentSolution.Projects.Select(project => project.FilePath).OfType<string>());
 					}
 				}
 				
