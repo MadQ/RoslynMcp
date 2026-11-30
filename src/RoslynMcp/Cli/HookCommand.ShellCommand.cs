@@ -35,8 +35,9 @@ static partial class HookCommand
 		// listing piped into a search is a search, a read piped into an edit is an edit.
 		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean }
 		
-		// What the value of an option is to the hint.
-		enum Role { Skip, Pattern, PatternFile, File, Type, Extension, Lines, Library }
+		// What the value of an option is to the hint. Unplain: the option changes what the command
+		// shows in a way no call says (tail's last lines), so the hint goes without one.
+		enum Role { Skip, Pattern, PatternFile, File, Type, Extension, Lines, Library, Unplain }
 		
 		// How a program's options are written: getopt (-abc, -e value, --long=value), PowerShell
 		// (-Name value, -Name:value), Windows (/I, /C:value), and find's predicates.
@@ -64,6 +65,9 @@ static partial class HookCommand
 			public string? ListName;       // find -name
 			public bool    Fed;            // run by xargs or find -exec: its files come from the stage before
 			public Stage?  Exec;           // the command find -exec runs
+			public bool    NamedOther;     // named a file or directory of another kind, which no call can carry
+			public bool    Unplain;        // the call would not do what the command does
+			public bool    Last;           // the last stage of its pipeline: nothing cuts its output down
 			
 			public readonly List<string>    Targets = [];
 			public readonly HashSet<string> Flags   = new(StringComparer.Ordinal);
@@ -116,19 +120,19 @@ static partial class HookCommand
 			("-exclude", Role.Skip), ("-context", Role.Skip), ("-encoding", Role.Skip), ("-culture", Role.Skip), ("-inputobject", Role.Skip)));
 		
 		static readonly Tool Head = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
-			("-n", Role.Lines), ("--lines", Role.Lines), ("-c", Role.Skip), ("--bytes", Role.Skip)));
+			("-n", Role.Lines), ("--lines", Role.Lines), ("-c", Role.Unplain), ("--bytes", Role.Unplain)));
 		
 		static readonly Tool Tail = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
 			("-n", Role.Skip), ("--lines", Role.Skip), ("-c", Role.Skip), ("--bytes", Role.Skip), ("-s", Role.Skip), ("--sleep-interval", Role.Skip), ("--pid", Role.Skip)));
 		
 		// cat, and the pagers and viewers that read a file the same way; the options are bat's.
 		static readonly Tool Cat = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
-			("-l", Role.Skip), ("--language", Role.Skip), ("-r", Role.Skip), ("--line-range", Role.Skip), ("-H", Role.Skip), ("--highlight-line", Role.Skip),
+			("-l", Role.Skip), ("--language", Role.Skip), ("-r", Role.Unplain), ("--line-range", Role.Unplain), ("-H", Role.Skip), ("--highlight-line", Role.Skip),
 			("--theme", Role.Skip), ("--style", Role.Skip), ("-m", Role.Skip), ("--map-syntax", Role.Skip)));
 		
 		static readonly Tool GetContent = new(Family.Read, Style.PowerShell, Dialect.None, PatternFirst: false, CaseSensitive: false, Map(
 			("-path", Role.File), ("-literalpath", Role.File), ("-filter", Role.File), ("-include", Role.File),
-			("-totalcount", Role.Lines), ("-head", Role.Lines), ("-first", Role.Lines), ("-tail", Role.Skip), ("-last", Role.Skip),
+			("-totalcount", Role.Lines), ("-head", Role.Lines), ("-first", Role.Lines), ("-tail", Role.Unplain), ("-last", Role.Unplain),
 			("-exclude", Role.Skip), ("-encoding", Role.Skip), ("-readcount", Role.Skip), ("-delimiter", Role.Skip), ("-stream", Role.Skip)));
 		
 		// A read unless -i makes it an edit; its script comes first, as a search's pattern does.
@@ -184,6 +188,10 @@ static partial class HookCommand
 			var hints  = new List<string>();
 			var csharp = false;
 			
+			// A cd earlier in the command line moves where the shell resolves relative paths, and the
+			// calls take them against the workspace root: after one, the hints go without calls.
+			var moved = false;
+			
 			foreach(var pipeline in Split(command, powerShell)) {
 				
 				Stage? best = null;
@@ -197,12 +205,19 @@ static partial class HookCommand
 				var readKinds   = Kinds.None;
 				var listedKinds = Kinds.None;
 				
-				foreach(var tokens in pipeline) {
+				// An earlier stage limited to a directory or to files of another kind: what it hands on
+				// is narrower than a call over the workspace would be.
+				var scoped = false;
+				
+				for(var index = 0; index < pipeline.Count; index++) {
 					
-					var stage = StageOf(tokens, 0, powerShell);
+					var stage = StageOf(pipeline[index], 0, powerShell);
 					
 					if(stage is null)
 						continue;
+					
+					for(var s = stage; s is not null; s = s.Exec)
+						s.Last = index == pipeline.Count - 1;
 					
 					if(stage.Family is Family.Build or Family.Restore or Family.Clean) {
 						
@@ -212,19 +227,33 @@ static partial class HookCommand
 					
 					for(var s = stage; s is not null; s = s.Exec) {
 						
-						if(s.Kinds == Kinds.None && s.Family is Family.Search or Family.Edit) {
+						// A stage that named no file works on what came down the pipe: a search on what
+						// was read, and on what was listed when it was handed the files. An edit takes
+						// files from the pipe only through xargs; a write after a read or a search
+						// (| Out-File hits.txt, | tee copy.txt) names a file of its own.
+						if(s.Kinds == Kinds.None && !s.NamedOther && s.Family is Family.Search or Family.Edit) {
 							
-							var given = s.Fed || powerShell;
+							var given = s.Fed || powerShell && s.Family == Family.Search;
 							
-							s.Kinds = readKinds | (given ? listedKinds : Kinds.None);
-							s.Targets.AddRange(read);
+							if(s.Family == Family.Search) {
+								
+								s.Kinds = readKinds;
+								s.Targets.AddRange(read);
+							}
 							
-							if(given)
+							if(given) {
+								
+								s.Kinds |= listedKinds;
 								s.Targets.AddRange(listed);
+							}
+							
+							s.Unplain |= scoped;
 						}
 						
 						if(s.Kinds == Kinds.None)
 							continue;
+						
+						scoped |= s.NamedOther || s.Unplain || s.Directory is not null;
 						
 						if(s.Family == Family.Read) {
 							
@@ -244,9 +273,12 @@ static partial class HookCommand
 				
 				if(best is not null) {
 					
-					Add(FileHint(best));
+					Add(FileHint(best, withCall: !moved));
 					csharp |= best.Kinds.HasFlag(Kinds.CSharp);
 				}
+				
+				if(pipeline[0].Count > 0 && ProgramName(pipeline[0][0]).ToLowerInvariant() is "cd" or "pushd" or "popd" or "chdir" or "set-location" or "sl" or "push-location" or "pop-location")
+					moved = true;
 			}
 			
 			if(hints.Count == 0)
@@ -262,7 +294,7 @@ static partial class HookCommand
 			}
 		}
 		
-		static string FileHint(Stage stage)
+		static string FileHint(Stage stage, bool withCall)
 		{
 			var csharp = stage.Kinds.HasFlag(Kinds.CSharp);
 			
@@ -275,7 +307,7 @@ static partial class HookCommand
 				_               => EditSuggestion,
 			};
 			
-			var call = stage.Family switch {
+			var call = !withCall || stage.Unplain ? null : stage.Family switch {
 				
 				Family.Search => SearchCall(stage, csharp),
 				Family.Read   => ReadCall(stage),
@@ -291,7 +323,9 @@ static partial class HookCommand
 		
 		static string? SearchCall(Stage stage, bool csharp)
 		{
-			if(stage.Pattern is not { Length: > 0 } pattern || stage.PatternUnknown)
+			// A directory or a file of another kind limited the search, which a filePattern of file
+			// names cannot say.
+			if(stage.Pattern is not { Length: > 0 } pattern || stage.PatternUnknown || stage.NamedOther)
 				
 				return null;
 			
@@ -299,7 +333,8 @@ static partial class HookCommand
 			
 			// An inverted or a whole-line match has no plain counterpart.
 			if(flags.Contains("-v") || flags.Contains("--invert-match") || flags.Contains("-x") || flags.Contains("--line-regexp")
-				|| flags.Contains("/v") || flags.Contains("/x") || flags.Contains("-notmatch"))
+				|| flags.Contains("-L") || flags.Contains("--files-without-match")
+				|| flags.Contains("/v") || flags.Contains("/x") || HasSwitch(stage, "-notmatch"))
 				
 				return null;
 			
@@ -307,7 +342,8 @@ static partial class HookCommand
 			var caseSensitive = stage.Tool.CaseSensitive;
 			var word          = flags.Contains("-w") || flags.Contains("--word-regexp");
 			
-			if(flags.Contains("-F") || flags.Contains("--fixed-strings") || flags.Contains("-simplematch") || flags.Contains("/l") || flags.Contains("/c:"))
+			// findstr /C: is a literal string unless /R makes it a regular expression.
+			if(flags.Contains("-F") || flags.Contains("--fixed-strings") || HasSwitch(stage, "-simplematch") || flags.Contains("/l") || flags.Contains("/c:") && !flags.Contains("/r"))
 				dialect = Dialect.Literal;
 			
 			else if(flags.Contains("-E") || flags.Contains("--extended-regexp"))
@@ -322,7 +358,7 @@ static partial class HookCommand
 			if(stage.Name == "rg" && (flags.Contains("-S") || flags.Contains("--smart-case")))
 				caseSensitive = pattern.Any(char.IsUpper);
 			
-			if(stage.Name == "rg" && (flags.Contains("-s") || flags.Contains("--case-sensitive")) || flags.Contains("-casesensitive"))
+			if(stage.Name == "rg" && (flags.Contains("-s") || flags.Contains("--case-sensitive")) || HasSwitch(stage, "-casesensitive"))
 				caseSensitive = true;
 			
 			// findstr takes the words of a pattern given without /C: as alternatives.
@@ -363,6 +399,11 @@ static partial class HookCommand
 			var names = new List<string>();
 			
 			foreach(var target in stage.Targets) {
+				
+				// A file in a directory (src/Server/Program.cs) is not every file of its name.
+				if(HasDirectory(target))
+					
+					return null;
 				
 				var name = LastSegment(target);
 				
@@ -425,20 +466,55 @@ static partial class HookCommand
 			
 			return true;
 		}
+
+		// Whether a path names a directory, apart from ./ and a leading **/, which stand for the root
+		// and for anywhere below it.
+		static bool HasDirectory(string path)
+		{
+			var rest = path.Replace('\\', '/');
+			
+			if(rest.StartsWith("./", StringComparison.Ordinal))
+				rest = rest[2..];
+			
+			if(rest.StartsWith("**/", StringComparison.Ordinal))
+				rest = rest[3..];
+			
+			return rest.Contains('/');
+		}
+
+		// A switch of the stage, which PowerShell also takes by an unambiguous start of its name
+		// (-Case for -CaseSensitive); four characters are taken as enough to be one.
+		static bool HasSwitch(Stage stage, string name)
+			=> stage.Flags.Contains(name)
+			|| stage.Tool.Style == Style.PowerShell && stage.Flags.Any(flag => flag.Length >= 4 && name.StartsWith(flag, StringComparison.Ordinal))
+		;
 		
 		static string? ReadCall(Stage stage)
 		{
-			if(stage.Targets.Count != 1 || stage.Targets[0].AsSpan().IndexOfAny("*?{[") >= 0)
+			// One file, shown whole or by its first lines, and not cut down by a later stage. tail,
+			// awk and a sed script that is no line range show something a read of the file is not.
+			if(!stage.Last || stage.Name is "tail" or "awk" or "gawk" || stage.Targets.Count != 1 || stage.Targets[0].AsSpan().IndexOfAny("*?{[") >= 0)
 				
 				return null;
 			
 			int? start = null;
 			int? end   = stage.Lines is > 0 ? stage.Lines : null;
 			
-			if(stage.Name == "sed" && stage.Flags.Contains("-n") && stage.Pattern is { } script && sedPrint.Match(script.Trim()) is { Success: true } range) {
+			if(stage.Name == "sed") {
 				
-				start = int.Parse(range.Groups[1].Value);
-				end   = range.Groups[2].Success ? int.Parse(range.Groups[2].Value) : start;
+				if(!stage.Flags.Contains("-n") || stage.Pattern is not { } script || sedPrint.Match(script.Trim()) is not { Success: true } range
+					|| !int.TryParse(range.Groups[1].Value, out var first))
+					
+					return null;
+				
+				var last = first;
+				
+				if(range.Groups[2].Success && !int.TryParse(range.Groups[2].Value, out last))
+					
+					return null;
+				
+				start = first;
+				end   = last;
 			}
 			
 			var call = new StringBuilder("roslyn_read_file(filePath: ").Append(Quote(stage.Targets[0]));
@@ -471,7 +547,7 @@ static partial class HookCommand
 				
 				default:
 					name      = stage.Targets.Count > 0 ? stage.Targets[0] : null;
-					recursive = stage.Flags.Contains("-R") || stage.Flags.Contains("--recursive")
+					recursive = stage.Name == "rg" || stage.Flags.Contains("-R") || stage.Flags.Contains("--recursive")
 						|| stage.Tool.Style == Style.PowerShell && stage.Flags.Any(flag => flag.Length >= 2 && "-recurse".StartsWith(flag, StringComparison.Ordinal));
 					break;
 			}
@@ -554,13 +630,25 @@ static partial class HookCommand
 		
 		static void AddTarget(Stage stage, string value)
 		{
+			// The current directory, which is the workspace root as long as no cd moved it.
+			if(value is "." or "./" or ".\\")
+				
+				return;
+			
 			var kinds = KindOf(value);
 			
 			if(kinds == Kinds.None) {
 				
-				// Not a file of the kind the hint is about: for a listing, where it starts.
-				if(stage.Family == Family.List)
-					stage.Directory ??= value;
+				// Not a file of the kind the hint is about: for a listing, where it starts, of which
+				// a call can say one; for anything else, a scope the call cannot say.
+				if(stage.Family != Family.List)
+					stage.NamedOther = true;
+				
+				else if(stage.Directory is null)
+					stage.Directory = value;
+				
+				else
+					stage.Unplain = true;
 				
 				return;
 			}
@@ -610,6 +698,10 @@ static partial class HookCommand
 				
 				case Role.Library when value == "inplace":
 					stage.Family = Family.Edit;
+					break;
+				
+				case Role.Unplain:
+					stage.Unplain = true;
 					break;
 			}
 		}
@@ -685,9 +777,13 @@ static partial class HookCommand
 				case Style.Find:       ReadFind(stage, tokens, at + 1, powerShell);                  break;
 			}
 			
+			// rg --files lists the files it would search, and takes no pattern.
+			if(name == "rg" && stage.Flags.Contains("--files"))
+				stage.Family = Family.List;
+			
 			var first = 0;
 			
-			if(tool.PatternFirst && !stage.PatternGiven && positionals.Count > 0) {
+			if(tool.PatternFirst && !(name == "rg" && stage.Family == Family.List) && !stage.PatternGiven && positionals.Count > 0) {
 				
 				stage.Pattern = positionals[0];
 				first         = 1;
@@ -877,9 +973,14 @@ static partial class HookCommand
 					continue;
 				}
 				
+				// A negation, an alternative or a depth limit makes -name mean something the listing
+				// call does not: the hint goes without one.
+				if(token is "!" or "-not" or "-o" or "-or" or "-maxdepth" or "-mindepth" or "(" or ")")
+					stage.Unplain = true;
+				
 				// The starting points come before the first predicate; a predicate's value (-type f)
 				// comes after one and is passed over.
-				if(token.StartsWith('-') || token == "!")
+				if(token.StartsWith('-') || token is "!" or "(" or ")")
 					predicates = true;
 				
 				else if(!predicates)

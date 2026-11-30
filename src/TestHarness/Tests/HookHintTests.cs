@@ -112,17 +112,58 @@ static class HookHintTests
 			// a call that is almost right sends the agent to search for the wrong thing.
 			
 			// grep is case-sensitive and the search tool is not, so the call says so. --include names
-			// the C# files, and the call leaves out the filePattern that is its default.
+			// the C# files, and the call leaves out the filePattern that is its default. The search
+			// starts at the current directory, which is the workspace root.
 			Shell(ctx, "a grep over C# files gets the search call", "Bash",
-				"grep -rn \"SetupProject\" --include=*.cs src",
+				"grep -rn \"SetupProject\" --include=*.cs .",
 				expected: ["roslyn_search_files(pattern: \"SetupProject\", caseSensitive: true)", "roslyn_semantic_search"],
 				absent:   ["roslyn_read_file", "roslyn_list_files", "filePattern"]),
 			
-			// One pipeline after a cd: the grep is found past the && and before the |.
+			// The grep is found past the && and before the |, and -i drops caseSensitive.
 			Shell(ctx, "a grep inside a compound command is found", "Bash",
-				"cd src && grep -n -i Foo *.cs | head -5",
+				"git status && grep -n -i Foo *.cs | head -5",
 				expected: ["roslyn_search_files(pattern: \"Foo\")"],
 				absent:   ["caseSensitive", "roslyn_read_file"]),
+			
+			// After a cd the shell takes *.cs in src and the call would take it at the root: the hint
+			// names the tool and leaves the call out.
+			Shell(ctx, "after a cd the hint goes without a call", "Bash",
+				"cd src && grep -n Foo *.cs",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// A directory argument limits the search; a filePattern of file names cannot.
+			Shell(ctx, "a search limited to a directory goes without a call", "Bash",
+				"grep -rn Foo --include=*.cs src/Tools",
+				expected: ["roslyn_search_files"],
+				absent:   ["roslyn_search_files("]),
+			
+			// Writing the hits to a text file is still a search of C# files, not an edit of one.
+			Shell(ctx, "a search written to a text file is a search, not an edit", "PowerShell",
+				"Select-String -Path *.cs -Pattern Foo | Out-File hits.txt",
+				expected: ["roslyn_search_files(pattern: \"Foo\")"],
+				absent:   ["roslyn_replace_in_code", "roslyn_write_file"]),
+			
+			// The last lines of a file are not the file: a call that read it whole would fill the
+			// context with what the command left out.
+			Shell(ctx, "tail gets the read hint without a call", "Bash",
+				"tail -n 20 src/App/Probe.cs",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_read_file("]),
+			
+			// rg --files lists the files it would search; its first argument is a directory, not a
+			// pattern.
+			Shell(ctx, "rg --files is a listing", "Bash",
+				"rg --files src -g '*.cs'",
+				expected: ["roslyn_list_files(pattern: \"src/**/*.cs\")"],
+				absent:   ["roslyn_search_files"]),
+			
+			// ! -name lists every file but the C# ones: a call listing the C# files would be the
+			// opposite.
+			Shell(ctx, "find with a negated name goes without a call", "Bash",
+				"find . ! -name '*.cs' -type f",
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_list_files("]),
 			
 			// PowerShell hands the files of Get-ChildItem to Select-String as objects, so the search
 			// is over them and the listing is not what the hint is about. Select-String reads .NET
@@ -177,6 +218,14 @@ static class HookHintTests
 				claudeFormat: false,
 				expected: ["roslyn_restore_packages"],
 				absent:   ["roslyn_search_files"]),
+			
+			// Copilot CLI documents its tool arguments as of no fixed type, and its one example sends
+			// them as a JSON string. Read only as an object, every Copilot hint was silent.
+			Hint(ctx, "Copilot arguments sent as a JSON string are read",
+				new { toolName = "bash", toolArgs = "{\"command\":\"grep -n Foo *.cs\"}", toolResult = new { resultType = "success", textResultForLlm = "" } },
+				claudeFormat: false,
+				expected: ["roslyn_search_files(pattern: \"Foo\", caseSensitive: true)"],
+				absent:   ["roslyn_read_file"]),
 			
 			Hint(ctx, "Copilot bash cat of a C# file gets the read call, after the tool ran",
 				new { toolName = "bash", toolArgs = new { command = "cat src/Foo.cs" }, toolResult = new { resultType = "success", textResultForLlm = "class Foo { }" } },
