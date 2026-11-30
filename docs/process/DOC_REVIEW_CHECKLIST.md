@@ -28,7 +28,7 @@ separate command: `/issue-sweep`, from `.github/extensions/issue-sweep/extension
 | F | DOC_REVIEW_CHECKLIST.md + RELEASE_CHECKLIST.md + .github/extensions/doc-sweep/extension.mjs (its file lists) | AGENTS.md § Development Workflow, .github/workflows, scripts |
 | G | docs/tools/*.md + docs/reference/tools-assessment.md + src/RoslynMcp/Tools/CodeFix/README.md | Relevant tool .cs files |
 | H | .github/copilot-instructions.md + docs/AGENT-INSTRUCTIONS.md + .github/agents/*.agent.md + .github/skills/*/SKILL.md | Current state of everything |
-| I | docs/plans/*.md + battle-test-results.md + MSBUILD_API_ANALYSIS.md + .github/pr-297-review-status.md | Historical; flag stale claims |
+| I | docs/plans/*.md + battle-test-results.md + MSBUILD_API_ANALYSIS.md | Historical; flag stale claims |
 | J | .github/PULL_REQUEST_TEMPLATE.md + ISSUE_TEMPLATE/*.md | GitHub workflow accuracy |
 | K | NUGET.md + benchmarks/BASELINE.md + docs/development/DEV_HOST.md + docs/development/RENAME_FILE_BEHAVIOR.md + docs/process/WORKING_TREE_ROLLBACK.md + docs/troubleshooting/*.md + src/RoslynMcp.Analyzers/AnalyzerReleases.*.md | Catch-all for docs not covered by A–J |
 

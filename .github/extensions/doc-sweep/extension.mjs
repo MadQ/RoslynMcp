@@ -45,12 +45,9 @@ docs/:
 - docs/plans/code-refactorings.md
 - docs/plans/multi-instance-architecture.md
 - docs/plans/mvp-alpha-release.md
-- docs/plans/oop-dry-opportunities.md
 - docs/plans/pagination-cache.md
 - docs/plans/style-analysis-plan.md
 - docs/plans/style-preservation.md
-- docs/plans/tool-suggestions.md
-- docs/plans/v040-implementation.md
 - docs/sessions/HANDOFF.md (gitignored and local; reference only, if present)
 - docs/ScratchPad.md (gitignored; reference only, not authoritative, if present)
 - docs/ScratchPad2.md (gitignored; reference only, not authoritative, if present)
@@ -62,7 +59,6 @@ docs/:
 - .github/ISSUE_TEMPLATE/bug_report.md
 - .github/agents/roslyn-compliance-reviewer.agent.md
 - .github/skills/pr-re-review/SKILL.md
-- .github/pr-297-review-status.md
 
 Other:
 - benchmarks/BASELINE.md

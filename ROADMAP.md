@@ -229,7 +229,7 @@ The FSW feedback loop (TryApplyChanges re-triggers FSW) was found during v0.6.0 
 |----------|--------|
 | `roslyn-code-analysis.md` | **Deleted** — superseded by `docs/plans/code-audit.md` |
 | `roslyn-mcp-v040-contributions.md` | **Deleted** — superseded by this roadmap |
-| `roslyn-mcp-v040-plan.md` | **Moved** to `docs/plans/v040-implementation.md` — implementation details for early items still useful |
+| `roslyn-mcp-v040-plan.md` | **Moved** to `docs/plans/v040-implementation.md`, later **deleted** (2026-11-30): its items shipped in v0.4.0 |
 
 ## Active Reference Documents
 
@@ -237,7 +237,6 @@ The FSW feedback loop (TryApplyChanges re-triggers FSW) was found during v0.6.0 
 |----------|----------|
 | [docs/plans/code-audit.md](docs/plans/code-audit.md) | Source of truth: 23 confirmed bugs with file locations and descriptions |
 | [docs/reference/tools-assessment.md](docs/reference/tools-assessment.md) | Honest evaluation of all existing tools — what works, what's broken, comparison to standard tools |
-| [docs/plans/tool-suggestions.md](docs/plans/tool-suggestions.md) | Proposed new tools and enhancements, priority-ranked |
 | [docs/plans/style-preservation.md](docs/plans/style-preservation.md) | Design discussion: how to preserve author style during edits |
 | [docs/plans/style-analysis-plan.md](docs/plans/style-analysis-plan.md) | Implementation plan for style inference and preserveStyle flag |
 | [docs/plans/apply-style-plan.md](docs/plans/apply-style-plan.md) | Implementation plan for preview_style / apply_style |
