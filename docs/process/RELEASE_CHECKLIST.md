@@ -53,8 +53,8 @@ Use this checklist when preparing a new release of RoslynMcp.
 
 ### 1. Version Bump
 - [ ] Update `<VersionPrefix>` in `Directory.Build.props`. From `0.9.0` on, a release has no `<VersionSuffix>`
-- [ ] **`0.9.0` only: the preview wording that had to wait for the release.** In this same commit: remove `<VersionSuffix>beta</VersionSuffix>` from `Directory.Build.props`; take `--prerelease` out of the install and update commands in `README.md` and `INSTALLATION.md`, with the `README.md` note that says it is required; remove the beta badge from `README.md`; rewrite `<PackageReleaseNotes>` in `src/RoslynMcp/RoslynMcp.csproj`; take `--prerelease` out of the install hint in `scripts/Start-RoslynMcp.ps1`. These could not change earlier: `dev` is the default branch, and without `--prerelease` an install fails until a version without a suffix is on NuGet. Then delete this item
-- [ ] What names the version outside `Directory.Build.props`, in the same commit: the `--version` of the build-from-source install (Option C in `README.md` and `INSTALLATION.md`), which a clone of `dev` fails with after the bump; the latest tagged version in `ROADMAP.md`; and the benchmarks' `packages.lock.json`, refreshed by a restore of `benchmarks/RoslynMcp.Benchmarks` (CI never restores it, so nothing else notices)
+- [ ] **`0.9.0` only: the preview wording that had to wait for the release.** In this same commit: remove `<VersionSuffix>beta</VersionSuffix>` from `Directory.Build.props`; take `--prerelease` out of the install and update commands in `README.md` and `INSTALLATION.md`, with the `README.md` note that says it is required; remove the beta badge from `README.md`; take `--prerelease` out of the install hint in `scripts/Start-RoslynMcp.ps1`. These could not change earlier: `dev` is the default branch, and without `--prerelease` an install fails until a version without a suffix is on NuGet. Then delete this item
+- [ ] What names the version outside `Directory.Build.props`, in the same commit: `<PackageReleaseNotes>` in `src/RoslynMcp/RoslynMcp.csproj` (the version, its tag link and what it brings); the `--version` of the build-from-source install (Option C in `README.md` and `INSTALLATION.md`), which a clone of `dev` fails with after the bump; the latest tagged version in `ROADMAP.md`; and the benchmarks' `packages.lock.json`, refreshed by a restore of `benchmarks/RoslynMcp.Benchmarks` (CI never restores it, so nothing else notices)
 - [ ] `NUGET.md` links name this release's tag (`blob/vX.Y.Z/…`): it is the package's readme, and a link to `dev` would show docs of a later version
 - [ ] Confirm the GitHub milestone `vX.Y.Z` exists
 - [ ] Update CHANGELOG.md
@@ -109,6 +109,7 @@ Compress-Archive -Path ./publish/logviewer/* -DestinationPath ./artifacts/Roslyn
 
 ```powershell
 # Step 1: create as DRAFT — tag is not locked yet
+# (an -rc.N build only: add --prerelease; a release has none from 0.9.0 on)
 gh release create vX.Y.Z --draft `
   --title "RoslynMcp vX.Y.Z" `
   --notes-file "$env:TEMP\release-notes.md" `
