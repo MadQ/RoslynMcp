@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
 /// <summary>
 ///     The analyzer shadow copies under contention (#412). Every server on the machine shares one
@@ -25,7 +24,7 @@ using System.Text.RegularExpressions;
 ///         derivations drifting apart fails the test instead of passing it on nothing.
 ///     </para>
 /// </summary>
-internal static partial class ShadowCopyTests
+internal static class ShadowCopyTests
 {
 	const string Probe = "public static class Probe\n{\n\tpublic static string Describe(bool big)\n\t{\n\t\tif(big)\n\t\t\treturn \"big\";\n\t\telse\n\t\t\treturn \"small\";\n\t}\n}\n";
 	
@@ -97,13 +96,12 @@ internal static partial class ShadowCopyTests
 			return info?["code_actions"]?["sources"]?.AsArray().FirstOrDefault(IsFixtureSource);
 		}
 		
-		// How many analyzers the project's references gave, which the diagnostics note states.
+		// How many analyzers the project's references gave, which the diagnostics answer states.
 		static async Task<int> ProjectAnalyzersAsync(TestContext server, FixtureProject fixture)
 		{
 			var diagnostics = await server.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = fixture.Csproj, includeAnalyzers = true, take = 0 });
-			var match       = ProjectAnalyzerCount().Match(diagnostics?["hint"]?.GetValue<string>() ?? string.Empty);
 			
-			return match.Success ? int.Parse(match.Groups[1].Value) : -1;
+			return diagnostics?["analyzers_run"]?["from_project"]?.GetValue<int>() ?? -1;
 		}
 		
 		// A source without a problem comes from roslyn_info, which leaves an empty problem list out.
@@ -930,7 +928,4 @@ internal static partial class ShadowCopyTests
 				return false;
 			}
 		};
-	
-	[GeneratedRegex(@"beside (\d+) from the project's analyzer references")]
-	private static partial Regex ProjectAnalyzerCount();
 }
