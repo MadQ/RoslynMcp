@@ -2456,21 +2456,6 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	protected static string NormalizePath(string filePath)
 		=> filePath.Replace('/', Path.DirectorySeparatorChar);
 	
-	/// <summary>Returns a predicate for <see cref="Diagnostic"/> based on the severity string from a tool parameter.</summary>
-	protected static Func<Diagnostic, bool> GetSeverityFilter(string? severity) =>
-		severity?.ToLowerInvariant() switch {
-			
-			"errors"   => static d => d.Severity == DiagnosticSeverity.Error,
-			"warnings" => static d => d.Severity == DiagnosticSeverity.Warning,
-			
-			// Roslyn's IDE analyzers (#389) report most of their findings as info or hidden — an
-			// unnecessary using is IDE0005 at hidden — so these two are how an agent gets to see
-			// them. The default stays errors and warnings: the IDE's hidden output is a lot of it.
-			"info"     => static d => d.Severity >= DiagnosticSeverity.Info,
-			"hidden"   => static _ => true,
-			_          => static d => d.Severity >= DiagnosticSeverity.Warning
-		};
-	
 	/// <summary>
 	///     Returns a project-relative path. Falls back to the original absolute path when
 	///     relativization fails (e.g. paths on different drives on Windows).

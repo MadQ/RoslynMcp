@@ -170,7 +170,7 @@ cannot mistype a line.
   Use `severity: "errors"` for fast error-only checks during editing. With
   `includeAnalyzers: true` it also runs the project's analyzers and Roslyn's IDE
   analyzers (IDE0xxx: unnecessary usings, unused values, code style); their
-  findings are mostly info or hidden, so pass `severity: "hidden"` to see them,
+  findings are mostly info or hidden, so pass `severity: "all"` to see them,
   then clear one with `roslyn_preview_code_fix` by its id.
 - `roslyn_restore_packages` — Run `dotnet restore`. Use when NuGet packages need
   updating.
@@ -208,7 +208,7 @@ are more accurate than grep/Read/Edit.
 - Rename: `roslyn_preview_rename` + `roslyn_apply_rename` > find-and-replace
 - Refactor: `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring` (move type to file, extract method, introduce local, …) > retyping code
 - Fix a diagnostic: `roslyn_preview_code_fix` + `roslyn_apply_code_fix` (Roslyn's own fixers) > hand edits
-- Analyzers: `roslyn_get_diagnostics` with `includeAnalyzers: true` and `severity: "hidden"` for IDE0xxx findings
+- Analyzers: `roslyn_get_diagnostics` with `includeAnalyzers: true` and `severity: "all"` for IDE0xxx findings
 - Build: `roslyn_build_project` > NEVER `dotnet build` in terminal
 - Diagnostics: `roslyn_get_diagnostics` for fast error checks
 - Info: `roslyn_info` for server version, PID, uptime, MSBuild discovery
