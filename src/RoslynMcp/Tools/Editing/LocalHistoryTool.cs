@@ -75,7 +75,6 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 			
 			absolutePath = ResolveFilePath(filePath, rootPath, boundary, out var ambiguousFile);
 			
-			
 			// Without a path the list is every file's: an ambiguous one must not widen it to that.
 			if(ambiguousFile is not null)
 				
