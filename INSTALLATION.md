@@ -490,9 +490,9 @@ Where a variable has an equivalent CLI flag, the **flag wins** — the full orde
 | `ROSLYNMCP_DISABLE_PATH_CACHE` | `false` | Set to `true` to disable the path resolution cache (useful for debugging workspace issues). |
 | `ROSLYNMCP_ELICIT` | `false` | Set to `true` to enable interactive elicitation on ambiguous symbol matches (same as `--elicit`). Not all MCP clients support elicitation; unsupported clients fall back to the structured candidate list. |
 | `ROSLYNMCP_NO_BUILDHOST_PIN` | `false` | Set to `true` to disable pinning the MSBuild BuildHost to the resolved Visual Studio instance (same as `--no-buildhost-pin`). |
-| `ROSLYNMCP_CODE_ACTIONS` | `on` | `on` or `off`, same as `--code-actions`. |
+| `ROSLYNMCP_CODE_ACTIONS` | *(config files, else `on`)* | `on` or `off`, same as `--code-actions` (which takes precedence). Unset, `codeActions.enabled` in the project file, then the user file, decides. |
 | `ROSLYNMCP_TRUST_PROJECT_PROVIDERS` | `false` | Set to `true` to enable `--trust-project-providers`. |
-| `ROSLYNMCP_USER_CONFIG` | `%LOCALAPPDATA%\RoslynMcp\config.json` | The user config file: settings for every workspace, today a `codeActions` section like the project file's, plus `trustProjectProviders`. |
+| `ROSLYNMCP_USER_CONFIG` | `%LOCALAPPDATA%\RoslynMcp\config.json` | The user config file: settings for every workspace, today a `codeActions` section like the project file's, which here may also set `trustProjectProviders`. |
 
 A value that is not understood (`ROSLYNMCP_WORKSPACE=skd`, `ROSLYNMCP_DISABLE_PATH_CACHE=1`, a number that is no number) never stops the server: it falls back as described above, and the server's log says so at startup, one `Config — WARN:` line per value, with what was used instead.
 
