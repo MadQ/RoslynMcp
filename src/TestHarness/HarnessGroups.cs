@@ -90,6 +90,7 @@ static class HarnessGroups
 		AsyncGroup("Solution Set",                         g => SolutionSetTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Search Across Solutions",              g => AcrossSolutionsTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Ignore Paths",                         g => IgnorePathTests.BuildAsync(g.Ctx)),
+		AsyncGroup("Ignore Tool",                          g => IgnoreToolTests.BuildAsync(g.Ctx)),
 		Group("Parallel Load",                             g => ParallelLoadTests.Build(g.Ctx)),
 		Group("Dotnet Runner",                             g => DotnetRunnerTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Reload",                                    g => ReloadTests.Build(g.Ctx)),

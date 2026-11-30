@@ -14,8 +14,11 @@ namespace RoslynMcp;
 ///         be found after a request supplies a project path — MCP clients rarely start the
 ///         server in the project directory, so startup-CWD discovery would miss most real
 ///         deployments. Discovery therefore runs lazily at the consuming call sites and is
-///         cached per start directory for the process lifetime: editing the file requires a
-///         server restart to take effect.
+///         cached per start directory. The cache is checked against the disk at most once a
+///         second (#545): a file that was edited, created or removed is read again, so an
+///         edit takes effect without a restart. What a consumer has already settled with a
+///         value stays settled: a loaded workspace keeps its mode, and the default workspace
+///         its solution, until they are loaded again.
 ///     </para>
 ///     <para>
 ///         Security: this is a committed, potentially untrusted repo file. Only the
@@ -40,8 +43,14 @@ internal sealed class ProjectConfig
 	// Entries evicted above this to prevent unbounded growth in long-running server sessions.
 	const int cacheMaxSize = 500;
 	
-	// Parsed configs keyed by the normalized directory the walk started from.
-	static readonly Dictionary<string, ProjectConfig> cache = new(SecurityBoundary.PathComparer);
+	// Parsed configs keyed by the normalized directory the walk started from, each with the file
+	// it was read from (empty: none was found), that file's stamp, and when the two were last
+	// compared with the disk.
+	static readonly Dictionary<string, (ProjectConfig Config, string File, long Stamp, long CheckedAt)> cache = new(SecurityBoundary.PathComparer);
+	
+	// How long a cached config is used without a look at the disk. A lookup runs on every
+	// listing, search and file lookup, and the look is a stat per directory up to the file.
+	const long recheckAfterMs = 1000;
 	
 	// Insertion order for approximate oldest-first eviction — avoids the full-cache
 	// thrash a Clear() at the cap would cause in long-running sessions.
@@ -216,7 +225,8 @@ internal sealed class ProjectConfig
 	///     Loads (or returns the cached) config for the directory containing
 	///     <paramref name="pathInProject"/> — the path itself when it is a directory. Walks up
 	///     the directory tree until a <see cref="FileName"/> file or the filesystem root is hit.
-	///     Never throws: any IO or parse failure degrades to <see cref="Empty"/>.
+	///     Never throws: any IO or parse failure degrades to <see cref="Empty"/>, or, for a file
+	///     that was read before, to what it said then.
 	/// </summary>
 	public static ProjectConfig ForPath(string pathInProject, FileLogger logger)
 	{
@@ -235,12 +245,38 @@ internal sealed class ProjectConfig
 			// Normalize to avoid cache misses from trailing-separator variants.
 			startDir = Path.TrimEndingDirectorySeparator(startDir);
 			
-			lock(cacheLock)
-				if(cache.TryGetValue(startDir, out var cached))
-					
-					return cached;
+			var now   = Environment.TickCount64;
+			var known = false;
 			
-			var config = LoadByWalkingUp(startDir, logger);
+			(ProjectConfig Config, string File, long Stamp, long CheckedAt) cached;
+			
+			lock(cacheLock)
+				known = cache.TryGetValue(startDir, out cached);
+			
+			if(known && now - cached.CheckedAt < recheckAfterMs)
+				
+				return cached.Config;
+			
+			var file  = FindByWalkingUp(startDir);
+			var stamp = file.Length == 0 ? 0 : StampOf(file);
+			
+			ProjectConfig config;
+			
+			if(known && stamp == cached.Stamp && SecurityBoundary.PathComparer.Equals(file, cached.File))
+				
+				// Nothing changed: the same instance, whose arrays IgnoreRules.ForRoot knows its
+				// rules by.
+				config = cached.Config;
+			
+			else if(file.Length == 0)
+				config = Empty;
+			
+			else
+				// A file that cannot be read or parsed at this moment may be one an editor is half
+				// way through saving. What it said before stays in effect; its stamp is still
+				// taken, so that it is read again when it changes and not once a second.
+				config = Parse(file, logger)
+					?? (known && SecurityBoundary.PathComparer.Equals(file, cached.File) ? cached.Config : Empty);
 			
 			lock(cacheLock) {
 				
@@ -261,7 +297,7 @@ internal sealed class ProjectConfig
 					cacheOrder.Enqueue(startDir);
 				}
 				
-				cache[startDir] = config;
+				cache[startDir] = (config, file, stamp, now);
 			}
 			
 			return config;
@@ -273,9 +309,50 @@ internal sealed class ProjectConfig
 			return Empty;
 		}
 	}
+
+	/// <summary>
+	///     Forgets every cached config, so that the next lookup reads its file: for a write by
+	///     the server itself (<c>roslyn_ignore</c>, #545), whose answer must not rest on the
+	///     second a cached config is used unchecked.
+	/// </summary>
+	public static void Forget()
+	{
+		lock(cacheLock) {
+			
+			cache.Clear();
+			cacheOrder.Clear();
+		}
+	}
+
+	// Last-write ticks mixed with the length, as IgnoreRules stamps a .gitignore; 0 for a file that
+	// cannot be looked at, which is then compared as changed against any stamp it had.
+	static long StampOf(string file)
+	{
+		try {
+			
+			var info = new FileInfo(file);
+			
+			return info.Exists ? info.LastWriteTimeUtc.Ticks ^ info.Length : 0;
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			
+			return 0;
+		}
+	}
 	
+	/// <summary>
+	///     The config file a lookup from <paramref name="directory"/> finds, the nearest at or above
+	///     it, or empty when there is none: for a tool that writes the file (#545), which must
+	///     know the file also where the parser makes nothing of it.
+	/// </summary>
+	public static string FindFile(string directory)
+		=> FindByWalkingUp(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)))
+	;
+	
+
 	// Walks up from startDir looking for FileName; same loop shape as RoslynMcpTool.HooksInstalled.
-	static ProjectConfig LoadByWalkingUp(string startDir, FileLogger logger)
+	// The nearest file, or empty when there is none.
+	static string FindByWalkingUp(string startDir)
 	{
 		var dir = startDir;
 		
@@ -285,21 +362,23 @@ internal sealed class ProjectConfig
 			
 			if(File.Exists(candidate))
 				
-				return Parse(candidate, logger);
+				return candidate;
 			
 			var parent = Directory.GetParent(dir);
 			
 			if(parent is null || parent.FullName == dir)
 				
-				return Empty;
+				return "";
 			
 			dir = parent.FullName;
 		}
 	}
 	
 	// Parses one config file with strict per-key validation. Unknown keys are ignored;
-	// machine-specific key names get a logged warning to aid debugging. Any failure → Empty.
-	static ProjectConfig Parse(string filePath, FileLogger logger)
+	// machine-specific key names get a logged warning to aid debugging. A file that is not to
+	// be used (a link, a root that is no object) is Empty; one that could not be read or parsed
+	// is null, which the caller tells apart for a file it has read before.
+	static ProjectConfig? Parse(string filePath, FileLogger logger)
 	{
 		try {
 			
@@ -495,7 +574,7 @@ internal sealed class ProjectConfig
 			
 			logger.LogInfo("ProjectConfig", $"WARN: failed to read '{filePath}': {ex.Message} — ignored");
 			
-			return Empty;
+			return null;
 		}
 	}
 }
