@@ -161,6 +161,13 @@ Hint = "Use these values with roslyn_semantic_search context parameter"
 };
 }
 
+/// <summary>
+///     Whether a name is one of Roslyn's trivia kinds. A trivia filter is matched against each
+///     trivia's kind and nothing else, so a misspelled one filtered every trivia out and answered
+///     an empty list, which reads as a file without such trivia.
+/// </summary>
+protected static bool IsTriviaKind(string kind) => AllTriviaKinds.Contains(kind);
+
 // ── Error Helpers: No Matching Nodes ──────────────────────────────────────────
 
 protected static object NoMatchingSyntaxKindError(string providedKind)
