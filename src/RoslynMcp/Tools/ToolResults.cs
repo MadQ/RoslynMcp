@@ -831,7 +831,21 @@ internal sealed record DiagnosticsResult(
 	[property: JsonPropertyName("load_warnings")]
 	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	string[]?                                    LoadWarnings
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>With includeAnalyzers: how many analyzers ran. Absent when none did.</summary>
+	[JsonPropertyName("analyzers_run")]
+	public AnalyzersRun? AnalyzersRun { get; init; }
+}
+
+/// <summary>
+///     The analyzers a diagnostics call ran: Roslyn's IDE analyzers, and the ones the project's
+///     analyzer references gave. Over a solution, the sum of its projects.
+/// </summary>
+internal sealed record AnalyzersRun(
+	[property: JsonPropertyName("built_in")]     int BuiltIn,
+	[property: JsonPropertyName("from_project")] int FromProject
+);
 
 internal sealed record ListFilesResult(
 	[property: JsonPropertyName("files")]      string[] Files,
