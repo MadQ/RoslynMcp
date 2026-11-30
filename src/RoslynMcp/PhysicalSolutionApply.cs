@@ -172,21 +172,27 @@ internal sealed class PhysicalSolutionApplyPlan
 		return null;
 	}
 	
-	public static string? ValidateCurrentState(PhysicalFilePlan file)
+	public static string? ValidateCurrentState(PhysicalFilePlan file) => ValidateCurrentState(file, file.Path);
+	
+	/// <summary>
+	///     The stale check of one entry, read at <paramref name="at"/>: the place the apply writes
+	///     it to (#583). The messages name the entry's own path, the one the change was previewed under.
+	/// </summary>
+	public static string? ValidateCurrentState(PhysicalFilePlan file, string at)
 	{
 		try {
 			
 			if(file.OriginalState == ExpectedFileState.Absent) {
 				
-				return File.Exists(file.Path)
+				return File.Exists(at)
 					? $"Apply aborted — '{file.Path}' was created after preview."
 					: null;
 			}
 			
-			if(!File.Exists(file.Path))
+			if(!File.Exists(at))
 				return $"Apply aborted — '{file.Path}' no longer exists.";
 			
-			var currentHash = ComputeFileHash(file.Path);
+			var currentHash = ComputeFileHash(at);
 			
 			return string.Equals(currentHash, file.OriginalHash, StringComparison.OrdinalIgnoreCase)
 				? null
@@ -198,26 +204,32 @@ internal sealed class PhysicalSolutionApplyPlan
 		}
 	}
 	
-	public PhysicalFileResult[] Verify()
+	/// <summary>
+	///     What became of each entry, read at the place the apply wrote or deleted it
+	///     (<paramref name="at"/>, in plan order, #583), and reported under the entry's own path.
+	///     An entry without a place there, in an apply that never worked its targets out, is read
+	///     at its own path.
+	/// </summary>
+	public PhysicalFileResult[] Verify(IReadOnlyList<string?> at)
 	{
 		var results = new PhysicalFileResult[Files.Length];
 		
 		for(var index = 0; index < Files.Length; index++)
-			results[index] = Verify(Files[index]);
+			results[index] = Verify(Files[index], index < at.Count && at[index] is { } place ? place : Files[index].Path);
 		
 		return results;
 	}
 	
-	static PhysicalFileResult Verify(PhysicalFilePlan file)
+	static PhysicalFileResult Verify(PhysicalFilePlan file, string at)
 	{
 		try {
 			
 			if(file.Operation == PhysicalFileOperation.Delete) {
 				
-				if(!File.Exists(file.Path))
+				if(!File.Exists(at))
 					return new PhysicalFileResult(file.Path, PhysicalApplyState.Deleted, null);
 				
-				var deleteActualHash = ComputeFileHash(file.Path);
+				var deleteActualHash = ComputeFileHash(at);
 				
 				return string.Equals(deleteActualHash, file.OriginalHash, StringComparison.OrdinalIgnoreCase)
 					? new PhysicalFileResult(file.Path, PhysicalApplyState.Untouched, null)
@@ -227,7 +239,7 @@ internal sealed class PhysicalSolutionApplyPlan
 						"File still exists and matches neither the intended deleted state nor its original content.");
 			}
 			
-			if(!File.Exists(file.Path)) {
+			if(!File.Exists(at)) {
 				
 				return file.Operation == PhysicalFileOperation.Create
 					? new PhysicalFileResult(file.Path, PhysicalApplyState.Untouched, null)
@@ -239,7 +251,7 @@ internal sealed class PhysicalSolutionApplyPlan
 			
 			// Streamed: verifying needs a hash and a length, not the content, so no size limit
 			// applies — a file that grew past one would otherwise read as Uncertain.
-			var (actualHash, actualLength) = ComputeFileHashAndLength(file.Path);
+			var (actualHash, actualLength) = ComputeFileHashAndLength(at);
 			
 			if(string.Equals(actualHash, file.IntendedHash, StringComparison.OrdinalIgnoreCase))
 				return new PhysicalFileResult(file.Path, PhysicalApplyState.Written, null);
@@ -458,7 +470,7 @@ internal sealed class PhysicalSolutionApplier
 				
 				try {
 					
-					ApplyDeletes(plan, projectPath, cancellationToken);
+					ApplyDeletes(plan, targets, projectPath, cancellationToken);
 				}
 				catch(Exception ex) when(ex is not OutOfMemoryException and not OperationCanceledException) {
 					
@@ -466,7 +478,7 @@ internal sealed class PhysicalSolutionApplier
 				}
 			}
 			
-			var results = plan.Verify();
+			var results = plan.Verify([..targets.Select(target => target?.Path)]);
 			
 			return new PhysicalApplyReport(executionError, results, ReplacedLinks(plan, targets, results));
 		}
@@ -477,15 +489,27 @@ internal sealed class PhysicalSolutionApplier
 	}
 	
 	/// <summary>
-	///     Where one plan entry is written. <paramref name="Path"/> is the file the swap happens at.
+	///     Where one plan entry is written or deleted. <paramref name="Path"/> is the place the workspace
+	///     boundary resolved for it, with no link left in it: the file the swap happens at, or the one removed.
 	/// </summary>
 	/// <param name="FollowsLink">The document is a link and <paramref name="Path"/> is where it leads.</param>
 	/// <param name="ReplacesLink">The document is a link the boundary does not allow to be followed — it leads out of the workspace, or where it leads cannot be worked out — and is replaced where it sits.</param>
 	/// <param name="SharedWithEarlier">An earlier entry writes this same file with the same content; this one writes nothing.</param>
-	sealed record WriteTarget(string Path, bool FollowsLink, bool ReplacesLink, bool SharedWithEarlier);
+	sealed record WriteTarget(string Path, bool FollowsLink, bool ReplacesLink, bool SharedWithEarlier)
+	{
+		/// <summary>The document is a link that is not followed: replaced where it sits by a write, or removed by a delete.</summary>
+		public bool MeetsLink { get; init; }
+	}
 	
 	/// <summary>
-	///     Where each entry of <paramref name="plan"/> is written, in plan order; null for a delete.
+	///     Where each entry of <paramref name="plan"/> is written or deleted, in plan order.
+	///     <para>
+	///         Every entry goes to the path the workspace boundary resolved for it
+	///         (<see cref="TargetOf"/>, #583), not to its path as written: asking yes or no about
+	///         a path and then writing to that path left room for a directory link above the file
+	///         to be pointed elsewhere in between, and a file about to be created, which has no
+	///         content to be found stale, went wherever the link then led.
+	///     </para>
 	///     <para>
 	///         A document that is a symbolic link is written <b>through</b> the link when the
 	///         workspace boundary allows where it leads, so the link stays and the file behind it
@@ -542,49 +566,23 @@ internal sealed class PhysicalSolutionApplier
 		for(var index = 0; index < plan.Files.Length; index++) {
 			
 			var file = plan.Files[index];
-			var path = Path.GetFullPath(file.Path);
 			
-			// A document that is itself a link and leads out is still one the change may touch:
-			// a write replaces it where it sits and a delete removes the link, neither reaches
-			// where it leads. What has to be allowed for it is the directory it sits in. The path
-			// itself is asked first, since a file trusted by itself (#568) can be a link in a
-			// directory that is not trusted.
-			var isLink = file.Operation != PhysicalFileOperation.Create && FileWriter.IsLink(path);
-			
-			if(!boundary.IsPathAllowed(path) && !(isLink && Path.GetDirectoryName(path) is { } sitsIn && boundary.IsPathAllowed(sitsIn))) {
+			if(TargetOf(file, boundary) is not { } target) {
 				
 				(refused ??= []).Add(file.Path);
 				
 				continue;
 			}
 			
+			targets[index] = target;
+			
 			if(file.Operation == PhysicalFileOperation.Delete)
 				continue;
-			
-			var follows  = false;
-			var replaces = false;
-			
-			if(isLink && file.Operation == PhysicalFileOperation.Write) {
-				
-				// One resolution decides and is kept: the boundary hands back the place the link
-				// leads to with every link along the way followed, and that path — which has
-				// no links left in it — is where the write goes. Asking yes or no about the
-				// link and resolving it again for the write left room for a link, or a linked
-				// directory in its target, to be pointed elsewhere in between.
-				if(boundary.ResolveAllowed(path) is { } destination) {
-					
-					path    = destination;
-					follows = true;
-				}
-				else
-					replaces = true;
-			}
 			
 			// A followed link is known by the file it leads to, a replaced one by the link
 			// itself. Either way the directory is resolved, so one file reached along two
 			// routes — through a linked directory and directly — is recognised as one.
-			var identity = Located(path);
-			var shared   = false;
+			var identity = Located(target.Path);
 			
 			if(writers.TryGetValue(identity, out var writer)) {
 				
@@ -593,12 +591,10 @@ internal sealed class PhysicalSolutionApplier
 						$"'{writer.Path}' and '{file.Path}' are one file on disk, reached through a symbolic link, " +
 						"and the change proposes different contents for them.");
 				
-				shared = true;
+				targets[index] = target with { SharedWithEarlier = true };
 			}
 			else
 				writers.Add(identity, file);
-			
-			targets[index] = new WriteTarget(path, follows, replaces, shared);
 		}
 		
 		// Every entry is asked, not only a document that is itself a link (#335): a regular file
@@ -614,6 +610,78 @@ internal sealed class PhysicalSolutionApplier
 				"To make the change, open the workspace at a directory that holds these files as well, or make it by hand.");
 		
 		return targets;
+	}
+	
+	/// <summary>
+	///     Where one entry is written or deleted, or null when the boundary does not allow it. One
+	///     resolution decides both: the boundary hands back the entry's place with every link
+	///     along the way followed, and that path, which has no link left in it, is where the entry
+	///     goes (#334 for a document that is a link, #583 for every entry).
+	///     <para>
+	///         A link that is not followed is met where it sits: a write replaces it by a file
+	///         and a delete removes the link, neither reaches where it leads. Its place is the
+	///         directory it sits in, resolved, and its own name. A link the boundary trusts as a
+	///         single file (#568), in a directory that is not trusted, has no directory to
+	///         resolve and keeps its path as written.
+	///     </para>
+	///     <para>
+	///         What this narrows is the time between the answer and the write, to a path without
+	///         links. It is not closed: a directory of the resolved path can still be exchanged
+	///         for a link before the write, which only a write relative to an open directory
+	///         would rule out. Whoever can do that can write to the workspace already.
+	///     </para>
+	/// </summary>
+	static WriteTarget? TargetOf(PhysicalFilePlan file, SecurityBoundary boundary)
+	{
+		var path   = Path.GetFullPath(file.Path);
+		var isLink = file.Operation != PhysicalFileOperation.Create && FileWriter.IsLink(path);
+		
+		if(!isLink)
+			
+			return boundary.ResolveAllowed(path) is { } resolved ? new WriteTarget(resolved, false, false, false) : null;
+		
+		if(file.Operation == PhysicalFileOperation.Write && boundary.ResolveAllowed(path) is { } destination)
+			
+			return new WriteTarget(destination, true, false, false);
+		
+		return WhereLinkSits(path, boundary) is { } place
+			? new WriteTarget(place, false, file.Operation == PhysicalFileOperation.Write, false) { MeetsLink = true }
+			: null
+		;
+	}
+	
+	// The place of a link that is not followed: the directory it sits in, resolved, and its own name.
+	static string? WhereLinkSits(string path, SecurityBoundary boundary)
+		=> Path.GetDirectoryName(path) is { } sitsIn && boundary.ResolveAllowed(sitsIn) is { } directory ? Path.Combine(directory, Path.GetFileName(path))
+		: boundary.IsPathAllowed(path)                                                                      ? path
+		: null
+	;
+	
+	/// <summary>
+	///     Whether <paramref name="file"/> still goes where <paramref name="target"/> says, asked
+	///     immediately before the entry is written or deleted. The place was decided for the path
+	///     as it was then; a document that has become a link or stopped being one since, or a link
+	///     on the way to it that was pointed elsewhere, names a file that was never checked. The
+	///     write would still go to the place that was, and the document would not be the file
+	///     that changed.
+	///     <para>
+	///         A link that is met where it sits is asked only whether it is still a link at that
+	///         place, not where it leads now: an earlier entry of the same change may have
+	///         replaced a link it led through.
+	///     </para>
+	/// </summary>
+	static bool StillLeadsTo(PhysicalFilePlan file, WriteTarget target, SecurityBoundary boundary)
+	{
+		var path   = Path.GetFullPath(file.Path);
+		var isLink = file.Operation != PhysicalFileOperation.Create && FileWriter.IsLink(path);
+		
+		if(isLink != (target.FollowsLink || target.MeetsLink))
+			
+			return false;
+		
+		var now = target.MeetsLink ? WhereLinkSits(path, boundary) : boundary.ResolveAllowed(path);
+		
+		return string.Equals(now, target.Path, StringComparison.Ordinal);
 	}
 	
 	/// <summary>
@@ -649,7 +717,7 @@ internal sealed class PhysicalSolutionApplier
 			
 			var file = plan.Files[index];
 			
-			if(targets[index] is not { } target)
+			if(file.Operation == PhysicalFileOperation.Delete || targets[index] is not { } target)
 				continue;
 			
 			// Only safe cancellation boundary: between whole files, before this file's temp write and
@@ -667,7 +735,7 @@ internal sealed class PhysicalSolutionApplier
 				continue;
 			}
 			
-			// The swap is at target.Path: the document's own path, or the file its link leads to.
+			// The swap is at target.Path: the place the boundary resolved for the document's path.
 			var directory = Path.GetDirectoryName(target.Path)
 				?? throw new IOException($"File '{target.Path}' has no parent directory.");
 			var temporaryPath = Path.Combine(
@@ -693,23 +761,19 @@ internal sealed class PhysicalSolutionApplier
 					FileWriter.WriteWithRetry(() => {
 						
 						// Innermost stale check, before every attempt: re-verify this one file
-						// immediately before the swap. Backups, the temp write and a retry's wait
+						// immediately before the swap, at the place it is swapped. Backups, the temp
+						// write and a retry's wait
 						// take real wall-clock time during which the target could change on disk;
 						// this is the last TOCTOU gate that still lets us abort without corrupting
 						// the file.
-						if(PhysicalSolutionApplyPlan.ValidateCurrentState(file) is { } staleError)
+						if(PhysicalSolutionApplyPlan.ValidateCurrentState(file, target.Path) is { } staleError)
 							throw new IOException(staleError);
 						
-						// Where to write was decided for the file as it was then: a link that is
-						// followed to one place, a link that is replaced, or no link at all. A file
-						// that has become something else since has not been checked, even when
-						// its content still matches. Only an existing file was looked at that way;
-						// a file about to be created fails on its own when something is in its place.
-						if(file.Operation == PhysicalFileOperation.Write
-							&& (FileWriter.IsLink(file.Path) != (target.FollowsLink || target.ReplacesLink)
-								|| target.FollowsLink
-									&& !string.Equals(boundary.ResolveAllowed(file.Path), target.Path, StringComparison.Ordinal)))
-							throw new IOException($"Apply aborted — '{file.Path}' became, stopped being, or was repointed as a symbolic link after preview.");
+						// Where to write was decided for the path as it was then. Asked for every entry
+						// (#583): a file about to be created has no content to be found stale, and was
+						// the one a repointed directory link sent elsewhere unseen.
+						if(!StillLeadsTo(file, target, boundary))
+							throw new IOException(RepointedError(file));
 						
 						// A link that is replaced where it sits needs a move: on Windows File.Replace
 						// refuses a target that is a symbolic link, and the apply failed there (#334).
@@ -741,21 +805,35 @@ internal sealed class PhysicalSolutionApplier
 		}
 	}
 	
-	void ApplyDeletes(PhysicalSolutionApplyPlan plan, string projectPath, CancellationToken cancellationToken)
+	// A delete goes to the place the boundary resolved for it, as a write does (#583), and removes
+	// what is there: for a document that is a link, the link. No content is compared here: the
+	// file a deleted link leads to may be one this same change has just written.
+	void ApplyDeletes(PhysicalSolutionApplyPlan plan, WriteTarget?[] targets, string projectPath, CancellationToken cancellationToken)
 	{
-		foreach(var file in plan.Files) {
+		var boundary = workspace.GetSecurityBoundary(projectPath);
+		
+		for(var index = 0; index < plan.Files.Length; index++) {
 			
-			if(file.Operation != PhysicalFileOperation.Delete)
+			var file = plan.Files[index];
+			
+			if(file.Operation != PhysicalFileOperation.Delete || targets[index] is not { } target)
 				continue;
 			
 			cancellationToken.ThrowIfCancellationRequested();
 			
-			if(File.Exists(file.Path))
-				File.Delete(file.Path);
+			if(!StillLeadsTo(file, target, boundary))
+				throw new IOException(RepointedError(file));
+			
+			if(File.Exists(target.Path))
+				File.Delete(target.Path);
 			
 			workspace.InvalidateFile(projectPath, file.Path);
 		}
 	}
+	
+	static string RepointedError(PhysicalFilePlan file)
+		=> $"Apply aborted — '{file.Path}' became or stopped being a symbolic link after preview, or a link on the way to it was pointed elsewhere."
+	;
 }
 
 internal sealed class PhysicalApplyPlanException : Exception

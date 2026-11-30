@@ -509,13 +509,16 @@ internal sealed partial class SecurityBoundary
 		}
 		
 		// The same first condition as IsPathAllowed: the path as written is under a root. Only
-		// then does where it leads matter.
+		// then does where it leads matter. Every root the path is under is asked, as there: the
+		// answer here is null exactly where the answer there is no, so a caller can take this
+		// one resolution for the check and for the write (#583). Stopping at the first root
+		// refused a path that only a second root allows.
 		var trust = trusted;
 		
 		foreach(var root in trust.Roots.AsSpan())
-			if(IsUnderDirectory(normalized, root))
+			if(IsUnderDirectory(normalized, root) && ResolveLinks(normalized, root) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved))
 				
-				return ResolveLinks(normalized, root) is { } resolved && IsInsideAResolvedRoot(trust.Roots, resolved) ? resolved : null;
+				return resolved;
 		
 		return TrustedFile(trust, normalized);
 	}
