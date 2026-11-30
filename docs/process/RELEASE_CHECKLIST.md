@@ -82,7 +82,7 @@ git push && git push origin vX.Y.Z
 > **Important:** Do NOT use `--self-contained` for the MCP server. Roslyn resolves external assemblies from the SDK installation at runtime; self-contained binaries break this. The log viewer has no such constraint but framework-dependent is fine since users already have .NET installed.
 
 ```powershell
-# MCP server — framework-dependent, net10.0 (net11.0 auto-added when a .NET 11 SDK is present)
+# MCP server — framework-dependent, net10.0
 dotnet publish src/RoslynMcp/RoslynMcp.csproj -c Release -f net10.0 -o ./publish/net10.0
 
 # Log viewer — framework-dependent, net10.0 only (no Roslyn deps, ASP.NET Core web app)

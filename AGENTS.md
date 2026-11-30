@@ -35,7 +35,7 @@ When in doubt: **ask, don't assume.** A thirty-second question beats reverting s
 | | |
 |---|---|
 | **Type** | Model Context Protocol (MCP) server — stdio transport |
-| **Runtime** | .NET 10 (net11.0 auto-added when .NET 11 SDK is detected) |
+| **Runtime** | .NET 10 (`net10.0`), built with the SDK pinned in `global.json` |
 | **Language** | C# 14 (`<LangVersion>preview</LangVersion>`) |
 | **Version** | pre-1.0; the number is `<VersionPrefix>` (and `<VersionSuffix>`, while there is one) in `Directory.Build.props` |
 | **Tool Count** | 52 MCP tools (51 public + 1 debug-only: `roslyn_debug_attach`) |
@@ -490,8 +490,8 @@ The `[McpServerTool]` attribute properties each have a specific contract:
 | `ReadOnly` | `true` / `false` | `true` = the tool only reads; never writes files, never triggers builds. `false` = may write. Mutually exclusive with `Destructive`. Used by MCP clients for safety decisions. |
 | `Destructive` | `true` / `false` | `true` = the tool may destructively overwrite or delete content (writing tools). When set, `ReadOnly` must be absent/false. |
 | `Title` | short string | Human-readable display name for UIs and log viewers. PascalCase words. Not seen by the AI. |
-| `OpenWorld` | `true` / `false` | `false` for all tools in this codebase — they only touch the local workspace. `true` would imply network calls, external APIs, etc. Always `false` here. |
-| `Idempotent` | `true` / `false` | `true` = calling the tool twice with the same args produces the same result; no side effects. Query tools: `true`. Write/build tools: `false`. |
+| `OpenWorld` | `true` / `false` | `true` = the tool may reach something outside the machine. Set it explicitly either way: the MCP spec takes an unset value as `true`. `false` for every tool that only touches the local workspace; `true` for `roslyn_restore_packages`, which downloads from the configured NuGet feeds. `roslyn_build_project` runs `dotnet build --no-restore`, so it stays `false`; a build tool that restored would be `true`. Not a guarantee for `false`: a project whose SDK comes from NuGet (`Sdk="Microsoft.Build.NoTargets/…"`) has it downloaded by MSBuild at any evaluation, a workspace load included, when the cache lacks it. |
+| `Idempotent` | `true` / `false` | `true` = calling the tool again with the same arguments has no further effect (the MCP spec's meaning; side effects are allowed, as long as a repeat adds none). The spec reads it only for a tool that is not `ReadOnly`; query tools set `true` by habit. A writing tool whose repeat leaves the same state is `true` (`roslyn_restore_packages`, `roslyn_reload`, `roslyn_clean_solution`, `roslyn_ignore`); one whose repeat changes more, or whose effect depends on a token or the moment, is `false` (edits, applies, builds). |
 
 #### Description Text — Writing for the AI
 

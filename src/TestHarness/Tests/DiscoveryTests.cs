@@ -108,6 +108,37 @@ static class DiscoveryTests
 					new { filePath = "Program.cs", triviaKind = "", take = 5, projectPath = ctx.TargetPath },
 					data => data?["error"] is null && data?["results"]?.AsArray().Count > 0)),
 			
+			// The MCP spec reads a tool with no openWorldHint as one that may reach outside the
+			// machine, so a tool that leaves it out tells a client it does. Every tool sets it,
+			// and only the restore, which downloads from NuGet feeds, sets it true: the build runs
+			// with --no-restore. (A project SDK hosted on NuGet is still fetched at evaluation, by
+			// any load, which no annotation covers.) A new tool that forgets it, or a tool that
+			// starts to reach a feed without saying so, fails here.
+			new("tools/list: every tool sets openWorldHint, and only roslyn_restore_packages is open-world",
+				async () => {
+					
+					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/list", @params = new { } });
+					
+					var answer = (await ctx.ReceiveAsync())?["result"];
+					var tools  = answer?["tools"]?.AsArray();
+					
+					// A paged list would be checked in part, and pass on what it left out.
+					if(answer?["nextCursor"] is not null)
+						return (false, "tools/list answered one page of several; the test reads the first only");
+					
+					if(tools is null || tools.Count == 0)
+						return (false, "tools/list answered no tools");
+					
+					string[] Names(Func<JsonNode?, bool> which) => [.. tools.Where(which).Select(tool => tool?["name"]?.GetValue<string>() ?? "?")];
+					
+					var unset = Names(tool => tool?["annotations"]?["openWorldHint"] is null);
+					var open  = Names(tool => tool?["annotations"]?["openWorldHint"]?.GetValue<bool>() == true);
+					
+					return unset.Length == 0 && open is ["roslyn_restore_packages"]
+						? (true, $"{tools.Count} tools")
+						: (false, $"unset: [{string.Join(", ", unset)}]; open-world: [{string.Join(", ", open)}]");
+				}),
+			
 			new("roslyn_get_usings: extract using directives from Program.cs",
 				() => ctx.RunTestAsync(
 					"roslyn_get_usings",

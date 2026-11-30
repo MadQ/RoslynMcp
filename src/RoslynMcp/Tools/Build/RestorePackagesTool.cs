@@ -8,7 +8,7 @@ internal sealed class RestorePackagesTool : RoslynMcpTool
 {
 	public RestorePackagesTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 	
-	[McpServerTool(Name = "roslyn_restore_packages", Title = "Restore Packages", Idempotent = true, Destructive = false)]
+	[McpServerTool(Name = "roslyn_restore_packages", Title = "Restore Packages", OpenWorld = true, Idempotent = true, Destructive = false)]
 	[Description(
 		"Downloads and restores NuGet packages for the project - makes network calls to NuGet feeds. " +
 		"Use after adding or modifying package references in the .csproj, or when packages are missing. " +
