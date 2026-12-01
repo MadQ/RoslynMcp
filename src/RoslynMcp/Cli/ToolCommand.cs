@@ -15,7 +15,7 @@ static class ToolCommand
 	// The NuGet package id — used in install hints.
 	public const string PackageId = "MadQ.RoslynMcp";
 
-	// The pre-tool-use hook invocation written into agent config files.
+	// The tool-use hook invocation written into agent config files.
 	// A .NET global tool is invoked directly by its command name — NOT via `dotnet <name>`
 	// (that driver form only resolves a `dotnet-<name>` shim, which this package no longer
 	// ships). The project hook file is committed and shared across contributors, so the

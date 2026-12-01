@@ -144,9 +144,10 @@ internal sealed class IgnoreRules
 	/// <summary>
 	///     The rules for the workspace rooted at <paramref name="rootPath"/>: built-in names, the
 	///     configured ignore list (<c>--ignore</c> / <c>ROSLYNMCP_IGNORE</c>, else the project file's
-	///     <c>ignore</c>), the root <c>.gitignore</c>, and the linked git worktrees below the
-	///     root. Never throws — an unreadable <c>.gitignore</c> contributes nothing, and neither
-	///     do worktree records that cannot be read.
+	///     <c>ignore</c>), the project file's path entries and <c>!</c> exceptions (#543), the root
+	///     <c>.gitignore</c>, and the linked git worktrees below the root. Never throws — an
+	///     unreadable <c>.gitignore</c> contributes nothing, and neither do worktree records that
+	///     cannot be read.
 	/// </summary>
 	public static IgnoreRules ForRoot(string rootPath, FileLogger logger)
 	{

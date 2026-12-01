@@ -5,7 +5,7 @@ using System.Text;
 namespace RoslynMcp;
 
 /// <summary>
-///     Produces unified diffs between two Solution states and applies approved changes to disk.
+///     Produces unified diffs between two Solution states.
 /// </summary>
 internal static class SolutionDiff
 {
@@ -13,14 +13,9 @@ internal static class SolutionDiff
 	
 	/// <summary>
 	///     Returns a unified diff string comparing the changed documents between
-	///     <paramref name="before"/> and <paramref name="after"/>.
-	/// </summary>
-	public static Task<string> BuildAsync(Solution before, Solution after, CancellationToken cancellationToken)
-		=> BuildAsync(before, after, null, cancellationToken);
-	
-	/// <summary>
-	///     The same diff with the paths under <paramref name="rootPath"/> written relative to it: the
-	///     form a tool's answer uses (#491). A path outside the root stays absolute.
+	///     <paramref name="before"/> and <paramref name="after"/>, with the paths under
+	///     <paramref name="rootPath"/> written relative to it: the form a tool's answer uses (#491).
+	///     A path outside the root stays absolute.
 	/// </summary>
 	public static async Task<string> BuildAsync(Solution before, Solution after, string? rootPath, CancellationToken cancellationToken)
 	{
@@ -206,39 +201,6 @@ internal static class SolutionDiff
 		sb.AppendLine($"--- {path}");
 		sb.AppendLine($"+++ {path}");
 		sb.Append(BuildHunks(oldText, newText));
-	}
-	
-	/// <summary>
-	///     Writes all changed documents from <paramref name="newSolution"/> to disk.
-	///     Only files with a non-null <see cref="Document.FilePath"/> are written.
-	/// </summary>
-	public static async Task ApplyToDiskAsync(Solution oldSolution, Solution newSolution, Func<string, string, Task> writeFile)
-	{
-		foreach(var projectChange in newSolution.GetChanges(oldSolution).GetProjectChanges()) {
-			
-			// Write changed and added documents. Added documents are new files (e.g., the
-			// renamed file at its new path); they need the same disk write as changed documents.
-			foreach(var docId in projectChange.GetChangedDocuments().Concat(projectChange.GetAddedDocuments())) {
-				
-				var newDoc = newSolution.GetDocument(docId)!;
-				
-				if(newDoc.FilePath is null)
-					continue;
-				
-				var sourceText = await newDoc.GetTextAsync();
-				
-				try {
-					// SourceText.Encoding is unreliable — StreamReader.CurrentEncoding returns a
-					// BOM-emitting instance regardless of whether the file had a BOM. RM's policy
-					// is always UTF-8 without BOM, so we never use sourceText.Encoding here.
-					await writeFile(newDoc.FilePath, sourceText.ToString())
-					;
-				}
-				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
-					throw new InvalidOperationException($"Failed to write '{newDoc.FilePath}': {ex.Message}", ex);
-				}
-			}
-		}
 	}
 	
 	

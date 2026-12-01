@@ -371,7 +371,10 @@ internal sealed partial class SecurityBoundary
 	///     Returns true if <paramref name="requestedPath"/> is accessible within this workspace's
 	///     trusted roots. Normalizes the path with <see cref="Path.GetFullPath"/>. A path that
 	///     passes through a symbolic link inside a trusted root is allowed when the link leads to
-	///     somewhere inside a trusted root, and denied when it leads out.
+	///     somewhere inside a trusted root, and denied when it leads out. Beside the roots, the single
+	///     files trusted outside them are allowed (#568): a document the workspace holds from outside
+	///     every root, and the nearest <c>Directory.Build.*</c> / <c>Directory.Packages.props</c> above
+	///     each project, matched by their own path and never by their directory.
 	/// </summary>
 	public bool IsPathAllowed(string requestedPath)
 	{
@@ -486,8 +489,8 @@ internal sealed partial class SecurityBoundary
 	
 	/// <summary>
 	///     Where <paramref name="requestedPath"/> really is — every symbolic link along it
-	///     followed — when that place is inside a trusted root; null when it is not, or when it
-	///     cannot be worked out.
+	///     followed — when that place is inside a trusted root or is one of the single files trusted
+	///     outside the roots (#568); null when it is not, or when it cannot be worked out.
 	///     <para>
 	///         For a caller that goes on to write: <see cref="IsPathAllowed"/> answers yes or no
 	///         about a path that still has its links in it, and a link can be pointed somewhere

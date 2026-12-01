@@ -849,7 +849,7 @@ internal sealed class PhysicalApplyPlanException : Exception
 
 /// <summary>
 ///     Per-file outcome of a physical apply, shared across every apply tool built on
-///     <see cref="PhysicalSolutionApplier"/> (code fix, rename, signature change).
+///     <see cref="PhysicalSolutionApplier"/> (code fix, refactoring, rename, signature change).
 /// </summary>
 internal sealed record ApplyFileResult(
 	string  Path,
@@ -861,8 +861,8 @@ internal sealed record ApplyFileResult(
 /// <summary>
 ///     Maps a <see cref="PhysicalApplyReport"/> to the shared <see cref="ApplyFileResult"/> shape
 ///     and produces the local-history recovery guidance shown per file — one implementation reused
-///     by every apply tool built on <see cref="PhysicalSolutionApplier"/>, instead of triplicating
-///     this projection logic.
+///     by every apply tool built on <see cref="PhysicalSolutionApplier"/>, instead of repeating
+///     this projection logic in each.
 /// </summary>
 internal static class PhysicalApplyResultMapper
 {

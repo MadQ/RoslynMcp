@@ -65,7 +65,8 @@ internal sealed class WorkspaceResolver
 		=> ResolveWithKind(projectPath);
 	
 	/// <summary>
-	///     Returns how the given projectPath would be resolved (explicit, directory, file walk-up, inferred, or adhoc).
+	///     Returns how the given projectPath would be resolved (explicit, solution, directory, file walk-up,
+	///     inferred from the cache, adhoc, or the root of a solution set).
 	///     Tools use this to annotate log entries when non-obvious resolution occurred.
 	/// </summary>
 	public ResolutionKind GetResolutionKind(string projectPath)
@@ -254,10 +255,6 @@ internal sealed class WorkspaceResolver
 	}
 	
 	/// <summary>
-	///     Invalidates the cached compilation for a file after edits.
-	///     Tools that modify files should call this to ensure fresh diagnostics on subsequent queries.
-	/// </summary>
-	/// <summary>
 	///     Applies an updated solution and writes changed documents to disk (MSBuild only).
 	///     Prefer this over direct file I/O + <see cref="InvalidateFile"/> when the caller
 	///     already holds the updated <see cref="Solution"/> in memory.
@@ -306,6 +303,10 @@ internal sealed class WorkspaceResolver
 	}
 	
 
+	/// <summary>
+	///     Invalidates the cached compilation for a file after edits.
+	///     Tools that modify files should call this to ensure fresh diagnostics on subsequent queries.
+	/// </summary>
 	public void InvalidateFile(string projectPath, string fullPath)
 	{
 		var (resolved, _) = ResolveWithKind(projectPath);

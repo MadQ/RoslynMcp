@@ -67,7 +67,6 @@
     <PackageReadmeFile>NUGET.md</PackageReadmeFile>
     <!-- Tool assemblies must be loose on disk — BuildHost requires it -->
     <PublishSingleFile>false</PublishSingleFile>
-    <NoWarn>1701;1702;NETSDK1209</NoWarn>
   </PropertyGroup>
 
   <!-- PackDebug = pack the tool from a debug build (Optimize off, DEBUG defined). Custom config
@@ -77,14 +76,6 @@
     <Optimize>false</Optimize>
     <DefineConstants>$(DefineConstants);DEBUG;TRACE</DefineConstants>
     <DebugSymbols>true</DebugSymbols>
-  </PropertyGroup>
-
-  <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Debug|net10.0|AnyCPU'">
-    <NoWarn>1701;1702;NETSDK1209</NoWarn>
-  </PropertyGroup>
-
-  <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Release|net10.0|AnyCPU'">
-    <NoWarn>1701;1702;NETSDK1209</NoWarn>
   </PropertyGroup>
 
   <!-- Fail loudly if someone packs under a non-tool config (e.g. -c Debug/Release): that would emit a

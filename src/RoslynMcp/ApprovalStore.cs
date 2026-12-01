@@ -18,16 +18,9 @@ internal sealed class ApprovalStore
 	private const int MaxPending = 10
 	;
 	
-	public string Register(Solution baseSolution, Solution newSolution, string diff, string symbolKey, ApprovalWorkflow workflow)
-		=> Register(baseSolution, newSolution, diff, symbolKey, workflow, null);
-	
-	public string Register(Solution baseSolution, Solution newSolution, string diff, string symbolKey, ApprovalWorkflow workflow, (string OldPath, string NewPath)? fileRename)
-		=> Register(baseSolution, newSolution, diff, symbolKey, workflow, fileRename, null);
-	
 	public string Register(
 		Solution baseSolution,
 		Solution newSolution,
-		string diff,
 		string symbolKey,
 		ApprovalWorkflow workflow,
 		(string OldPath, string NewPath)? fileRename,
@@ -46,28 +39,11 @@ internal sealed class ApprovalStore
 				pending.Remove(oldest);
 			}
 			
-			var preConfirmed = sessionApproved.Contains(symbolKey);
-			pending[token] = new PendingOperation(baseSolution, newSolution, diff, symbolKey, workflow, preConfirmed, fileRename, fileStates, workspaceBinding);
+			pending[token] = new PendingOperation(baseSolution, newSolution, symbolKey, workflow, fileRename, fileStates, workspaceBinding);
 			insertionOrder.AddLast(token);
 		}
 		
 		return token;
-	}
-	
-	/// <summary>
-	///     Retrieves a pending operation by token without consuming it.
-	///     Returns null if the token is unknown, already consumed, or belongs to a different
-	///     approval workflow than <paramref name="expected"/> — a codefix token must never be
-	///     applied through the rename path, and vice-versa.
-	/// </summary>
-	public PendingOperation? Peek(string token, ApprovalWorkflow expected)
-	{
-		lock(syncRoot) {
-			
-			var operation = pending.GetValueOrDefault(token);
-			
-			return operation?.Workflow == expected ? operation : null;
-		}
 	}
 	
 	/// <summary>
@@ -142,29 +118,6 @@ internal sealed class ApprovalStore
 	}
 	
 	/// <summary>
-	///     Consumes a token and returns the operation.
-	///     Optionally marks the symbol key as session-approved so future previews skip confirmation.
-	///     A workflow mismatch leaves the entry untouched and returns null.
-	/// </summary>
-	public PendingOperation? Consume(string token, ApprovalWorkflow expected, bool approveForSession)
-	{
-		lock(syncRoot) {
-			
-			if(!pending.TryGetValue(token, out var op) || op.Workflow != expected)
-				
-				return null;
-			
-			pending.Remove(token);
-			insertionOrder.Remove(token);
-			
-			if(approveForSession)
-				sessionApproved.Add(op.SymbolKey);
-			
-			return op;
-		}
-	}
-	
-	/// <summary>
 	///     Rejects a pending token. A workflow mismatch leaves the entry untouched and returns false —
 	///     critical so a stray reject on the wrong path cannot discard another workflow's pending op.
 	/// </summary>
@@ -193,10 +146,8 @@ internal sealed class ApprovalStore
 internal sealed record PendingOperation(
 	Solution                          BaseSolution,
 	Solution                          NewSolution,
-	string                            Diff,
 	string                            SymbolKey,
 	ApprovalWorkflow                  Workflow,
-	bool                              PreConfirmed,
 	(string OldPath, string NewPath)? FileRename,
 	IReadOnlyDictionary<string, PreviewFileState>? FileStates,
 	WorkspaceBinding?                 WorkspaceBinding

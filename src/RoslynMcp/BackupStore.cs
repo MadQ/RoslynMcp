@@ -241,7 +241,7 @@ internal sealed class BackupStore
 					!SecurityBoundary.PathComparer.Equals(meta.AbsolutePath, absolutePath))
 					continue;
 				
-				results.Add(new BackupEntry(token, meta, meta.Phase));
+				results.Add(new BackupEntry(token, meta));
 			}
 		}
 		
@@ -1017,28 +1017,23 @@ internal sealed record BackupMeta
 	public string ContentHash { get; init; } = string.Empty;
 	// "pre" / "post" for v2 snapshots; null for legacy entries.
 	public          string?  Phase           { get; init; }
-	// Legacy fields — nullable for backward compat with old meta files.
-	public          string?  PreWriteHash    { get; init; }
+	// Legacy fields — nullable for backward compat with old meta files. The PreWriteHash an
+	// old file may hold was never read and has no member: System.Text.Json skips it on read.
 	public          string?  PostWriteHash   { get; init; }
 	public          int[]?   ChangedLineHint { get; init; }
 	public          string?  GitBranch       { get; init; }
 	public          string?  GitCommit       { get; init; }
 }
 
-internal sealed record BackupEntry(string Token, BackupMeta Meta, string? Phase);
+internal sealed record BackupEntry(string Token, BackupMeta Meta);
 
 internal sealed class RestoreResult
 {
-	public bool    Restored      { get; private init; }
 	public bool    IsConflict    { get; private init; }
-	public bool    IsDisabled    { get; private init; }
 	public string? AbsolutePath  { get; private init; }
 	public string? ErrorMessage  { get; private init; }
 	public string? CurrentHash   { get; private init; }
 	public string? BackupHash    { get; private init; }
-	
-	public static RestoreResult Success(string path)
-		=> new() { Restored = true, AbsolutePath = path };
 	
 	public static RestoreResult Conflict(string path, string currentHash, string backupHash)
 		=> new() { IsConflict = true, AbsolutePath = path, CurrentHash = currentHash, BackupHash = backupHash };

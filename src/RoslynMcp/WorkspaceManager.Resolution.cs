@@ -296,16 +296,19 @@ internal sealed partial class WorkspaceManager
 	
 	// ── Default workspace ────────────────────────────────────────────────────
 	
-	// Resolved once, on the first call that omits projectPath, and again after the workspaces were
-	// unloaded on request (ForgetDefaultWorkspace). Its inputs — the configured root and the process
-	// CWD — are fixed for the process lifetime; what is on disk below them is looked at again then.
+	// Resolved once, on the first call that omits projectPath, and again after it was forgotten: when
+	// the workspaces were unloaded on request (ForgetDefaultWorkspace, #554) or the config file changed
+	// through roslyn_ignore (ForgetDefault, #545). Its inputs — the configured root and the process
+	// CWD — are fixed for the process lifetime; what is on disk below them, the config file's solution
+	// pin included, is looked at again then.
 	// Failures are not cached: they are cheap to recompute and carry the reason back to the caller.
 	string? defaultWorkspacePath;
 	
 	/// <summary>
 	///     The session default workspace — a .sln/.slnx or .csproj path — used whenever a tool is called
-	///     without <c>projectPath</c>. Deterministic by construction: it depends only on startup inputs,
-	///     never on which workspaces happen to be cached, which is what separates it from a guess.
+	///     without <c>projectPath</c>. Deterministic by construction: it depends on startup inputs and the
+	///     config file's <c>solution</c> pin, never on which workspaces happen to be cached, which is what
+	///     separates it from a guess.
 	///     Throws <see cref="NoDefaultWorkspaceException"/> when nothing usable is found. Filesystem-only:
 	///     never loads a workspace.
 	/// </summary>

@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace RoslynMcp;
 
 /// <summary>What a validated change does to the disk: for the preview to show and the apply to report.</summary>
-internal sealed record ValidatedChanges(ImmutableArray<string> CreatedFiles, ImmutableArray<string> DeletedFiles, int ChangedFiles);
+internal sealed record ValidatedChanges(ImmutableArray<string> CreatedFiles, ImmutableArray<string> DeletedFiles);
 
 /// <summary>
 ///     Checks that the physical apply path can carry every change a code action proposes, before a
@@ -199,7 +199,7 @@ internal static class CodeActionChangeValidator
 		if(changed + created.Count + deleted.Count == 0)
 			throw new UnsupportedCodeActionChangeException("The code action contains no supported file changes.");
 		
-		return new ValidatedChanges(created.ToImmutable(), deleted.ToImmutable(), changed);
+		return new ValidatedChanges(created.ToImmutable(), deleted.ToImmutable());
 	}
 	
 	// The checks every modified document gets; returns the canonical path for the caller's own checks.
