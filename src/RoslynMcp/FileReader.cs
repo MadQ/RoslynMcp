@@ -122,7 +122,6 @@ internal static class FileReader
 	}
 	
 	/// <summary>
-
 	///     Parses <paramref name="path"/> as XML — a project or solution file — read with
 	///     <see cref="DocumentLimit"/> and <see cref="ReadSharing"/>. <c>XDocument.Load(path)</c>
 	///     has no limit and opens the file without sharing it for deleting, which blocks the
