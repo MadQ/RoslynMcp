@@ -2063,7 +2063,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		FileTooLargeException tooLarge              => new FileTooLargeResult(tooLarge),
 		LineTooLongException tooLong                => new LineTooLongResult(tooLong),
-		MixedEncodingException mixed                => new ErrorResult(mixed.Message, "Save the file in one encoding (UTF-8, or the code page of the rest of it) and edit it again."),
+		MixedEncodingException mixed                => new ErrorResult(mixed.Message, "Save the file in one encoding (UTF-8, or the code page of the rest of it), with its invalid bytes corrected, and edit it again."),
 		_ when FileReader.IsHeldByAnotherHandle(ex) => new ErrorResult($"Failed to read file: {ex.Message}", HeldFileHint),
 		_                                           => new ErrorResult($"Failed to read file: {ex.Message}"),
 	};

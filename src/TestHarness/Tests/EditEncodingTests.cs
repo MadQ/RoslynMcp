@@ -90,6 +90,13 @@ static class EditEncodingTests
 		// 'left Â£ café' in Windows-1252: C2 A3 is valid UTF-8 ('£'), E9 is not, and the file is legacy.
 		File.WriteAllBytes(fx.PathOf("pair.txt"), [.. Encoding.ASCII.GetBytes("left "), 0xC2, 0xA3, .. Encoding.ASCII.GetBytes(" caf"), 0xE9, .. Encoding.ASCII.GetBytes("\n")]);
 		
+		// A UTF-16 mark over a lone surrogate (00 D8), which decodes as U+FFFD: an edit wrote FD FF
+		// back into a part of the file it did not touch.
+		File.WriteAllBytes(fx.PathOf("utf16_lone.txt"), [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("ab"), 0x00, 0xD8, .. Encoding.Unicode.GetBytes("\nbeta\n")]);
+		
+		// A UTF-8 mark, then a text that begins with U+FEFF: the second is a character, not a mark.
+		File.WriteAllBytes(fx.PathOf("feff.txt"), [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, .. Encoding.ASCII.GetBytes("alpha\n")]);
+		
 		// The same with a UTF-8 mark in front, which made it look like a UTF-8 file.
 		File.WriteAllBytes(fx.PathOf("mixed_bom.txt"), [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes("naïve über façade caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
 
@@ -218,13 +225,13 @@ static class EditEncodingTests
 				
 				var wrong = new List<string>();
 				
-				foreach(var file in new[] { "mixed.txt", "mixed_bom.txt" }) {
+				foreach(var file in new[] { "mixed.txt", "mixed_bom.txt", "utf16_lone.txt" }) {
 					
 					byte[] before = File.ReadAllBytes(fx.PathOf(file));
 					
 					var answer = await Call("roslyn_replace_in_file", new { filePath = file, pattern = "beta", replacement = "gamma", projectPath = fx.Csproj });
 					
-					if(!File.ReadAllBytes(fx.PathOf(file)).AsSpan().SequenceEqual(before) || answer?["error"]?.GetValue<string>().Contains("mixes UTF-8") != true)
+					if(!File.ReadAllBytes(fx.PathOf(file)).AsSpan().SequenceEqual(before) || answer?["error"]?.GetValue<string>().Contains("of no one encoding") != true)
 						wrong.Add($"{file}: {answer?.ToJsonString()}");
 				}
 				
@@ -270,6 +277,22 @@ static class EditEncodingTests
 				return search?["total_matches"]?.GetValue<int>() == 1
 					? (true, "PASS")
 					: (false, $"FAIL  (read '{line}'; search: {search?.ToJsonString()})");
+			}),
+			
+			// The search reads a file a line at a time and its reader takes the mark off itself: taken
+			// off a second time, a U+FEFF that begins the text was lost there and kept by
+			// roslyn_read_file. Both read it.
+			new("edit encodings: a U+FEFF that begins the text after the mark is read alike by read and search", async () => {
+				
+				await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call", @params = new { name = "roslyn_read_file", arguments = new { filePath = "feff.txt", projectPath = fx.Csproj } } });
+				
+				var blocks = (await ctx.ReceiveAsync())?["result"]?["content"]?.AsArray() ?? [];
+				var read   = blocks.Count > 1 ? blocks[1]?["text"]?.GetValue<string>() : null;
+				var search = await Call("roslyn_search_files", new { pattern = "﻿alpha", mode = "literal", filePattern = "feff.txt", projectPath = fx.Csproj });
+				
+				return read?.StartsWith("﻿alpha\n", StringComparison.Ordinal) == true && search?["total_matches"]?.GetValue<int>() == 1
+					? (true, "PASS")
+					: (false, $"FAIL  (read: {read?.Replace("﻿", "<FEFF>")}; search: {search?.ToJsonString()})");
 			}),
 			
 			// What an agent reads is what it can match: roslyn_read_file and the search of files on

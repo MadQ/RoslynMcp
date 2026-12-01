@@ -21,15 +21,16 @@ internal sealed class FileTooLargeException : IOException
 }
 
 /// <summary>
-///     A file an edit refuses because its bytes are of no one encoding (#601): no byte order
-///     mark, UTF-8 sequences, and bytes that are no UTF-8, as a UTF-8 file that a tool of
-///     another code page wrote a line into has. No encoding writes both back as they were. An
+///     A file an edit refuses because its bytes are of no one encoding (#601): UTF-8 sequences
+///     beside bytes that are no UTF-8, as a UTF-8 file that a tool of another code page wrote a
+///     line into has, or a UTF-16 or UTF-32 mark over bytes that are not valid in it. No encoding
+///     writes such bytes back as they were. An
 ///     <see cref="IOException"/>, as <see cref="FileTooLargeException"/> is.
 /// </summary>
 internal sealed class MixedEncodingException : IOException
 {
 	internal MixedEncodingException(string path)
-		: base($"'{Path.GetFileName(path)}' mixes UTF-8 with bytes of another code page, so no encoding writes it back as it was, and it was not edited. Nothing was written.")
+		: base($"'{Path.GetFileName(path)}' is of no one encoding (UTF-8 mixed with bytes of another code page, or a byte order mark over bytes that are not valid in its encoding), so no encoding writes it back as it was, and it was not edited. Nothing was written.")
 	{
 	}
 }
@@ -121,14 +122,12 @@ internal static class FileReader
 			
 			var stream = BoundedStream.Over(inner, path, StreamLimit);
 			
-			// The mark is taken off here, not by the reader, which would swap a UTF-8 decoder of its
-			// own for this one and read the stray bytes of a mixed file as U+FFFD.
-			if(preamble > 0)
-				stream.ReadExactly(new byte[preamble]);
-			
-			// Where the pass took no mark off (none there, or a pass stopped before its first chunk),
-		// the reader still looks for one.
-		return new(path, new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: preamble == 0));
+			// The reader takes the mark off itself, once: it skips the preamble of the encoding it is
+			// given whatever it is told about detecting one, and keeps this decoder when the preamble
+			// matches (Utf8OrLegacy's is UTF-8's). Taken off here as well, a U+FEFF that begins the
+			// text was taken for a second mark and lost. Where the pass found no mark (none there, or
+			// a pass stopped before its first chunk), the reader still looks for one.
+			return new(path, new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: preamble == 0));
 		}
 		catch {
 			
@@ -456,6 +455,13 @@ internal static class FileReader
 		if(preamble > 0 && encoding is UTF8Encoding && !System.Text.Unicode.Utf8.IsValid(bytes.AsSpan(preamble)))
 			
 			return (Utf8OrLegacy.GetString(bytes, preamble, bytes.Length - preamble), null);
+		
+		// A UTF-16 or UTF-32 mark over bytes that are not valid in it (a lone surrogate) decodes
+		// them as U+FFFD, which an edit wrote back into a part of the file it did not touch: of no
+		// one encoding either, read leniently and refused by an edit.
+		if(preamble > 0 && encoding is not UTF8Encoding && !RoundTrips(encoding, bytes[preamble..]))
+			
+			return (encoding.GetString(bytes, preamble, bytes.Length - preamble), null);
 		
 		if(preamble > 0 || System.Text.Unicode.Utf8.IsValid(bytes))
 			
