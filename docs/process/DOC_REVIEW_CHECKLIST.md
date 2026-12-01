@@ -49,6 +49,27 @@ MANDATORY TOOL CONSTRAINTS — do NOT violate these:
 
 ---
 
+## Code Sweep
+
+The counterpart of the doc-sweep for the code, run before a release after the doc-sweep (first run for `0.9.0`, #493). It looks for what is **wrong or dead, never style**: no formatting, naming taste, refactorings for their own sake, performance ideas or new features.
+
+**What it checks:**
+
+1. **The texts agents read**: every tool's and parameter's `[Description]`, and every error, `hint`, `_caution` and note a tool answers, against what the code does. A description that promises an error the code never gives, a remedy that names a tool or parameter that does not exist, a field the answer does not have.
+2. **Comments and doc comments** that name a type, member, tool, file or setting that no longer exists, or describe behaviour the code no longer has.
+3. **Dead code**: every symbol `roslyn_find_unused` reports, read one by one (entry points, DI constructors, serialized record properties, analyzer exports and members used under `#if DEBUG` are false positives), and the findings of `roslyn_get_diagnostics` with `includeAnalyzers: true` and `severity: "info"` that mean dead or wrong code (unused private members and parameters, unread assignments). The style ids are left alone.
+4. **Suppressions and markers**: each `#pragma warning disable`, `[SuppressMessage]` and `NoWarn` still needed and saying why; each `TODO`, `FIXME` and `HACK` still relevant and naming its question.
+
+**How:**
+
+- **Phase 1, read-only.** Agents split by area (the tools in two or three groups by folder, the comments of the rest of the server in two, dead code and suppressions in one) report each finding with `file:line`, what the text or code says against what the code does, the evidence, a proposed fix, and whether the fix changes behaviour. Nothing is edited.
+- **The gate.** The findings are merged and de-duplicated; the maintainer chooses what is fixed. A behaviour change gets a test that fails without it.
+- **Phase 2.** Agents on disjoint sets of files make the fixes without running the harness (concurrent builds collide); the affected harness groups run afterwards, then the review loop.
+
+For `0.9.0` the dev-only `src/RoslynMcp.LogViewer` was left out, since it was being worked on separately (#410).
+
+---
+
 ## Documentation Structure (current)
 
 ### Primary User-Facing Docs
