@@ -21,6 +21,21 @@ internal sealed class FileTooLargeException : IOException
 }
 
 /// <summary>
+///     A file an edit refuses because its bytes are of no one encoding (#601): UTF-8 sequences
+///     beside bytes that are no UTF-8, as a UTF-8 file that a tool of another code page wrote a
+///     line into has, or a UTF-16 or UTF-32 mark over bytes that are not valid in it. No encoding
+///     writes such bytes back as they were. An
+///     <see cref="IOException"/>, as <see cref="FileTooLargeException"/> is.
+/// </summary>
+internal sealed class MixedEncodingException : IOException
+{
+	internal MixedEncodingException(string path)
+		: base($"'{Path.GetFileName(path)}' is of no one encoding (UTF-8 mixed with bytes of another code page, or a byte order mark over bytes that are not valid in its encoding), so no encoding writes it back as it was, and it was not edited. Nothing was written.")
+	{
+	}
+}
+
+/// <summary>
 ///     Centralised entry point for whole-file reads in RoslynMcp, the counterpart of
 ///     <see cref="FileWriter"/>: every read takes a limit, and a file that holds more than it is
 ///     refused with <see cref="FileTooLargeException"/> instead of being read into memory (#230).
@@ -77,14 +92,149 @@ internal static class FileReader
 	/// <summary>
 	///     Opens <paramref name="path"/> to read its lines one at a time (#327, #401), up to
 	///     <see cref="StreamLimit"/> bytes and <see cref="TextLineReader.LineLimit"/> characters a
-	///     line. Decoded as <see cref="ReadLines"/> decodes, which is also how
-	///     <c>roslyn_read_file</c> decodes a file it reads whole: a byte order mark selects the
-	///     encoding, a file without one is UTF-8, and a byte that is not valid becomes U+FFFD.
-	///     Shared like every read whose content comes out (<see cref="ReadSharing"/>).
+	///     line, decoded as <see cref="Decode"/> decodes the whole file (#601): the encoding is
+	///     chosen for the file by one pass over its bytes first (<see cref="StreamedEncodingOf"/>),
+	///     since a decoder that goes a piece at a time cannot know whether the file is legacy, and
+	///     read UTF-8 where a byte pair of a legacy file happened to be UTF-8, so the search of files
+	///     on disk missed a pattern copied from roslyn_read_file. The pass and the read are of one
+	///     open handle, rewound between them: with two opens, a file replaced in between was read
+	///     in the other file's encoding, or past a mark it did not have. A file that cannot be
+	///     rewound (a pipe, a device) is read as <see cref="Utf8OrLegacy"/> without the pass.
+	///     <paramref name="stop"/> is asked between the pass's chunks: it may throw on cancellation,
+	///     and when it answers true the pass ends there, the encoding <see cref="Utf8OrLegacy"/>,
+	///     so a caller with a deadline is not held by the pass. Shared like every read whose content
+	///     comes out (<see cref="ReadSharing"/>).
 	/// </summary>
-	internal static TextLineReader OpenLines(string path) =>
-		new(path, new StreamReader(BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
-	;
+	internal static TextLineReader OpenLines(string path, Func<bool>? stop = null)
+	{
+		var inner = OpenFile(path, FileOptions.SequentialScan, ReadSharing);
+		
+		try {
+			
+			if(inner.CanSeek && inner.Length > StreamLimit)
+				
+				throw new FileTooLargeException(path, StreamLimit);
+			
+			var (encoding, preamble) = inner.CanSeek ? StreamedEncodingOf(inner, stop) : (Utf8OrLegacy, 0);
+			
+			if(inner.CanSeek)
+				inner.Seek(0, SeekOrigin.Begin);
+			
+			var stream = BoundedStream.Over(inner, path, StreamLimit);
+			
+			// The reader takes the mark off itself, once: it skips the preamble of the encoding it is
+			// given whatever it is told about detecting one, and keeps this decoder when the preamble
+			// matches (Utf8OrLegacy's is UTF-8's). Taken off here as well, a U+FEFF that begins the
+			// text was taken for a second mark and lost. Where the pass found no mark (none there, or
+			// a pass stopped before its first chunk), the reader still looks for one.
+			return new(path, new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: preamble == 0));
+		}
+		catch {
+			
+			inner.Dispose();
+			throw;
+		}
+	}
+
+	/// <summary>
+	///     The encoding <see cref="OpenLines"/> reads a file in, and the length of its mark, by
+	///     <see cref="Decode"/>'s rule over one pass of its bytes from where <paramref name="stream"/>
+	///     stands: a mark names it (UTF-8 behind one is read as <see cref="Utf8OrLegacy"/>, which
+	///     reads a mixed file as Decode does); bytes that are no UTF-8 and not
+	///     <see cref="MostlyUtf8"/> are the legacy code page; everything else is
+	///     <see cref="Utf8OrLegacy"/>, UTF-8 for a file that is UTF-8 throughout. A NUL in the first
+	///     chunk ends the pass: the reader's binary probe refuses such a file, and a large binary
+	///     was scanned to the end to be skipped. Past <see cref="StreamLimit"/>, or when
+	///     <paramref name="stop"/> answers true, the pass ends with <see cref="Utf8OrLegacy"/>. A
+	///     double-byte code page is read as Latin-1, as its round trip is not tried here: a known limit.
+	/// </summary>
+	static (Encoding Encoding, int Preamble) StreamedEncodingOf(Stream stream, Func<bool>? stop)
+	{
+		// Rented: a search of files on disk opens thousands, and a buffer each was hundreds of
+		// megabytes of garbage for the pass alone.
+		var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
+		
+		try {
+			
+			return ScanEncoding(stream, stop, buffer);
+		}
+		finally {
+			
+			System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+		}
+	}
+	
+	// The pass of StreamedEncodingOf, over a buffer of at least 64 KB.
+	static (Encoding Encoding, int Preamble) ScanEncoding(Stream stream, Func<bool>? stop, byte[] buffer)
+	{
+		var held      = 0;
+		var first     = true;
+		var sequences = 0;
+		var invalid   = 0;
+		var total     = 0L;
+		
+		while(true) {
+			
+			if(stop?.Invoke() == true)
+				
+				return (Utf8OrLegacy, 0);
+			
+			var read  = stream.ReadAtLeast(buffer.AsSpan(held), buffer.Length - held, throwOnEndOfStream: false);
+			var final = held + read < buffer.Length;
+			var span  = buffer.AsSpan(0, held + read);
+			
+			if((total += read) > StreamLimit)
+				
+				return (Utf8OrLegacy, 0);
+			
+			if(first) {
+				
+				first = false;
+				
+				var marked = WrittenAs(span);
+				var length = marked.GetPreamble().Length;
+				
+				if(length > 0)
+					
+					return (marked is UTF8Encoding ? Utf8OrLegacy : marked, length);
+				
+				if(span[..Math.Min(span.Length, 8192)].Contains((byte) 0))
+					
+					return (Utf8OrLegacy, 0);
+			}
+			
+			while(!span.IsEmpty) {
+				
+				var status = Rune.DecodeFromUtf8(span, out _, out var consumed);
+				
+				// A sequence cut by the end of the buffer is decoded with the next one.
+				if(status == System.Buffers.OperationStatus.NeedMoreData && !final)
+					break;
+				
+				consumed = Math.Max(consumed, 1);
+				
+				if(status != System.Buffers.OperationStatus.Done)
+					invalid += consumed;
+				
+				else if(consumed > 1)
+					sequences++;
+				
+				span = span[consumed..];
+			}
+			
+			if(final)
+				break;
+			
+			span.CopyTo(buffer);
+			held = span.Length;
+		}
+		
+		if(invalid == 0 || sequences > invalid)
+			
+			return (Utf8OrLegacy, 0);
+		
+		return (LegacyCodePage.IsSingleByte ? LegacyCodePage : Encoding.Latin1, 0);
+	}
 	
 	/// <summary>
 	///     Opens <paramref name="path"/> for a read with no limit, shared like every other read
@@ -273,19 +423,211 @@ internal static class FileReader
 		return rest.ToArray();
 	}
 	
-	internal static string ReadAllText(string path, long maxBytes)
+	internal static string ReadAllText(string path, long maxBytes) => Decode(ReadAllBytes(path, maxBytes)).Text;
+	
+	/// <summary>
+	///     A file's text and the encoding to write it back in, from one read, for an edit (#601):
+	///     <see cref="Decode"/>'s answer for the file's bytes.
+	/// </summary>
+	internal static (string Text, Encoding Encoding) ReadForEdit(string path, long maxBytes) => ForEdit(path, Decode(ReadAllBytes(path, maxBytes)));
+	
+	/// <inheritdoc cref="ReadForEdit"/>
+	internal static async Task<(string Text, Encoding Encoding)> ReadForEditAsync(string path, long maxBytes) => ForEdit(path, Decode(await ReadAllBytesAsync(path, maxBytes)));
+	
+	// A file of no one encoding cannot be written back as it was: an edit of it is refused.
+	static (string Text, Encoding Encoding) ForEdit(string path, (string Text, Encoding? Encoding) decoded) =>
+		(decoded.Text, decoded.Encoding ?? throw new MixedEncodingException(path))
+	;
+	
+	/// <summary>
+	///     The text of a file's bytes and the encoding it is written back in (#601), one rule for
+	///     every read that decodes a whole file and every edit that writes one back:
+	///     <list type="bullet">
+	///         <item>a byte order mark names the encoding (UTF-8, UTF-16, UTF-32, either byte
+	///         order), and the file is written back with the mark;</item>
+	///         <item>bytes without a mark that are valid UTF-8 are UTF-8, written back without one;</item>
+	///         <item>other bytes without a mark are a legacy code page, written back in it,
+	///         without a mark:
+	///         <see cref="LegacyCodePage"/> when its decoding gives back the same bytes, else
+	///         Latin-1, which gives back any bytes;</item>
+	///         <item>bytes that are UTF-8 in the main, with some that are no UTF-8
+	///         (<see cref="MostlyUtf8"/>), are of no one encoding: read as <see cref="Utf8OrLegacy"/> reads them, a piece at a time, and of no
+	///         encoding to write back in (null), so an edit of such a file is refused
+	///         (<see cref="MixedEncodingException"/>). Read whole as a legacy code page, its UTF-8
+	///         characters, line separators included, were mangled.</item>
+	///     </list>
+	///     Such files are common in older repositories. Read as UTF-8, every character outside
+	///     ASCII became U+FFFD, and an edit wrote that back into lines it was not asked to touch;
+	///     the edit tools wrote every file as UTF-8 without a mark, so an edit also took the mark off
+	///     a file that had one and turned a UTF-16 file into UTF-8.
+	/// </summary>
+	internal static (string Text, Encoding? Encoding) Decode(byte[] bytes)
 	{
-		using var reader = OpenText(path, maxBytes, FileOptions.None);
+		var encoding = WrittenAs(bytes);
+		var preamble = encoding.GetPreamble().Length;
 		
-		return reader.ReadToEnd();
+		// A UTF-8 mark over bytes that are not all UTF-8: a file saved with the mark, into which a
+		// tool of another code page wrote a line. As mixed as one without the mark.
+		if(preamble > 0 && encoding is UTF8Encoding && !System.Text.Unicode.Utf8.IsValid(bytes.AsSpan(preamble)))
+			
+			return (Utf8OrLegacy.GetString(bytes, preamble, bytes.Length - preamble), null);
+		
+		// A UTF-16 or UTF-32 mark over bytes that are not valid in it (a lone surrogate) decodes
+		// them as U+FFFD, which an edit wrote back into a part of the file it did not touch: of no
+		// one encoding either, read leniently and refused by an edit.
+		if(preamble > 0 && encoding is not UTF8Encoding && !RoundTrips(encoding, bytes[preamble..]))
+			
+			return (encoding.GetString(bytes, preamble, bytes.Length - preamble), null);
+		
+		if(preamble > 0 || System.Text.Unicode.Utf8.IsValid(bytes))
+			
+			return (encoding.GetString(bytes, preamble, bytes.Length - preamble), encoding);
+		
+		// A double-byte code page (Shift-JIS, GBK, Big5, Korean) makes byte pairs that are valid
+		// UTF-8 by chance, so a file of it would look mixed: its own round trip is tried first.
+		if(!LegacyCodePage.IsSingleByte && RoundTrips(LegacyCodePage, bytes))
+			
+			return (LegacyCodePage.GetString(bytes), LegacyCodePage);
+		
+		if(MostlyUtf8(bytes))
+			
+			return (Utf8OrLegacy.GetString(bytes), null);
+		
+		var legacy = LegacyFor(bytes);
+		
+		return (legacy.GetString(bytes), legacy);
 	}
 	
-	internal static async Task<string> ReadAllTextAsync(string path, long maxBytes)
+	// Whether the bytes are UTF-8 in the main, with some that are not: more valid UTF-8 sequences
+	// of more than one byte than bytes that are no UTF-8. A UTF-8 file into which a tool of
+	// another code page wrote a line is so. A legacy file is not, though its byte pairs are
+	// valid UTF-8 now and then by chance ('Рё' in Windows-1251 is D0 B8): one such pair made
+	// a Cyrillic file look mixed, and every edit of it was refused.
+	static bool MostlyUtf8(ReadOnlySpan<byte> bytes)
 	{
-		using var reader = OpenText(path, maxBytes, FileOptions.Asynchronous);
+		var sequences = 0;
+		var invalid   = 0;
 		
-		return await reader.ReadToEndAsync();
+		while(!bytes.IsEmpty) {
+			
+			var status = Rune.DecodeFromUtf8(bytes, out _, out var consumed);
+			
+			consumed = Math.Max(consumed, 1);
+			
+			if(status != System.Buffers.OperationStatus.Done)
+				invalid += consumed;
+			
+			else if(consumed > 1)
+				sequences++;
+			
+			bytes = bytes[consumed..];
+		}
+		
+		return sequences > invalid;
 	}
+	
+	// The legacy code page when it gives the bytes back as they are, else Latin-1, which maps
+	// every byte to a character and back: a file is never changed by being read and written.
+	static Encoding LegacyFor(byte[] bytes) => RoundTrips(LegacyCodePage, bytes) ? LegacyCodePage : Encoding.Latin1;
+
+	// Whether the bytes decode in the encoding to a text it encodes back into the same bytes.
+	static bool RoundTrips(Encoding encoding, byte[] bytes) => encoding.GetBytes(encoding.GetString(bytes)).AsSpan().SequenceEqual(bytes);
+	
+	/// <summary>
+	///     The code page a file without a mark that is not UTF-8 is read in: the system's ANSI code
+	///     page on Windows, which the compiler and Roslyn's own reads take for such a file, else
+	///     Windows-1252, the one such files most often are in. Never UTF-8, which is no legacy page.
+	/// </summary>
+	internal static readonly Encoding LegacyCodePage =
+		CodePagesEncodingProvider.Instance.GetEncoding(0) is { CodePage: not 65001 } ansi
+			? ansi
+			: CodePagesEncodingProvider.Instance.GetEncoding(1252)!
+	;
+	
+	/// <summary>
+	///     UTF-8 for a read that decodes a file a piece at a time (<see cref="OpenLines"/>,
+	///     <see cref="ReadLines"/>), which cannot know before its end whether the file is valid
+	///     UTF-8: a byte that is not valid becomes its character in <see cref="LegacyCodePage"/>,
+	///     not U+FFFD, so a line of a legacy file reads as <see cref="Decode"/> reads it.
+	/// </summary>
+	internal static readonly Encoding Utf8OrLegacy = Encoding.GetEncoding("utf-8", EncoderFallback.ReplacementFallback, new LegacyByteFallback());
+	
+	/// <summary>
+	///     A file read into the workspace (a flush, an invalidation, an AdhocWorkspace's source): its
+	///     bytes as <see cref="Decode"/> decodes them, so the workspace holds what the edit tools
+	///     read and write. Read with the encoding the caller's text loader would have guessed, a
+	///     legacy file an edit had just written came back into the workspace as U+FFFD.
+	/// </summary>
+	internal static Microsoft.CodeAnalysis.Text.SourceText TextOf(Stream stream)
+	{
+		using var buffer = new MemoryStream();
+		
+		stream.CopyTo(buffer);
+		
+		var (text, encoding) = Decode(buffer.ToArray());
+		
+		return Microsoft.CodeAnalysis.Text.SourceText.From(text, encoding ?? FileWriter.Utf8NoBom);
+	}
+	
+	/// <summary>The encoding a byte order mark at the start of <paramref name="head"/> names, with the mark; UTF-8 without one where there is none.</summary>
+	internal static Encoding WrittenAs(ReadOnlySpan<byte> head) => head switch {
+		
+		[0xEF, 0xBB, 0xBF, ..]       => new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
+		// Before UTF-16 little-endian, whose mark is the first half of this one.
+		[0xFF, 0xFE, 0x00, 0x00, ..] => new UTF32Encoding(bigEndian: false, byteOrderMark: true),
+		[0xFF, 0xFE, ..]             => new UnicodeEncoding(bigEndian: false, byteOrderMark: true),
+		[0xFE, 0xFF, ..]             => new UnicodeEncoding(bigEndian: true, byteOrderMark: true),
+		[0x00, 0x00, 0xFE, 0xFF, ..] => new UTF32Encoding(bigEndian: true, byteOrderMark: true),
+		_                            => FileWriter.Utf8NoBom,
+	};
+	
+	// One byte that is not valid UTF-8, decoded in the legacy code page.
+	sealed class LegacyByteFallback : DecoderFallback
+	{
+		public override int MaxCharCount => 4;
+		
+		public override DecoderFallbackBuffer CreateFallbackBuffer() => new Buffer();
+		
+		sealed class Buffer : DecoderFallbackBuffer
+		{
+			string chars = "";
+			int    next;
+			
+			public override int Remaining => chars.Length - next;
+			
+			public override bool Fallback(byte[] bytesUnknown, int index)
+			{
+				// One run of bytes at a time: a double-byte code page's pair can be cut in two
+				// here, so such a page is read as Latin-1, byte for byte. A known limit of the reads
+				// a piece at a time; a whole-file read (Decode) reads it in its code page.
+				chars = (LegacyCodePage.IsSingleByte ? LegacyCodePage : Encoding.Latin1).GetString(bytesUnknown);
+				next  = 0;
+				
+				return chars.Length > 0;
+			}
+			
+			public override char GetNextChar() => next < chars.Length ? chars[next++] : '\0';
+			
+			public override bool MovePrevious()
+			{
+				if(next == 0)
+					return false;
+				
+				next--;
+				
+				return true;
+			}
+			
+			public override void Reset()
+			{
+				chars = "";
+				next  = 0;
+			}
+		}
+	}
+	
+
+	internal static async Task<string> ReadAllTextAsync(string path, long maxBytes) => Decode(await ReadAllBytesAsync(path, maxBytes)).Text;
 	
 	internal static string[] ReadAllLines(string path, long maxBytes) => [..ReadLines(path, maxBytes)];
 	
@@ -313,7 +655,7 @@ internal static class FileReader
 	};
 	
 	static StreamReader OpenText(string path, long maxBytes, FileOptions options) =>
-		new(BoundedStream.Open(path, maxBytes, options, ReadSharing), Encoding.UTF8, detectEncodingFromByteOrderMarks: true)
+		new(BoundedStream.Open(path, maxBytes, options, ReadSharing), Utf8OrLegacy, detectEncodingFromByteOrderMarks: true)
 	;
 	
 	/// <summary>
@@ -347,6 +689,9 @@ internal static class FileReader
 			
 			return OpenStreaming(path, maxBytes, options, sharing);
 		}
+		
+		/// <summary>A file already open, read from where it stands and counted from there.</summary>
+		internal static BoundedStream Over(FileStream inner, string path, long maxBytes) => new(inner, path, maxBytes);
 		
 		/// <summary>
 		///     <see cref="Open"/> for a reader that never holds the file whole, whose limit may

@@ -62,6 +62,48 @@ internal static class FileWriter
         WriteWithRetryAsync(() => File.WriteAllTextAsync(path, content, Utf8NoBom), path)
 ;
 
+    // In the encoding a file had (#601): File.WriteAllTextAsync writes the encoding's preamble,
+    // so a file read with a byte order mark is written with it.
+    internal static Task WriteAllTextAsync(string path, string content, Encoding encoding) =>
+        WriteWithRetryAsync(() => File.WriteAllTextAsync(path, content, encoding), path)
+;
+
+    /// <summary>
+    ///     The bytes a file holds when <paramref name="text"/> is written in
+    ///     <paramref name="encoding"/>: its preamble, then the text. <see cref="Encoding.GetBytes(string)"/>
+    ///     leaves the preamble out, and a backup's hash of what is written, or a write of the bytes
+    ///     themselves, must be of what lands on disk (#601).
+    /// </summary>
+    internal static byte[] Encode(string text, Encoding encoding) => [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
+
+    /// <summary>
+    ///     <see cref="Encode"/>, refusing a character <paramref name="encoding"/> has no bytes for
+    ///     (#601): a legacy code page has no '→' and no CJK, and its encoder writes '?' for one
+    ///     without a word, so an edit reported success while the file held what the agent did not
+    ///     write. <paramref name="character"/> is the first such character.
+    /// </summary>
+    internal static bool TryEncode(string text, Encoding encoding, out byte[] bytes, out string? character)
+    {
+        var strict = (Encoding) encoding.Clone();
+
+        strict.EncoderFallback = EncoderFallback.ExceptionFallback;
+
+        try {
+
+            bytes     = [.. encoding.GetPreamble(), .. strict.GetBytes(text)];
+            character = null;
+
+            return true;
+        }
+        catch(EncoderFallbackException ex) {
+
+            bytes     = [];
+            character = ex.CharUnknown != '\0' ? ex.CharUnknown.ToString() : $"{ex.CharUnknownHigh}{ex.CharUnknownLow}";
+
+            return false;
+        }
+    }
+
     internal static Task WriteAllBytesAsync(string path, byte[] bytes) =>
         WriteWithRetryAsync(() => File.WriteAllBytesAsync(path, bytes), path)
 ;

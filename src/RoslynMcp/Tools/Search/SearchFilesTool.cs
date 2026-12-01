@@ -278,7 +278,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						if(IsCSharpSourcePath(fullPath)) {
 							
 							var bytes  = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit);
-							var onDisk = SourceText.From(bytes, bytes.Length);
+							var (diskText, diskEncoding) = FileReader.Decode(bytes);
+							var onDisk = SourceText.From(diskText, diskEncoding);
 							
 							await SearchSourceAsync(fullPath, onDisk, token => Task.FromResult<SyntaxNode?>(CSharpSyntaxTree.ParseText(onDisk, DiskParseOptions, cancellationToken: token).GetRoot(token)));
 							
@@ -304,7 +305,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						continue;
 					}
 					
-					using var reader = FileReader.OpenLines(fullPath);
+					using var reader = FileReader.OpenLines(fullPath, () => { cancellationToken.ThrowIfCancellationRequested(); return false; });
 					
 					if(reader.LooksBinary()) {
 						

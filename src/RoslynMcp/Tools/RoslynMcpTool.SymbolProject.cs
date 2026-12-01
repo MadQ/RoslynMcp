@@ -324,7 +324,8 @@ internal abstract partial class RoslynMcpTool
 				
 				try {
 					
-					using var reader = FileReader.OpenLines(file);
+					// The encoding pass of a large file is held to the budget and the call's token too.
+					using var reader = FileReader.OpenLines(file, () => { cancellationToken.ThrowIfCancellationRequested(); return OutOfTime(); });
 					
 					if(reader.LooksBinary())
 						continue;

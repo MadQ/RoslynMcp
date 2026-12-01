@@ -57,6 +57,7 @@ static class HarnessGroups
 		Group("Member Listings",                           g => MemberListingTests.Build(g.Ctx)),
 		Group("Worktree Boundaries",                       g => WorktreeBoundaryTests.Build(g.Ctx)),
 		Group("Multi Edit",                                g => MultiEditTests.Build(g.Ctx)),
+		Group("Edit Encodings",                            g => EditEncodingTests.Build(g.Ctx)),
 		Group("Doc Comment Splits",                        g => DocAttachmentTests.Build(g.Ctx)),
 		AsyncGroup("Reload Flagging",                      g => ReloadFlaggingTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Load Health",                          g => LoadHealthTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),

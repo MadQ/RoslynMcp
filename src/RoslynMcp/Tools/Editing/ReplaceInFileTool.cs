@@ -118,10 +118,11 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			return scope.Error(new ErrorResult($"Invalid regex pattern: {ex.Message}"));
 		}
 		
-		string originalContent;
+		string   originalContent;
+		Encoding encoding;
 		
 		try {
-			originalContent = FileReader.ReadAllText(fullPath, FileReader.DocumentLimit);
+			(originalContent, encoding) = FileReader.ReadForEdit(fullPath, FileReader.DocumentLimit);
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			return scope.Error(ReadFailure(ex));
@@ -176,11 +177,16 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			modeCaution = modeCaution is null ? allowed : $"{modeCaution} {allowed}";
 		}
 		
+		// Written in the encoding the file had, byte order mark included (#601); before the dry-run
+		// exit, so that a dry run's verdict is the write's.
+		if(!FileWriter.TryEncode(newContent, encoding, out var newBytes, out var unencodable))
+			
+			return scope.Failed("character not in the file's encoding", Unencodable(filePath, unencodable!, encoding));
+		
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new ReplaceInFileResult(false, plan.MatchCount, plan.ChangedLines, Message: $"Dry run: {plan.MatchCount} replacement(s) would be made.") { Caution = modeCaution });
 		
-		var newBytes = FileWriter.Utf8NoBom.GetBytes(newContent);
 		
 		var (backupToken, backupErr) = await SaveBackupsAsync(
 			backups, fullPath, projectPath, "roslyn_replace_in_file", newBytes);
@@ -191,7 +197,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		
 		try {
 			
-			await workspace.ApplyTextChange(projectPath, fullPath, SourceText.From(newContent, FileWriter.Utf8NoBom));
+			await workspace.ApplyTextChange(projectPath, fullPath, SourceText.From(newContent, encoding));
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			return scope.Error(NamingBackup(new ErrorResult($"Write failed — '{filePath}' may be in an inconsistent state: {ex.Message}.", BackupRecoveryHint(filePath)), backupToken));

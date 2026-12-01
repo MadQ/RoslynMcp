@@ -104,20 +104,50 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			return scope.Error(solutionError);
 		var docIds   = solution.GetDocumentIdsWithFilePath(fullPath);
 		
+		// The file is written back in the encoding it has, byte order mark included (#601).
+		Encoding encoding;
+		
 		if(docIds.Length > 0) {
 			
 			var doc = solution.GetDocument(docIds[0])!;
 			sourceText = await doc.GetTextAsync(cancellationToken);
 			syntaxTree = (await doc.GetSyntaxTreeAsync(cancellationToken))!;
+			
+			// The encoding is the file's, by the rule every read and edit shares (FileReader.Decode).
+			// A document whose file is gone from disk, with no reload yet, is written back as the
+			// workspace holds it, as it was before.
+			try {
+				
+				var (onDisk, diskEncoding) = await FileReader.ReadForEditAsync(fullPath, FileReader.DocumentLimit);
+				
+				encoding = diskEncoding;
+				
+				// A file of a legacy code page is taken as the edit tools read it. Roslyn reads one
+				// in the system's code page on Windows, as Decode does, but as UTF-8 elsewhere, and
+				// its text there holds U+FFFD for every character outside ASCII: an edit of that text
+				// wrote them back into lines it was not asked to touch.
+				if(encoding.CodePage is not (65001 or 1200 or 1201 or 12000 or 12001) && !sourceText.ContentEquals(SourceText.From(onDisk, encoding))) {
+					
+					sourceText = SourceText.From(onDisk, encoding);
+					syntaxTree = CSharpSyntaxTree.ParseText(sourceText, (CSharpParseOptions?) doc.Project.ParseOptions, fullPath, cancellationToken);
+				}
+			}
+			catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) {
+				encoding = sourceText.Encoding ?? FileWriter.Utf8NoBom;
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+				return scope.Error(ReadFailure(ex));
+			}
 		}
 		
 		else {
 			
 			try {
 				
-				var bytes = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit, cancellationToken);
+				var (text, textEncoding) = await FileReader.ReadForEditAsync(fullPath, FileReader.DocumentLimit);
 				
-				sourceText = SourceText.From(bytes, bytes.Length, FileWriter.Utf8NoBom);
+				encoding   = textEncoding;
+				sourceText = SourceText.From(text, encoding);
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 				return scope.Error(ReadFailure(ex));
@@ -138,7 +168,6 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 				: scope.Outcome(stop.Detail, stop.Answer)
 			;
 		
-		var newRoot = plan.NewRoot!;
 		var newText = plan.NewText!;
 		
 		// Whether the edit separated a doc comment or attributes from their declaration (#578): a
@@ -146,11 +175,16 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		var detached = DocAttachment.Check(syntaxTree, plan.Changes, new bool[plan.Changes.Length]).Caution;
 		var caution  = detached is null ? plan.Caution : plan.Caution is null ? detached : $"{plan.Caution} {detached}";
 		
+		// A file of a legacy code page keeps it (#601): a character it cannot hold refuses the
+		// edit, before the dry-run exit, so that a dry run's verdict is the write's.
+		if(!FileWriter.TryEncode(newText, encoding, out var newBytes, out var unencodable))
+			
+			return scope.Failed("character not in the file's encoding", Unencodable(filePath, unencodable!, encoding));
+		
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.", SyntaxValid: true) { Caution = caution });
 		
-		var newBytes = FileWriter.Utf8NoBom.GetBytes(newText);
 		
 		var (backupToken, backupErr) = await SaveBackupsAsync(
 			backups, fullPath, projectPath, "roslyn_replace_in_code", newBytes);
@@ -164,7 +198,9 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		// for untracked files (e.g. AdhocWorkspace or files outside the project).
 		if(docIds.Length > 0) {
 			
-			var newDoc      = solution.GetDocument(docIds[0])!.WithSyntaxRoot(newRoot);
+			// As text in the file's encoding, not as a syntax root: the text a root gives takes its
+			// encoding from the tree, which is the document's as it was loaded, not the file's now.
+			var newDoc      = solution.GetDocument(docIds[0])!.WithText(SourceText.From(newText, encoding));
 			var newSolution = newDoc.Project.Solution;
 			
 			if(!TryApplyEdit(projectPath, newSolution, out var applyError))
@@ -180,7 +216,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			try {
 				
 				await workspace.WriteAndInvalidate(projectPath, fullPath,
-					() => FileWriter.WriteAllTextAsync(fullPath, newText));
+					() => FileWriter.WriteAllTextAsync(fullPath, newText, encoding));
 				
 				if(CheckForTruncation(filePath, fullPath, newText.Length) is { } truncErr)
 					

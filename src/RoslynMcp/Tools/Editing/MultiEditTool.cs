@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -52,6 +53,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// batch resolves every file before it writes one, so each write puts its own back.
 		public string? Landed { get; init; }
 		public required string Content     { get; init; }
+		
+		// The encoding the file is written back in, byte order mark included (#601).
+		public required Encoding Encoding  { get; init; }
 		
 		// Of a C# file only.
 		public SourceText? Text { get; init; }
@@ -158,10 +162,11 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			// them is resolved against.
 			if(!files.TryGetValue(physical, out var file)) {
 				
-				string content;
+				string   content;
+				Encoding encoding;
 				
 				try {
-					content = FileReader.ReadAllText(fullPath, FileReader.DocumentLimit);
+					(content, encoding) = FileReader.ReadForEdit(fullPath, FileReader.DocumentLimit);
 				}
 				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 					
@@ -183,6 +188,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					ProjectPath = fileProject,
 					Landed      = CallLanding.Current?.Solution,
 					Content     = content,
+					Encoding    = encoding,
 					Text        = text,
 					Tree        = text is null ? null : CSharpSyntaxTree.ParseText(text, ParseOptionsOf(fileProject, fullPath, physical), fullPath),
 				};
@@ -285,6 +291,22 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				broken.Add(new(file.Relative, ChangedLines(file)) { State = "not_written", Error = $"The batch would add {quoted}" });
 		}
 		
+		// A file of a legacy code page keeps it (#601): one that cannot hold a character the batch
+		// writes is named, and nothing is written.
+		var unwritable = new List<MultiEditFile>();
+		
+		foreach(var file in files.Values)
+			if(!FileWriter.TryEncode(file.NewContent, file.Encoding, out _, out var character))
+				unwritable.Add(new(file.Relative, ChangedLines(file)) { State = "not_written", Error = Unencodable(file.Relative, character!, file.Encoding).Error });
+		
+		if(unwritable.Count > 0)
+			
+			return scope.Failed("character not in the file's encoding", new MultiEditResult(false, edits.Length, outcomes, [..unwritable],
+				$"Nothing was written: {unwritable.Count} file(s) cannot hold a character the batch writes, named in files[].")
+			{
+				Hint = "Write the character another way (an escape in a string literal, an entity in markup), or save the file as UTF-8 first; the edit tools keep a file in the code page it is in.",
+			});
+		
 		if(broken.Count > 0)
 			
 			return scope.Failed("would add syntax errors", new MultiEditResult(false, edits.Length, outcomes, [..broken],
@@ -310,7 +332,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// changed nothing.
 		foreach(var file in files.Values) {
 			
-			var (token, backupError) = await SaveBackupsAsync(backups, file.FullPath, file.ProjectPath, "roslyn_multi_edit", FileWriter.Utf8NoBom.GetBytes(file.NewContent));
+			var (token, backupError) = await SaveBackupsAsync(backups, file.FullPath, file.ProjectPath, "roslyn_multi_edit", FileWriter.Encode(file.NewContent, file.Encoding));
 			
 			if(backupError is not null)
 				
@@ -338,9 +360,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			try {
 				
-				await workspace.ApplyTextChange(file.ProjectPath, file.FullPath, SourceText.From(file.NewContent, FileWriter.Utf8NoBom));
+				await workspace.ApplyTextChange(file.ProjectPath, file.FullPath, SourceText.From(file.NewContent, file.Encoding));
 				
-				if(await TryRecoverTruncation(file.Relative, file.FullPath, file.ProjectPath, FileWriter.Utf8NoBom.GetBytes(file.NewContent)) is { } truncated)
+				if(await TryRecoverTruncation(file.Relative, file.FullPath, file.ProjectPath, FileWriter.Encode(file.NewContent, file.Encoding)) is { } truncated)
 					writeError = truncated.Error ?? "The file was truncated by the write.";
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException) {

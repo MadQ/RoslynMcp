@@ -164,7 +164,7 @@ internal sealed partial class WorkspaceManager
 		{
 			using var stream = FileReader.OpenUnbounded(path);
 			
-			var text     = SourceText.From(stream, FileWriter.Utf8NoBom);
+			var text     = FileReader.TextOf(stream);
 			var solution = adhocWorkspace.CurrentSolution;
 			var existing = solution.GetDocumentIdsWithFilePath(path).FirstOrDefault(id => solution.GetAnalyzerConfigDocument(id) is not null);
 			
@@ -222,7 +222,7 @@ internal sealed partial class WorkspaceManager
 			
 			using var stream = FileReader.OpenUnbounded(path);
 			
-			var text = SourceText.From(stream, FileWriter.Utf8NoBom);
+			var text = FileReader.TextOf(stream);
 			var name = Path.GetRelativePath(rootPath, path)
 			;
 			

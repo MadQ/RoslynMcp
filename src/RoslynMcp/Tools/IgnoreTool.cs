@@ -356,7 +356,8 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			
 			return new IgnoreRefusal("config_outside_workspace", $"'{configPath}' is not a path the workspace allows. Nothing was written.", null);
 		
-		string? original = null;
+		string?  original = null;
+		System.Text.Encoding encoding = FileWriter.Utf8NoBom;
 		
 		try {
 			
@@ -368,8 +369,11 @@ internal sealed class IgnoreTool : RoslynMcpTool
 				
 				return new IgnoreRefusal("config_is_link", $"{ProjectConfig.FileName} in the workspace root is a symbolic link or another reparse point. The server does not read such a file, and does not write through it. Nothing was written.", null);
 			
-			if(info.Exists)
-				original = await FileReader.ReadAllTextAsync(configPath, ProjectConfig.MaxFileSize);
+			if(info.Exists) {
+				
+				// The file is written back in its own encoding, byte order mark included (#601).
+				(original, encoding) = await FileReader.ReadForEditAsync(configPath, ProjectConfig.MaxFileSize);
+			}
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			
@@ -466,7 +470,11 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		if(original?.Contains("\r\n") ?? OperatingSystem.IsWindows())
 			output = output.Replace("\n", "\r\n");
 		
-		var bytes = FileWriter.Utf8NoBom.GetBytes(output);
+		// A config in a legacy code page keeps it (#601): an entry it cannot hold refuses the change,
+		// where the encoder wrote '?' into the committed file.
+		if(!FileWriter.TryEncode(output, encoding, out var bytes, out var unencodable))
+			
+			return Unencodable(fileLabel, unencodable!, encoding);
 		
 		var (backupToken, backupError) = await SaveBackupsAsync(
 			backups, configPath, projectPath, "roslyn_ignore", bytes,
