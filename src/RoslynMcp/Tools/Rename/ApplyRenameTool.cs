@@ -22,17 +22,19 @@ internal sealed class ApplyRenameTool : RoslynMcpTool
 	[Description(
 		"Commits or cancels a rename previewed by roslyn_preview_rename — always call that tool first to obtain a token. " +
 		"This is step 2 of a two-step rename workflow; calling this without a valid token will fail. " +
-		"Pass approval 'y' to apply once, 'session' to apply and auto-approve the same symbol for all future renames this session, " +
-		"or 'n' to cancel without writing any files. " +
+		"Pass approval 'y' to apply, 'session' to apply and remember the symbol under its old name and containing type for this session, " +
+		"or 'n' to cancel without writing any files. A remembered symbol is never renamed automatically: a later roslyn_preview_rename " +
+		"of a symbol with that same name and containing type only says 'Pre-confirmed', and still needs this tool and a token. " +
 		"Tokens are single-use — once consumed or rejected, run roslyn_preview_rename again if another rename is needed. " +
 		"On success, writes all changed files to disk via a crash-safe, TOCTOU-guarded physical apply and reports a " +
-		"per-file files[] breakdown (state, error, recovery guidance) alongside the file/deletion/rename counts. " +
+		"per-file files[] breakdown (state, and an error and recovery guidance where a file did not reach its intended state, " +
+		"or was created or deleted) alongside the file/deletion/rename counts; how to undo a successful apply is in the answer's hint. " +
 		"When the renamed symbol is a type whose file name matches the type name, the old file is also renamed on disk " +
 		"after its content is confirmed written — a case-only rename (e.g. Foo.cs → foo.cs) uses a two-step move. " +
 		"projectPath may be omitted: the token knows the workspace its preview was made in. When given, it must resolve to that same workspace; a mismatch fails with a structured error.")]
 	public async Task<ApplyRenameResult> ApplyRename(
 		[Description("The confirmation token returned by roslyn_preview_rename. Tokens are single-use — they expire after being applied or rejected.")] string token,
-		[Description("'y' to apply this rename once; 'session' to apply and auto-approve the same symbol for all future renames in this session; 'n' to cancel without writing any files.")] string approval,
+		[Description("'y' to apply this rename; 'session' to apply it and mark later previews of a symbol with the same old name and containing type as pre-confirmed (nothing is applied without a call here); 'n' to cancel without writing any files.")] string approval,
 		CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null
 	)
@@ -246,7 +248,7 @@ internal sealed class ApplyRenameTool : RoslynMcpTool
 				}
 			}
 			
-			var sessionNote = forSession ? " Symbol approved for the remainder of this session." : string.Empty;
+			var sessionNote = forSession ? " Later previews of this symbol under its old name will say 'Pre-confirmed'; each still needs its own apply." : string.Empty;
 			
 			return scope.Outcome($"{report.FilesWritten} file(s) written, {report.FilesDeleted} deleted", new ApplyRenameResult(
 				$"Rename applied.{sessionNote} Files written to disk.",

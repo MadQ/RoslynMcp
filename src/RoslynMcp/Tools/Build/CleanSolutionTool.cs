@@ -10,9 +10,10 @@ public CleanSolutionTool(WorkspaceResolver workspace, FileLogger logger, Paginat
 
 [McpServerTool(Name = "roslyn_clean_solution", Title = "Clean Solution", OpenWorld = false, Idempotent = true, Destructive = true)]
 [Description(
-"Removes all build artifacts (bin/ and obj/ directories) - source files are never touched. " +
+"Runs 'dotnet clean', which deletes the outputs the last build recorded for the configuration (its files under bin/ and obj/); " +
+"the bin/ and obj/ directories themselves, restore output such as project.assets.json, and files no build recorded stay. Source files are never touched. " +
 "Use when the build is in a bad state, producing stale artifacts, or before a full rebuild from scratch. " +
-"Safe to run at any time; only compiled output is deleted. " +
+"Safe to run at any time; only build output is deleted. " +
 "To rebuild after cleaning, use roslyn_build_project. " +
 "For package restore only, use roslyn_restore_packages. " +
 "Omit projectPath to clean the whole default solution in one run rather than one call per project; " +
@@ -56,7 +57,7 @@ return scope.Failed(ex.Message, new CleanResult(false, ex.Message, ex.InnerExcep
 
 var success = exitCode == 0;
 var message = success
-? "Solution cleaned successfully. All build artifacts removed."
+? "Solution cleaned successfully. The outputs the build recorded were removed."
 : $"Clean failed with exit code {exitCode}."
 ;
 

@@ -542,6 +542,26 @@ static class EditingTests
 						&& candidates[4]?["line"]?.GetValue<int>() == 8
 						&& candidates[4]?["column"]?.GetValue<int>() == 26)),
 			
+			// syntax_valid used to be true on every answer, also where nothing was parsed: a miss said
+			// the syntax was valid without having looked. It is now present only where the file as the
+			// edit leaves it was parsed. The miss is the same position as the test above.
+			new("roslyn_replace_in_code: an answer that parsed nothing has no syntax_valid",
+				() => ctx.RunTestAsync(
+					"roslyn_replace_in_code",
+					new { filePath = "pick_all.cs", nodeKind = "IfStatement", line = 8, column = 4, replacement = "if(a == 4) { }", dryRun = true, projectPath = fx.Csproj },
+					data => data?["change_count"]?.GetValue<int>() == 0
+						&& data?.AsObject().ContainsKey("syntax_valid") == false)),
+			
+			// The other half: a dry run that found its node did parse the result, and says so, so the
+			// test above cannot pass by syntax_valid having been dropped altogether.
+			new("roslyn_replace_in_code: a dry run that parsed the result says syntax_valid",
+				() => ctx.RunTestAsync(
+					"roslyn_replace_in_code",
+					new { filePath = "pick_all.cs", nodeKind = "IfStatement", textPattern = "a == 2", line = 6, replacement = "if(a == 2) { }", dryRun = true, projectPath = fx.Csproj },
+					data => data?["change_count"]?.GetValue<int>() == 1
+						&& data?["syntax_valid"]?.GetValue<bool>() == true)),
+			
+
 			// Telling an agent that already passed a position to pass one would loop forever.
 			new("roslyn_replace_in_code: nodes sharing a start get advice other than a position",
 				() => ctx.RunTestAsync(

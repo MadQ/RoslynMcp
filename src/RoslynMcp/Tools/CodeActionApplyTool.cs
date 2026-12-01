@@ -49,7 +49,9 @@ internal abstract class CodeActionApplyTool : RoslynMcpTool
 			if(!approvals.Reject(token, names.Workflow))
 				return Fail("token unavailable", $"Token '{token}' was not found, was consumed, or is already being applied.");
 			
-			return Fail("rejected", $"{noun} rejected. No files were changed.");
+			// A rejection is what the caller asked for, not a failure: answered as roslyn_apply_rename
+			// and roslyn_apply_signature_change answer it, with no error and an outcome in the log.
+			return new ApplyOutcome(true, "cancelled", new ApplyCodeActionResult($"{noun} cancelled. No files were changed.", null, null));
 		}
 		
 		if(!approval.Equals("y", StringComparison.OrdinalIgnoreCase))

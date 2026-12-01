@@ -322,7 +322,10 @@ internal static class CodeRefactoringTests
 			var (gone, goneText) = await Apply(fx.Csproj!, token);
 			var after = await File.ReadAllTextAsync(fx.PathOf("Invert.cs"));
 			var pass = wrongTool?["error"]?.GetValue<string>() == "token unavailable"
-				&& rejected?["error"]?.GetValue<string>() == "rejected"
+				// 'n' is an outcome, as it is for roslyn_apply_rename: no error, a cancelled message.
+				&& rejected is not null
+				&& rejected["error"] is null
+				&& rejected["message"]?.GetValue<string>().Contains("cancelled") == true
 				&& gone?["error"]?.GetValue<string>() == "token unavailable"
 				&& before == after;
 			

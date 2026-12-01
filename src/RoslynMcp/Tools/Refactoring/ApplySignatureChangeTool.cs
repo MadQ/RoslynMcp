@@ -22,16 +22,17 @@ internal sealed class ApplySignatureChangeTool : RoslynMcpTool
 	[Description(
 		"Commits or cancels a signature change previewed by roslyn_change_signature — always call that tool first to obtain a token. " +
 		"This is step 2 of a two-step signature-change workflow; calling this without a valid token will fail. " +
-		"Pass approval 'y' to apply once, 'session' to apply and auto-approve the same method for all future changes this session, " +
-		"or 'n' to cancel without writing any files. " +
+		"Pass approval 'y' to apply, or 'n' to cancel without writing any files. 'session' is accepted and applies like 'y': " +
+		"a signature change is never pre-approved, so every change is previewed and applied with its own token. " +
 		"Tokens are single-use — once consumed or rejected, run roslyn_change_signature again if another change is needed. " +
-		"On success, writes all changed files to disk — including the new overload and any updated call sites — via a " +
-		"crash-safe, TOCTOU-guarded physical apply, and reports a per-file files[] breakdown (state, error, recovery " +
-		"guidance) alongside the file count. " +
+		"On success, writes the changed file — the method with its new parameters and the forwarding overload beside it; " +
+		"call sites are not changed — via a crash-safe, TOCTOU-guarded physical apply, and reports a per-file files[] " +
+		"breakdown (state, and an error and recovery guidance where a file did not reach its intended state) alongside the " +
+		"file count; how to undo a successful apply is in the answer's hint. " +
 		"projectPath may be omitted: the token knows the workspace its preview was made in. When given, it must resolve to that same workspace; a mismatch fails with a structured error.")]
 	public async Task<ApplySignatureChangeResult> ApplySignatureChange(
 		[Description("The confirmation token returned by roslyn_change_signature. Tokens are single-use — they expire after being applied or rejected.")] string token,
-		[Description("'y' to apply this signature change once; 'session' to apply and auto-approve the same method for all future changes in this session; 'n' to cancel without writing any files.")] string approval,
+		[Description("'y' to apply this signature change; 'n' to cancel without writing any files. 'session' is accepted and applies like 'y'.")] string approval,
 		CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null)
 	{
@@ -98,8 +99,8 @@ internal sealed class ApplySignatureChangeTool : RoslynMcpTool
 					null, "invalid physical plan", null));
 			}
 			
-			// Signature changes only ever add a forwarding overload and update call sites — both are
-			// in-place edits to existing .cs files. Create/Delete would indicate a plan built from an
+			// Signature changes only ever add parameters and a forwarding overload beside the method —
+			// an in-place edit to an existing .cs file. Create/Delete would indicate a plan built from an
 			// unexpected solution diff.
 			// Stricter than apply_code_fix's guard, deliberately. Since #288 the shared plan builder also
 			// emits changed additional/analyzer-config documents, so a signature change that somehow
@@ -170,10 +171,8 @@ internal sealed class ApplySignatureChangeTool : RoslynMcpTool
 			
 			if(report.Succeeded) {
 				
-				var sessionNote = forSession ? " Method approved for the remainder of this session." : string.Empty;
-				
 				return scope.Outcome($"{report.FilesWritten} file(s) written", new ApplySignatureChangeResult(
-					$"Signature change applied.{sessionNote} Files written to disk.",
+					"Signature change applied. Files written to disk.",
 					report.FilesWritten, null, files) { Caution = linkCaution, Hint = PhysicalApplyResultMapper.UndoHint(report, plan, backups.IsEnabled) });
 			}
 			

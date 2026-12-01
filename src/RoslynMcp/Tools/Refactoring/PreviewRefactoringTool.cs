@@ -132,7 +132,7 @@ internal sealed class PreviewRefactoringTool : RefactoringToolBase
 			return scope.Error(workspaceInfoError);
 		
 		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
-		var token            = approvals.Register(baseSolution, newSolution, diff, operationKey, ApprovalWorkflow.Refactoring, null, fileStates, workspaceBinding);
+		var token            = approvals.Register(baseSolution, newSolution, operationKey, ApprovalWorkflow.Refactoring, null, fileStates, workspaceBinding);
 		
 		return scope.Outcome($"preview ready: {choice.Title}", new PreviewRefactoringResult(
 			token,

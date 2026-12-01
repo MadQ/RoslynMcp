@@ -534,6 +534,25 @@ internal static class RefactoringTests
 						projectPath    = ctx.TargetPath
 					},
 					data => data?["error"]?.GetValue<string>().Contains("already exists") == true)),
+			
+			// An entry without "type" deserializes to a null Type, which SyntaxFactory.ParseTypeName
+			// threw on: the call ended in the SDK's opaque "An error occurred invoking". The entry
+			// has a name, so the answer can name it; checked are a structured error that says which
+			// entry and what it lacks.
+			new("roslyn_change_signature: an entry without a type is a structured error naming it",
+				() => ctx.RunTestAsync(
+					"roslyn_change_signature",
+					new {
+						
+						methodName     = "NormalizePath",
+						containingType = "RoslynMcpTool",
+						addParameters  = """[{"name":"toLower"}]""",
+						projectPath    = ctx.TargetPath
+					},
+					data => data?["error"]?.GetValue<string>() is { } error
+						&& error.Contains("entry 1")
+						&& error.Contains("'toLower'")
+						&& error.Contains("has no type"))),
 		};
 		
 		return new TestGroup($"Refactoring Tools ({tests.Count} tests)", tests, Teardown: () =>

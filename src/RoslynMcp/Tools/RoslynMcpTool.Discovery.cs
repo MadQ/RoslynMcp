@@ -69,9 +69,6 @@ protected static readonly string[] CommonTriviaKinds = [
 protected static bool TryHandleDiscovery(
 bool listSyntaxKinds,
 bool listTriviaKinds,
-bool listMemberKinds,
-bool listTypeKinds,
-bool listSearchContexts,
 [NotNullWhen(true)] out object? discovery)
 {
 discovery = null;
@@ -85,24 +82,6 @@ return true;
 if(listTriviaKinds) {
 
 discovery = ListTriviaKinds();
-return true;
-}
-
-if(listMemberKinds) {
-
-discovery = ListMemberKinds();
-return true;
-}
-
-if(listTypeKinds) {
-
-discovery = ListTypeKinds();
-return true;
-}
-
-if(listSearchContexts) {
-
-discovery = ListSearchContexts();
 return true;
 }
 
@@ -131,78 +110,10 @@ AllTriviaKinds
 );
 }
 
-private static object ListMemberKinds()
-{
-return new DiscoveryValuesResult(
-"list_member_kinds",
-["field", "property", "method", "event", "enum"])
-{
-Hint = "Use these values with roslyn_get_type_members memberKind parameter"
-};
-}
-
-private static object ListTypeKinds()
-{
-return new DiscoveryValuesResult(
-"list_type_kinds",
-["class", "interface", "enum", "struct", "record", "delegate"])
-{
-Hint = "Use these values with roslyn_list_types kindFilter parameter"
-};
-}
-
-private static object ListSearchContexts()
-{
-return new DiscoveryContextsResult(
-"list_search_contexts",
-["comments", "strings", "identifiers", "code", "xmldocs", "all"])
-{
-Hint = "Use these values with roslyn_semantic_search context parameter"
-};
-}
-
 /// <summary>
 ///     Whether a name is one of Roslyn's trivia kinds. A trivia filter is matched against each
 ///     trivia's kind and nothing else, so a misspelled one filtered every trivia out and answered
 ///     an empty list, which reads as a file without such trivia.
 /// </summary>
 protected static bool IsTriviaKind(string kind) => AllTriviaKinds.Contains(kind);
-
-// ── Error Helpers: No Matching Nodes ──────────────────────────────────────────
-
-protected static object NoMatchingSyntaxKindError(string providedKind)
-{
-return new DiscoveryNoMatchResult(
-$"No syntax nodes of kind '{providedKind}' found in the specified range.",
-providedKind,
-CommonSyntaxKinds)
-{
-Error = "no_matching_nodes",
-Hint  = "Use listSyntaxKinds=true to see all available syntax kinds, or check spelling (e.g., 'IfStatement' not 'if')."
-};
-}
-
-protected static object NoMatchingMemberKindError(string providedKind)
-{
-return new DiscoveryNoMatchResult(
-$"Invalid member kind: '{providedKind}'.",
-providedKind,
-["field", "property", "method", "event", "enum"])
-{
-Error = "invalid_member_kind",
-Hint  = "Use listMemberKinds=true to see all available member kinds."
-};
-}
-
-protected static object NoMatchingTypeKindError(string providedKind)
-{
-return new DiscoveryNoMatchResult(
-$"Invalid type kind: '{providedKind}'.",
-providedKind,
-["class", "interface", "enum", "struct", "record", "delegate"])
-{
-Error = "invalid_type_kind",
-Hint  = "Use listTypeKinds=true to see all available type kinds."
-};
-}
 }

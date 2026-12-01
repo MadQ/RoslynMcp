@@ -13,7 +13,7 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 		this.backups = backups;
 	}
 	
-	[McpServerTool(Name = "roslyn_local_history", Destructive = false, Title = "Local History", OpenWorld = false)]
+	[McpServerTool(Name = "roslyn_local_history", Destructive = true, Title = "Local History", OpenWorld = false)]
 	[Description(
 		"Browse and restore crash-safe file backups created automatically before destructive writes. " +
 		"Modelled after VS Code's Local History feature. " +
@@ -23,7 +23,8 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 		"Use action: \"apply\" with a token to restore a file from backup. " +
 		"If the file was modified after the backup, apply returns a conflict response rather than silently overwriting — " +
 		"pass force: true to overwrite unconditionally. " +
-		"Backup tokens are returned by roslyn_write_file and survive process restarts. " +
+		"Backup tokens are returned by the tools that write files (roslyn_write_file, roslyn_replace_in_file, roslyn_replace_in_code, " +
+		"roslyn_insert_lines, roslyn_multi_edit, roslyn_ignore) and survive process restarts. " +
 		"Backups are branch-agnostic: a backup taken on one branch can be restored on any branch. " +
 		"The list response includes a caution field when any backup was taken on a different branch than the current one — verify your branch before applying."
 	)]
@@ -32,7 +33,7 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 		string  action,
 		[Description(OptionalProjectPathDescription)]
 		string? projectPath = null,
-		[Description("Backup token returned by roslyn_write_file. Required for preview and apply; optional filter for list.")]
+		[Description("Backup token returned by a tool that writes files (roslyn_write_file, roslyn_replace_in_file, roslyn_replace_in_code, roslyn_insert_lines, roslyn_multi_edit, roslyn_ignore). Required for preview and apply; optional filter for list.")]
 		string? token  = null,
 		[Description("Relative path to filter list results to a specific file. Optional.")]
 		string? filePath = null,

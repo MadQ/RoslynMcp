@@ -32,7 +32,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		[Description("Full file content to write.")]                                                                                                 string  content,
 		[Description(OptionalProjectPathDescription)]                                                                                                string? projectPath = null,
 		[Description("false (default): file must already exist. true: create new file or overwrite existing.")]                                      bool    createNew = false,
-		[Description("Preview without writing — returns line count and encoding info. Default: false.")]                                             bool    dryRun    = false
+		[Description("Preview without writing — returns the line count. Default: false.")]                                                           bool    dryRun    = false
 	)
 	{
 		using var scope   = BeginTool("roslyn_write_file", filePath, new { createNew, dryRun });
@@ -136,7 +136,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult(
 				$"Write failed — '{filePath}' may be in an inconsistent state: {ex.Message}.",
-				BackupRecoveryHint(filePath)));
+				BackupRecoveryHint(filePath, newFile: isNewFile)));
 		}
 		
 		// Verify the rename produced a non-empty file — filesystem/AV interference can silently empty it.
@@ -144,7 +144,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult(
 				$"Write appeared to succeed but '{filePath}' is empty on disk — filesystem or antivirus interference is suspected.",
-				BackupRecoveryHint(filePath)));
+				BackupRecoveryHint(filePath, newFile: isNewFile)));
 		
 		return scope.Outcome($"{lineCount} line(s) written", new WriteFileResult(
 			Written:     true,

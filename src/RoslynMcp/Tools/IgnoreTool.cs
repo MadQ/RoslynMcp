@@ -46,7 +46,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		"action 'add' with entry hides directories: a bare name ('generated') is every directory of that name at any depth, 'a/b' is that one directory, 'a/*' every directory directly inside a. " +
 		"An entry with a leading '!' ('!Packages/Wanted') is an exception: it brings one directory back, whatever rule hides it. " +
 		"action 'remove' with entry takes an entry out again. " +
-		"add and remove are saved to the 'ignore' list of .madq_roslynmcp.json in the workspace root, take effect at once, and hold for the next session and for everyone who shares the file. " +
+		"add and remove are saved to the 'ignore' list of .madq_roslynmcp.json in the workspace root, take effect at once for listing and the search of files on disk (a loaded workspace's file watching, and an AdhocWorkspace's sources, follow after roslyn_reload, as the answer says), and hold for the next session and for everyone who shares the file. " +
 		"The rules decide what a walk of the directories finds: a source file that a loaded project compiles is still analysed, and still found by a search of its project or solution. " +
 		"Only add or remove when the user asks for it: an ignored directory makes every later search cover less without saying so, and the file is committed. A noisy search result is a reason to narrow the search (filePattern), not to ignore a directory. " +
 		"Refused, with the reason: an entry outside the root ('..', a rooted path), an exception for .git, .vs, node_modules, bin or obj, a config file that lies above the root, and any change while --ignore or ROSLYNMCP_IGNORE replaces the file's list.")]
@@ -482,7 +482,7 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			
-			return new ErrorResult($"Write failed — '{fileLabel}' may be in an inconsistent state: {ex.Message}.", BackupRecoveryHint(fileLabel));
+			return new ErrorResult($"Write failed — '{fileLabel}' may be in an inconsistent state: {ex.Message}.", BackupRecoveryHint(fileLabel, newFile: original is null));
 		}
 		
 		// Before the rules are asked for below: the config in the cache is the one from before

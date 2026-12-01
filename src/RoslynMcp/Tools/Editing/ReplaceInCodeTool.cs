@@ -56,7 +56,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		[Description("Optional pattern to filter matched nodes. For declaration nodes (Method/Constructor/Property/Field/Class etc.) matches the DECLARED NAME ('Foo'; 'void Foo', 'Foo(int a)' and 'Type.Foo' are read as that name): a declaration named exactly so is the one meant, else every name that contains the pattern matches. For other nodes matches full text.")] string? textPattern = null,
 		[Description("Replacement text for the matched node. Must be valid C# syntax for the target node kind. Default: empty string — omitting this deletes the matched node.")] string replacement = "",
 		[Description("Preview changes without writing. Returns what would change, after the same parse and validation a real write performs. Default: false.")] bool dryRun = false,
-		[Description("Apply even when multiple nodes match. Default: false — returns matches for review instead.")] bool force = false,
+		[Description("Apply even when multiple nodes match. Default: false — returns matches for review instead. Several nodes found by a textPattern that matched nothing as written and was read as a name ('Foo(int a)' read as 'Foo') are never replaced, whatever force says: pass line and column.")] bool force = false,
 		[Description("When false (default), omits original node text from the response on success to reduce token usage. Set true to include the full original text of each matched node in changed_nodes[].original_text. Error responses always include the text regardless of this flag.")] bool verbose = false,
 		[Description("Match line endings in the replacement text to the file's existing style (CRLF or LF). Default: true — prevents mixed line endings in the file. Set false only if your replacement text already has the correct line endings.")] bool normalizeLineEndings = true,
 		[Description("Keep only nodes that start on this 1-based line. Default: 0 — any line.")] int line = 0,
@@ -148,7 +148,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		
 		if(dryRun)
 			
-			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.") { Caution = caution });
+			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.", SyntaxValid: true) { Caution = caution });
 		
 		var newBytes = FileWriter.Utf8NoBom.GetBytes(newText);
 		
@@ -191,7 +191,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			}
 		}
 		
-		return scope.Outcome(plan.Detail, new ReplaceInCodeResult(true, plan.Count, plan.Nodes) { BackupToken = backupToken, Caution = caution });
+		return scope.Outcome(plan.Detail, new ReplaceInCodeResult(true, plan.Count, plan.Nodes, SyntaxValid: true) { BackupToken = backupToken, Caution = caution });
 	}
 	
 	/// <summary>

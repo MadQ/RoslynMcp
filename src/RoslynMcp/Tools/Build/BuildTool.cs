@@ -43,8 +43,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		"Fully validate the project — use this before committing or when you need confidence it completely builds. " +
 		"Runs in two tiers: (1) Roslyn in-process C# type/symbol check — fast, no process spawn; " +
 		"if errors are found, dotnet build is skipped and the Roslyn errors are returned immediately. " +
-		"(2) 'dotnet build' when Roslyn is clean — catches what Roslyn cannot see: NuGet restore failures, " +
+		"(2) 'dotnet build' when Roslyn is clean — catches what Roslyn cannot see: " +
 		"MSBuild target errors, SDK version issues, and source generator problems. " +
+		"The build runs without a restore (--no-restore): roslyn_restore_packages restores packages. " +
 		"Does not modify source files. " +
 		"To check whether code compiles, use roslyn_get_diagnostics instead — it answers in-process, without spawning a build. " +
 		"Build once per solution, not once per project: projects in one solution share build output, so omit projectPath " +
@@ -66,9 +67,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		[Description("Target framework to build, e.g. 'net10.0'. Omit to build every target framework. When given, the Roslyn check also covers only that framework.")] string? targetFramework = null,
 		[Description(
 			"Default false: Roslyn errors short-circuit — dotnet build only runs when C# is clean, " +
-			"validating NuGet restore, MSBuild targets, SDK props, and source generators. " +
+			"validating MSBuild targets, SDK props, and source generators (without a restore: roslyn_restore_packages restores). " +
 			"Set true only when you suspect an MSBuild-specific failure Roslyn cannot see " +
-			"(broken .targets file, generator crash, restore failure), or when roslyn_check_drift reports " +
+			"(broken .targets file, generator crash), or when roslyn_check_drift reports " +
 			"workspace_healthy: false — skips the Roslyn fast-path entirely. Never set it just to confirm code compiles."
 		)] bool forceBuild = false)
 	{
@@ -653,8 +654,9 @@ internal sealed class BuildTool : RoslynMcpTool
 			}
 			
 			// Project-level diagnostics have no source location (NU*, MSB*, etc.).
-			// Try the looser pattern so these appear in structured errors[] rather than
-			// being buried in error_details.
+			// Try the looser pattern so these appear as structured findings, under general (or
+			// under files[] when MSBuild named a source file), rather than only in the raw output
+			// tail of error_details, which is set when a failed build parsed no error at all.
 			m = ProjectLevelDiagnosticLine.Match(line)
 			;
 			

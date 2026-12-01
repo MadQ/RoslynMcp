@@ -227,16 +227,21 @@ internal static class CodeFixTests
 					return (false, $"FAIL  (preview: {previewText}) [{sw.ElapsedMilliseconds}ms]");
 				
 				var original = await File.ReadAllTextAsync(Path.Combine(workspacePath, "_CodeFixFixture_.cs"));
-				var (rejected, _) = await Apply(token, workspacePath, "n");
+				var (rejected, rejectedText) = await Apply(token, workspacePath, "n");
 				var (retry, _) = await Apply(token, workspacePath);
 				var current = await File.ReadAllTextAsync(Path.Combine(workspacePath, "_CodeFixFixture_.cs"));
-				var pass = rejected?["error"]?.GetValue<string>() == "rejected"
+				// A rejection is an ordinary outcome, as it is for roslyn_apply_rename: no error, a
+				// message that says the fix was cancelled. It used to answer error: "rejected", which
+				// made the call a failure in the log and to a client.
+				var pass = rejected is not null
+					&& rejected["error"] is null
+					&& rejected["message"]?.GetValue<string>().Contains("cancelled") == true
 					&& retry?["error"]?.GetValue<string>() == "token unavailable"
 					&& current == original;
 				
 				return (pass, pass
 					? $"PASS  [{sw.ElapsedMilliseconds}ms]"
-					: $"FAIL  (token was reusable or file changed) [{sw.ElapsedMilliseconds}ms]");
+					: $"FAIL  (rejection answered an error, token was reusable or file changed: {rejectedText}) [{sw.ElapsedMilliseconds}ms]");
 			}
 			finally {
 				DeleteWorkspace(workspacePath);
@@ -1253,7 +1258,7 @@ internal static class CodeFixTests
 			new("multiple actions require and honor actionIndex", RunMultipleActionSelection),
 			new("unsupported and throwing operations are structured", RunOperationShapeFailures),
 			new("invalid approval leaves token pending", RunInvalidApprovalRetainsToken),
-			new("rejection consumes token without changing files", RunRejectConsumesToken),
+			new("rejection is an outcome, not an error, and consumes the token without changing files", RunRejectConsumesToken),
 			new("workspace mismatch leaves token pending", RunWorkspaceMismatchRetainsToken),
 			new("concurrent apply claims token exactly once", RunConcurrentTokenClaim),
 			new("modified stale file survives and token retries", RunStaleModifiedRetainsToken),
