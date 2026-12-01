@@ -341,7 +341,7 @@ internal static partial class ProjectEvaluation
 	
 	/// <summary>
 	///     The elements of <paramref name="files"/> that set <paramref name="property"/>, in the
-	///     order the files were found and the elements stand in them. <c>MatchesValue</c> is said
+	///     order the files were found and the elements stand in them. <c>IsValue</c> (<c>is_value</c>) is said
 	///     only where the element's text needs no evaluating.
 	/// </summary>
 	public static PropertySourceInfo[] Sources(List<(string Path, XDocument Document)> files, string property, string evaluated, string rootPath)

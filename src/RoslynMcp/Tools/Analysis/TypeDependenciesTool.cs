@@ -12,7 +12,8 @@ internal sealed class TypeDependenciesTool : RoslynMcpTool
 	[McpServerTool(Name = "roslyn_get_type_dependencies", ReadOnly = true, Title = "Get Type Dependencies", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Given a type, returns all types it directly references through its declaration and member signatures: " +
-		"field types, parameter types, return types, base type, interfaces, and generic constraints. " +
+		"field, property and event types; the parameter and return types of methods, constructors, operators and " +
+		"conversions; base type, interfaces, and generic constraints. " +
 		"Answers what the type couples to before extracting, moving, or refactoring it. " +
 		"Does not inspect nested types, attributes, method bodies, local variables, or called methods.")]
 	public async Task<object> GetTypeDependencies(

@@ -12,7 +12,7 @@ internal sealed class GetSymbolDefinitionTool : RoslynMcpTool
 	[McpServerTool(Name = "roslyn_get_symbol_definition", ReadOnly = true, Title = "Get Symbol Definition", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Returns the declaration location and full signature of a symbol (type, method, property, field, event) — " +
-		"file path (project-relative), line, column, formatted signature, and extracted XML doc summary as plain text, " +
+		"file path (relative to the workspace root), line, column, formatted signature, and extracted XML doc summary as plain text, " +
 		"with the lines the declaration takes ('108-158': pass them to roslyn_read_file to read all of it) and at, where its node " +
 		"starts ('112:2': the line and column roslyn_replace_in_code takes; line and column are where its name is). " +
 		"Use this to locate a symbol before reading its source with roslyn_get_member_body, or to verify " +

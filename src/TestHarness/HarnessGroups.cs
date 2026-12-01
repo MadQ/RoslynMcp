@@ -54,6 +54,7 @@ static class HarnessGroups
 		Group("Edit Safety",                               g => EditSafetyTests.Build(g.Ctx)),
 		Group("Diagnostic Places",                         g => DiagnosticPlacesTests.Build(g.Ctx)),
 		Group("Semantic Places",                           g => SemanticPlacesTests.Build(g.Ctx)),
+		Group("Member Listings",                           g => MemberListingTests.Build(g.Ctx)),
 		Group("Worktree Boundaries",                       g => WorktreeBoundaryTests.Build(g.Ctx)),
 		Group("Multi Edit",                                g => MultiEditTests.Build(g.Ctx)),
 		Group("Doc Comment Splits",                        g => DocAttachmentTests.Build(g.Ctx)),

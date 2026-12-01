@@ -4,8 +4,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using ModelContextProtocol.Server;
 
-#pragma warning disable IDE0130 // Namespace does not match folder structure
-
 namespace RoslynMcp.Tools;
 
 
@@ -13,7 +11,8 @@ namespace RoslynMcp.Tools;
 internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHost codeActionHost, FileLogger logger, PaginationCache paginationCache) : RoslynMcpTool(workspace, logger, paginationCache)
 {
 	// Heuristic for detecting transient workspace-load noise — a flood of type-resolution errors
-	// across many files that usually clears once Roslyn finishes resolving dependencies.
+	// across many files, from a load that came up short; it stays until a reload, since the
+	// workspace's state is latched (#235).
 	const int    workspaceLoadMinErrors         = 20;
 	const double workspaceLoadNamespaceFraction = 0.60;
 	const int    workspaceLoadMinDistinctFiles  = 5;
@@ -27,7 +26,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		"files[] by file, in[] by the declaration the findings are in — its name ('method Enqueue'), its lines ('108-158': pass them to roslyn_read_file to read the whole member) " +
 		"and where its node starts ('112:2': the line and column roslyn_replace_in_code takes) — and findings[], one entry per code and message with places[]: " +
 		"the line, the column and the text of the line for each place it was found, so a finding can often be fixed without reading the file. " +
-		"Findings with no place in a file (a missing reference, an analyzer that did not load) are under general. " +
+		"Findings with no place in a file (a missing reference, a program without an entry point) are under general. " +
 		"The file with the most severe finding comes first; take counts places. " +
 		"A solution — a .sln/.slnx projectPath, or projectPath omitted with a solution as default workspace — checks every project in it, and each file then names its project " +
 		"(with filePath: the project or projects that compile that file). " +
@@ -341,7 +340,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		var analyzersRun = analyzerSets.Count == 0 ? null
 			: new AnalyzersRun(analyzerSets.Values.Sum(set => set.BuiltIn), analyzerSets.Values.Sum(set => set.FromProject));
 		
-		// take: 0 fast path — return counts only. items is null (not []) to distinguish
+		// take: 0 fast path — return counts only. files is null (not []) to distinguish
 		// "not requested" from "requested but empty".
 		if(countOnly)
 			return scope.Outcome(summary, new DiagnosticsResult(

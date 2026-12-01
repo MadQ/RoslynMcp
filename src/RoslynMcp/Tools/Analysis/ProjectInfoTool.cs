@@ -42,7 +42,8 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			"if the project has not been built. " +
 			"load_warnings (null when healthy) reports load-health issues: MSBuild workspace load failures and " +
 			"projects whose metadata references were silently dropped by the design-time build — symbol results " +
-			"over those projects may be incomplete; a server restart (fresh load) usually clears it. " +
+			"over those projects may be incomplete; roslyn_reload (a fresh load) usually clears it, and a project that was " +
+			"never restored needs roslyn_restore_packages. " +
 			"For a solution (projectPath omitted with a solution as default workspace, or a .sln/.slnx given) the answer is " +
 			"{ solution, projects: [...] } with every project in that same shape and version as the .csproj XML has it; " +
 			"properties, configuration and targetFramework need one project, named by projectPath. " +

@@ -30,7 +30,9 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		"This is step 1 of a two-step workflow; no files are written until roslyn_apply_code_fix is called. " +
 		"A fix may modify existing in-workspace text documents (.cs source, declared AdditionalFiles items, analyzer config) " +
 		"and create or delete .cs source files inside the workspace; adding or removing other files, moving files, external " +
-		"or linked files, project-system changes, and FixAll are rejected. An answer without a fix says what may explain " +
+		"or linked files, project-system changes, and FixAll are rejected. Fixes offered that cannot run here (one that needs " +
+		"a dialog for its options, one that changes more than documents) are listed under unavailable with the reason. " +
+		"An answer without a fix says what may explain " +
 		"the missing fixer: the message names the switches that are off for the project, and providerProblems names the " +
 		"provider sources that failed to load or that this workspace cannot have. For a refactoring that is not tied to a " +
 		"diagnostic, use roslyn_list_refactorings.")]
@@ -117,6 +119,11 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		// one that was not offered.
 		var companionFailures = new List<(string Diagnostic, ProviderFailure Failure)>();
 		
+		// The fixes set aside (a dialog for options, a change outside the documents) of the diagnostic
+		// asked for, and of the companion fixed in its place: once dropped unseen, so that a fixer
+		// offering only such an action read as no fixer at all.
+		var unavailable = new List<UnavailableAction>(query.Unavailable);
+		
 		if(query.Fixes.IsEmpty && query.Failures.IsEmpty)
 			foreach(var companion in CompanionsAt(diagnostics, diagnostic, fullPath, position)) {
 				
@@ -134,6 +141,8 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 				diagnostic = companion;
 				query      = companionQuery;
 				
+				unavailable.AddRange(companionQuery.Unavailable);
+				
 				break;
 			}
 		
@@ -150,6 +159,14 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			.ToArray()
 		;
 		
+		UnavailableActionInfo[]? unavailableInfo = unavailable.Count == 0
+			? null
+			: [..unavailable.Distinct().Select(action => new UnavailableActionInfo(action.Title, action.Provider, action.Reason))]
+		;
+		
+		if(unavailableInfo is not null)
+			scope.Record($"{unavailableInfo.Length} unavailable fix(es)");
+		
 		// A provider that throws no longer sinks the preview: the fixes of the others are still offered,
 		// and the failure is only the answer when nothing is left.
 		if(fixes.IsEmpty && failures.Length > 0)
@@ -159,6 +176,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 				"code fix provider failed")
 			{
 				ProviderProblems = problems.Length > 0 ? problems : null,
+				Unavailable      = unavailableInfo,
 			});
 		
 		if(failures.Length > 0)
@@ -183,17 +201,23 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		if(fixes.Length == 0)
 			return scope.Failed("no fixes", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, [],
-				$"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}",
+				unavailableInfo is null
+					? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
+					: $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why.{CompanionFailureNote(companionFailures)}",
 				"no fixes")
 			{
 				ProviderProblems = problems.Length > 0 ? problems : null,
+				Unavailable      = unavailableInfo,
 			});
 		
 		if(fixes.Length > 1 && actionIndex is null)
 			return scope.Outcome($"{fixes.Length} action(s)", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, choices,
 				"Multiple fixes are available. Re-run with actionIndex to preview one.",
-				null));
+				null)
+			{
+				Unavailable = unavailableInfo,
+			});
 		
 		var selectedIndex = actionIndex ?? 0;
 		
@@ -289,7 +313,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			
 			return scope.Error(wsInfoError);
 		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
-		var token = approvals.Register(document.Project.Solution, newSolution, diff, operationKey, ApprovalWorkflow.CodeFix, null, fileStates, workspaceBinding);
+		var token = approvals.Register(document.Project.Solution, newSolution, operationKey, ApprovalWorkflow.CodeFix, null, fileStates, workspaceBinding);
 		var selectedAction = choices[selectedIndex];
 		
 		return scope.Outcome("preview ready", new PreviewCodeFixResult(
@@ -302,6 +326,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		{
 			CreatedFiles = changes.CreatedFiles.IsEmpty ? null : [..changes.CreatedFiles.Select(path => TryMakeRelative(path, rootPath) ?? path)],
 			DeletedFiles = changes.DeletedFiles.IsEmpty ? null : [..changes.DeletedFiles.Select(path => TryMakeRelative(path, rootPath) ?? path)],
+			Unavailable  = unavailableInfo,
 		}, diff);
 	}
 	
@@ -541,6 +566,14 @@ internal sealed record PreviewCodeFixResult : ToolResult, IToolError
 	/// </summary>
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public ProviderProblemInfo[]? ProviderProblems { get; init; }
+	
+	/// <summary>
+	///     The fixes offered for the diagnostic that the server cannot run (one that needs a dialog
+	///     for its options, one that changes more than documents), each with the reason, in the
+	///     shape <c>roslyn_list_refactorings</c> gives its own.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public UnavailableActionInfo[]? Unavailable { get; init; }
 }
 
 internal sealed record CodeFixActionChoice(

@@ -17,8 +17,9 @@ internal sealed class GetUsingsTool : RoslynMcpTool
 		"Returns two lists: file-level usings (with optional alias, e.g. 'using Alias = Type') and project-level global usings. " +
 		"Prefer this over roslyn_read_file when you only need import information — it is more structured and includes globals " +
 		"that do not appear in the file source. " +
-		"Note: global usings are discovered by scanning all source trees; SDK-injected implicit usings that have no source file " +
-		"representation may not appear in the list.")]
+		"Global usings are found by scanning every source tree of the compilation: in a loaded MSBuild project that includes the " +
+		"file the SDK generates for <ImplicitUsings> and <Using> items (obj/.../*.GlobalUsings.g.cs), so those appear; in an " +
+		"AdhocWorkspace, which has no such file, only the global using directives written in source do.")]
 	public async Task<object> GetUsings(
 		[Description("Relative path to the C# file to inspect, e.g. 'Core/WindowTracker.cs'. Must exist in the compilation.")] string filePath,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null)
@@ -74,9 +75,9 @@ internal sealed class GetUsingsTool : RoslynMcpTool
 	
 	private static async Task<string[]> ExtractGlobalUsings(Compilation compilation)
 	{
-		// Global usings come from <Using> items in the project or ImplicitUsings.
-		// They're baked into the compilation as invisible using directives.
-		// We can approximate by looking at all syntax trees for global using directives.
+		// Global usings come from <Using> items in the project or ImplicitUsings. The SDK writes
+		// them to a generated *.GlobalUsings.g.cs, which a loaded MSBuild project has as a syntax
+		// tree of the compilation, so scanning every tree for global using directives finds them.
 		var globalUsings = new HashSet<string>(StringComparer.Ordinal)
 		;
 		
