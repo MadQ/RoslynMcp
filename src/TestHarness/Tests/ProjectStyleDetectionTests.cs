@@ -81,7 +81,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertLegacySolutionIgnoresUnreferencedBackup(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "legacy-sln", root => {
+		return WithScratchTree("legacy-sln", root => {
 			
 			WriteFile(root, "BackupQ/App.csproj", SdkCsproj);
 			WriteFile(root, "Src/App.csproj",     LegacyCsproj);
@@ -102,7 +102,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertMissingProjectsSkipped(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "missing-proj", root => {
+		return WithScratchTree("missing-proj", root => {
 			
 			WriteFile(root, "Lib/Lib.csproj", SdkCsproj);
 			WriteFile(root, "App.sln", Sln(("Gone", @"..\Gone\Gone.csproj"), ("Lib", @"Lib\Lib.csproj")));
@@ -119,7 +119,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertSlnxDetected(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "slnx", root => {
+		return WithScratchTree("slnx", root => {
 			
 			WriteFile(root, "Old/Old.csproj", LegacyCsproj);
 			WriteFile(root, "App.slnx", """
@@ -143,7 +143,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertDirectoryFallbackSkipsBuildOutput(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "dir-fallback", root => {
+		return WithScratchTree("dir-fallback", root => {
 			
 			WriteFile(root, "bin/Stale.csproj", LegacyCsproj);
 			WriteFile(root, "Lib/Lib.csproj",   SdkCsproj);
@@ -161,7 +161,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertDirectCsproj(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "direct", root => {
+		return WithScratchTree("direct", root => {
 			
 			WriteFile(root, "Old.csproj", LegacyCsproj);
 			
@@ -177,7 +177,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertRelativeSolutionPathUsesCurrentDirectory(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "relative-sln", root => {
+		return WithScratchTree("relative-sln", root => {
 			
 			WriteFile(root, "Old.csproj", LegacyCsproj);
 			WriteFile(root, "App.sln",    Sln());
@@ -204,7 +204,7 @@ static class ProjectStyleDetectionTests
 	static (bool pass, string message) AssertDirectoryPathScansItself(TestContext ctx)
 	{
 		
-		return WithScratchTree(ctx, "dir-path", root => {
+		return WithScratchTree("dir-path", root => {
 			
 			WriteFile(root, "ScanMe/App.csproj",       SdkCsproj);
 			WriteFile(root, "LegacySibling/Old.csproj", LegacyCsproj);
@@ -312,7 +312,7 @@ static class ProjectStyleDetectionTests
 		return (result[0]!.ToString()!, (string) result[1]!);
 	}
 	
-	static (bool pass, string message) WithScratchTree(TestContext ctx, string label, Func<string, (bool pass, string message)> body)
+	static (bool pass, string message) WithScratchTree(string label, Func<string, (bool pass, string message)> body)
 	{
 		
 		var root = Path.Combine(TestFixtures.TempRoot, $"ProjectStyle.{label}.{Guid.NewGuid():N}");

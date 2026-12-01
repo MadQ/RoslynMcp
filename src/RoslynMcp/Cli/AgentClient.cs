@@ -21,7 +21,7 @@ abstract partial class AgentClient
     public abstract string Id { get; }
 
     // Ordered candidate paths to probe (first existing one wins).
-    // Global/profile-level only for v0.8.0 — workspace-local configs are out of scope.
+    // Global/profile-level only — workspace-local configs are out of scope.
     public abstract string[] GetConfigPaths()
 ;
 
@@ -86,7 +86,7 @@ abstract partial class AgentClient
 
 }
 
-// Shared by Claude Desktop, Cursor, and Windsurf:
+// The base of every client except Zed:
 //   { "<section>": { "<name>": { "command": "...", "args": [] } } }
 abstract class McpServersDictClient : AgentClient
 {
@@ -184,8 +184,6 @@ sealed class ClaudeDesktopClient : McpServersDictClient
         return [Path.Combine(XdgConfig, "Claude", "claude_desktop_config.json")];
     }
 }
-
-// Cursor (v0.47+): ~/.cursor/mcp.json (all platforms)
 
 // Claude Code: ~/.claude.json (all platforms)
 sealed class ClaudeCodeClient : McpServersDictClient
@@ -423,6 +421,7 @@ sealed class ClaudeCodeClient : McpServersDictClient
 }
 
 
+// Cursor (v0.47+): ~/.cursor/mcp.json (all platforms)
 sealed class CursorClient : McpServersDictClient
 {
     public override string Name => "Cursor";

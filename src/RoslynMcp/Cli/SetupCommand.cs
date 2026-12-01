@@ -98,6 +98,7 @@ class SetupCommand : CliCommand
         var updatedCount = 0;
         var failedCount = 0;
         var skippedCount = 0;
+        AgentProbeResult? claudeResult = null;
 
         foreach(var r in selected)
         {
@@ -110,6 +111,9 @@ class SetupCommand : CliCommand
             }
 
             var outcome = AgentConfigPatcher.Patch(r.ConfigPath, r.Client, executablePath, elicitMode);
+
+            if(r.Client is ClaudeCodeClient && outcome.Result is PatchResult.Added or PatchResult.Updated)
+                claudeResult = r;
 
             switch(outcome.Result)
             {
@@ -157,9 +161,9 @@ class SetupCommand : CliCommand
             Console.WriteLine($"  RoslynMcp v{CurrentVersion} — feedback & issues: https://github.com/MadQ/RoslynMcp");
         }
 
-        // Offer to set up the Claude Code global pre-tool-use advisor hook if Claude Code was
-        // selected and successfully configured.
-        var claudeResult = selected.FirstOrDefault(r => r.Client is ClaudeCodeClient);
+        // Offer to set up the Claude Code global pre-tool-use advisor hook only when Claude Code's
+        // config was written above: a hook for a server Claude Code was not given (skipped, or the
+        // patch failed) only advises tools that are not there.
 
         if(claudeResult is not null)
         {
@@ -242,7 +246,9 @@ class SetupCommand : CliCommand
     // Returns false if the user cancels.
     static bool PreflightCheck(List<AgentProbeResult> selected)
     {
-        foreach(var r in selected)
+        // A copy is walked, since [S]kip removes the agent from the list, and a List<T> that
+        // changes under its enumerator throws on the next step.
+        foreach(var r in selected.ToArray())
         {
             if(!r.ConfigExists)
                 continue;

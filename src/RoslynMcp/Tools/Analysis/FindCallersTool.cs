@@ -15,7 +15,7 @@ internal sealed class FindCallersTool : RoslynMcpTool
 	[McpServerTool(Name = "roslyn_find_callers", ReadOnly = true, Title = "Find Callers", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Call this before refactoring or removing a method to discover every caller across the project — " +
-		"the inverse of roslyn_find_references, and semantically impossible with text search, which cannot " +
+		"the inverse of roslyn_get_call_graph (callers are the references that call it), and semantically impossible with text search, which cannot " +
 		"distinguish overloads or track aliases. " +
 		"Returns every calling line, grouped by file and, within a file, by the declaration it is in, as roslyn_search_files lists its hits: " +
 		"callers[].in[] names the caller ('method Enqueue'), its lines ('108-158': pass them to roslyn_read_file to read the whole caller) " +
@@ -25,7 +25,8 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		"With no projectPath, or a solution, the project is the one that declares the name: a name declared in several projects " +
 		"fails with the candidates and their projects, never a union across them. " +
 		"By default returns only direct callers (isDirect=true); set isDirect=false to also include indirect " +
-		"calls via interface dispatch or delegates. " +
+		"calls through the interface member or base member the method implements or overrides. A call through a delegate is " +
+		"not attributed to the method. " +
 		"In a session whose root holds several solutions the search covers the solution the call lands in; allSolutions: true goes on " +
 		"in the other solutions that hold the symbol's project and answers once for all (solutions[] says what was done with each). " +
 		"Results are paged; pass page_token from a previous response to get subsequent pages. " +
@@ -38,7 +39,7 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		IProgress<ProgressNotificationValue> progress,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional containing type to disambiguate when multiple types share a method name, e.g. 'WorkspaceManager'.")] string? containingType = null,
-		[Description("When true (default), returns only direct callers. Set false to include indirect calls via interface dispatch or delegates.")] bool isDirect = true,
+		[Description("When true (default), returns only direct callers. Set false to include indirect calls through the interface or base member the method implements or overrides.")] bool isDirect = true,
 		[Description("Number of calling lines to skip. Default: 0.")] int skip = 0,
 		[Description("Maximum number of calling lines to return. Default: 50, max: 200.")] int take = 50,
 		[Description(PageTokenDescription)] string? page_token = null,

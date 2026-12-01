@@ -24,6 +24,10 @@ static class FileContentTests
 		var activeLog  = fx.Write("active.log", "one\ntwo\nthree\n");
 		var rangeLock  = fx.Write("range-locked.txt", "locked range\n");
 		
+		// Five line breaks of five kinds (CR LF, LF, CR, U+2028, LF), so six lines as SourceText
+		// counts them; the old count, one plus a line per LF byte, said four.
+		fx.Write("mixed-breaks.txt", "a\r\nb\nc\rd" + (char) 0x2028 + "e\n");
+		
 		var tests = new List<TestCase> {
 			
 			new("roslyn_read_file: read .cs file from Roslyn in-memory",
@@ -184,6 +188,30 @@ static class FileContentTests
 					}
 				}),
 			
+			// A file on disk that no workspace tracks was counted by its LF bytes, while
+			// roslyn_read_file's total_lines counts every line break SourceText knows: an agent that
+			// sized a read by the count got another number of lines than the read reported. The
+			// fixture mixes CR LF, LF, CR and U+2028, so both answers must say six; the old count
+			// said three.
+			new("roslyn_get_line_count: a disk file with CR and Unicode line breaks counts as roslyn_read_file does",
+				async () => {
+					
+					var read = await ctx.RunTestAsync(
+						"roslyn_read_file",
+						new { filePath = "mixed-breaks.txt", projectPath = fx.ProjectPath },
+						data => data?["source"]?.GetValue<string>() == "disk" && data?["total_lines"]?.GetValue<int>() == 6);
+					
+					if(!read.pass)
+						
+						return read;
+					
+					return await ctx.RunTestAsync(
+						"roslyn_get_line_count",
+						new { filePaths = "mixed-breaks.txt", projectPath = fx.ProjectPath },
+						data => data?["files"]?[0]?["line_count"]?.GetValue<int>() == 6);
+				}),
+			
+
 			new("roslyn_get_line_count: single and multi-file",
 				() => ctx.RunTestAsync(
 					"roslyn_get_line_count",

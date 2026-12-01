@@ -137,11 +137,9 @@ internal sealed record RefactoringQuery(
 	ImmutableArray<ProviderFailure>      Failures);
 
 internal sealed record AvailableCodeFix(
-	string          DiagnosticId,
 	string          ProviderName,
 	string          Title,
 	string?         EquivalenceKey,
-	CodeFixProvider Provider,
 	CodeAction      Action);
 
 internal sealed record CodeFixQuery(

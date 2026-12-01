@@ -8,8 +8,9 @@ namespace RoslynMcp.Cli;
 ///     Implements the <c>madq-roslynmcp hook</c> subcommand, the target of the tool-use hooks
 ///     of Copilot CLI (the project hook file <c>setup-project</c> writes) and Claude Code
 ///     (<c>~/.claude/settings.json</c>). Reads hook event JSON from stdin and, when a
-///     built-in file tool targets a <c>.cs</c> file, writes guidance naming the roslyn_* tools
-///     for that kind of operation. It never blocks and never decides a permission: every other
+///     built-in file tool targets a <c>.cs</c> file, or a shell command reads, searches, edits or
+///     lists a C# or MSBuild file or runs <c>dotnet build</c>/<c>restore</c>/<c>clean</c> (#553),
+///     writes guidance naming the roslyn_* tools for that kind of operation. It never blocks and never decides a permission: every other
 ///     case answers <c>{}</c>.
 ///     <para>
 ///         The two clients take the guidance at different moments (#310). Claude Code takes it

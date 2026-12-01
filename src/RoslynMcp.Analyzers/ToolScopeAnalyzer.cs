@@ -230,7 +230,8 @@ public sealed class ToolScopeAnalyzer : DiagnosticAnalyzer
 		
 		var name = ma.Name.Identifier.Text;
 		
-		if(name is not ("Outcome" or "Error" or "Failed" or "Record"))
+		// Record is no terminal: it returns void, so it can never be what a method returns.
+		if(name is not ("Outcome" or "Error" or "Failed"))
 			
 			return false;
 		
@@ -266,24 +267,5 @@ public sealed class ToolScopeAnalyzer : DiagnosticAnalyzer
 		return first?.Expression is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.StringLiteralExpression)
 			? lit.Token.ValueText
 			: null;
-	}
-	
-	private static string? GetNamedStringArg(AttributeSyntax attr, string argName)
-	{
-		if(attr.ArgumentList is null)
-			
-			return null;
-		
-		foreach(var arg in attr.ArgumentList.Arguments) {
-			
-			if(arg.NameEquals?.Name.Identifier.Text != argName)
-				continue;
-			
-			return arg.Expression is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.StringLiteralExpression)
-				? lit.Token.ValueText
-				: null;
-		}
-		
-		return null;
 	}
 }

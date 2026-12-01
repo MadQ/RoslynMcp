@@ -12,8 +12,9 @@ internal sealed class FileOutlineTool : RoslynMcpTool
 	
 	[McpServerTool(Name = "roslyn_get_file_outline", ReadOnly = true, Title = "Get File Outline", OpenWorld = false, Idempotent = true)]
 	[Description(
-		"Returns a structured outline of a C# file: all types with their kind (class, struct, interface, enum, record), " +
-		"name, and member signatures listed by kind (members.method, members.property, members.field, …) — without body content. " +
+		"Returns a structured outline of a C# file: all types with their kind (class, struct, interface, enum, record, " +
+		"record struct), name, and member signatures listed by kind (members.method, members.property, members.field, …) — " +
+		"without body content. A part of a partial type lists only the members declared in that part. " +
 		"Use this to understand a file's structure at a glance before deciding which members to read in full with " +
 		"roslyn_get_member_body, or to enumerate a type's API without fetching the whole file with roslyn_read_file. " +
 		"Significantly more token-efficient than a full file read when you only need signatures. " +
@@ -90,9 +91,13 @@ internal sealed class FileOutlineTool : RoslynMcpTool
 			if(symbol is null)
 				continue;
 			
-			var kind    = symbol.TypeKind.ToString().ToLowerInvariant();
+			// TypeKind has no record: a record is a class or a struct to it.
+			var kind    = symbol.IsRecord
+				? symbol.TypeKind == TypeKind.Struct ? "record struct" : "record"
+				: symbol.TypeKind.ToString().ToLowerInvariant()
+			;
 			var name    = symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-			var members = ExtractMembers(symbol);
+			var members = ExtractMembers(symbol, typeDecl);
 			
 			results.Add(new TypeOutline(kind, name, members));
 		}
@@ -103,13 +108,16 @@ internal sealed class FileOutlineTool : RoslynMcpTool
 	// The members' signatures by kind ("method", "property", "field", …), each kind in the order
 	// of declaration (#490). One object per member with its kind beside the signature was a
 	// quarter of an outline, and the signature says what kind it is.
-	private static SortedDictionary<string, List<string>> ExtractMembers(INamedTypeSymbol type)
+	// Only the members this part of the type declares: GetMembers is the whole type, so a partial
+	// type listed the members of its other files as this file's, and two parts in one file each
+	// listed all of them.
+	private static SortedDictionary<string, List<string>> ExtractMembers(INamedTypeSymbol type, BaseTypeDeclarationSyntax part)
 	{
 		var results = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
 		
 		foreach(var member in type.GetMembers()) {
 			
-			if(member.IsImplicitlyDeclared)
+			if(member.IsImplicitlyDeclared || !DeclaredIn(member, part))
 				continue;
 			
 			// Skip property/event accessor methods — the property/event entry already conveys the name
@@ -135,6 +143,21 @@ internal sealed class FileOutlineTool : RoslynMcpTool
 		}
 		
 		return results;
+	}
+	
+	// A partial method or property is listed by its definition, which may be in another part than
+	// its implementation; the part that holds either one declares it.
+	static bool DeclaredIn(ISymbol member, BaseTypeDeclarationSyntax part)
+	{
+		ISymbol? implementation = member switch {
+			IMethodSymbol   method   => method.PartialImplementationPart,
+			IPropertySymbol property => property.PartialImplementationPart,
+			_                        => null,
+		};
+		
+		return Within(member) || implementation is not null && Within(implementation);
+		
+		bool Within(ISymbol symbol) => symbol.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree == part.SyntaxTree && part.Span.Contains(reference.Span));
 	}
 	
 	

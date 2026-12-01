@@ -353,7 +353,6 @@ public sealed class ToolScopeCodeFixProvider : CodeFixProvider
 		return document.WithSyntaxRoot(newRoot);
 	}
 	
-	// Mirrors ToolScopeAnalyzer.TryGetMcpToolName — syntactic extraction of [McpServerTool(Name = "...")].
 	private static void RegisterFix006(CodeFixContext context, Diagnostic diagnostic, SyntaxNode root)
 	{
 		var arg = root
@@ -409,6 +408,8 @@ public sealed class ToolScopeCodeFixProvider : CodeFixProvider
 	}
 	
 	
+	// The syntactic extraction of [McpServerTool(Name = "...")] the analyzers use, so a fix names
+	// the tool exactly as the diagnostic it fixes read it.
 	private static string? GetMcpToolName(MethodDeclarationSyntax method)
 		=> ToolScopeHelpers.GetMcpToolName(method);
 	

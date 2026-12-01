@@ -12,8 +12,10 @@ internal static class GlobMatcher
 	///     Creates a reusable matcher for <paramref name="pattern"/>, a <c>filePattern</c> argument.
 	///     Operates on filenames only — path separators in the input produce unspecified results.
 	///     Supports * (within a segment), ** (across segments), ? (single char), and {a,b} (either): a name
-	///     matches when it matches any expansion. Fails, with the error to return, when the pattern
-	///     expands to more than <see cref="GlobBraces.MaxExpansions"/> patterns.
+	///     matches when it matches any expansion. Fails, with the error to return, wherever
+	///     <see cref="GlobBraces.TryExpand"/> refuses the pattern: one that is too long, that expands
+	///     to more than <see cref="GlobBraces.MaxExpansions"/> patterns, or whose expansion is too
+	///     much work.
 	/// </summary>
 	public static bool TryCreateMatcher(string pattern, out Func<string, bool> matcher, [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out string? error)
 	{

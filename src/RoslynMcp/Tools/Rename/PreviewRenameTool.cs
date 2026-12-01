@@ -33,7 +33,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		"Ambiguous names never rename a first match: the call fails with a structured candidates list — " +
 		"re-call with a candidate's containingType, or filePath + line. (If the server was started with " +
 		"--elicit and the client supports MCP elicitation, the user is asked to pick instead.) " +
-		"For direct text replacement without a review step, use roslyn_replace_in_code instead.")]
+		"For direct text replacement without a review step, use roslyn_replace_in_file instead.")]
 	public async Task<object> PreviewRename(
 		[Description("Current symbol name to rename, e.g. 'WindowKey'. Use roslyn_get_type_members or roslyn_find_references to verify the exact name before renaming.")] string symbolName,
 		[Description("New name for the symbol, e.g. 'WindowIdentity'. Must be a valid C# identifier.")] string newName,
@@ -175,7 +175,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		
 		var diff             = await SolutionDiff.BuildAsync(solution, newSolution, workspaceRoot, cancellationToken);
 		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
-		var token        = approvals.Register(solution, newSolution, diff, symbolKey, ApprovalWorkflow.Rename, fileRename, fileStates, workspaceBinding);
+		var token        = approvals.Register(solution, newSolution, symbolKey, ApprovalWorkflow.Rename, fileRename, fileStates, workspaceBinding);
 		var preConfirmed = approvals.IsSessionApproved(symbolKey);
 		
 		NoteIncompleteLoad(projectPath, changes: true);

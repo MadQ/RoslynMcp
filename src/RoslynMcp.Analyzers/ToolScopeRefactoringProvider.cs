@@ -192,8 +192,9 @@ public sealed class ToolScopeRefactoringProvider : CodeRefactoringProvider
 	
 	/// <summary>
 	///     Converts <c>scope.Record(...)</c> (a void statement) to
-	///     <c>return scope.Terminal(...)</c> by wrapping in a return statement with
-	///     a <c>null!</c> placeholder for the result.
+	///     <c>return scope.Terminal(...)</c> by wrapping in a return statement whose result is
+	///     a placeholder <c>new ErrorResult(...)</c> built from the Record's first argument, or from
+	///     <c>"TODO"</c> when it has none.
 	/// </summary>
 	private static async Task<Document> ConvertFromRecordToTerminalAsync(
 		Document document,

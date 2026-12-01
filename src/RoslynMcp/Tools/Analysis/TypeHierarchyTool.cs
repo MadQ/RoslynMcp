@@ -14,7 +14,7 @@ internal sealed class TypeHierarchyTool : RoslynMcpTool
 	[McpServerTool(Name = "roslyn_get_type_hierarchy", ReadOnly = true, Title = "Get Type Hierarchy", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Use this to understand where a type fits in the inheritance graph — its base type chain up to object, " +
-		"all interfaces it implements, and all types in the project that derive from it or implement it. " +
+		"all interfaces it implements, and all types in the solution that derive from it or implement it. " +
 		"Useful before refactoring a type to understand blast radius, or when navigating an unfamiliar class hierarchy. " +
 		"Base types (the chain up to object/ValueType) are always returned in full; interfaces and derived types " +
 		"are combined into a single paged list — use skip/take to paginate large hierarchies. " +

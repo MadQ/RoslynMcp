@@ -40,7 +40,9 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 		"reload servicing it has not finished — the workspace is behind disk. This is the only axis that can " +
 		"account for a newly added file, because drifted_files is built from documents the workspace already " +
 		"has and a brand-new file is not one of them. " +
-		"Any of these is fixed by roslyn_reload, which unloads the workspace so that the next call loads it afresh; drift alone can also be cleared by re-saving the files " +
+		"Drift, a pending reload and a load that came up short are fixed by roslyn_reload, which unloads the workspace so that the next " +
+		"call loads it afresh; a project never restored needs roslyn_restore_packages, and a failure in a project's own file needs " +
+		"that file fixed first. Drift alone can also be cleared by re-saving the files " +
 		"through roslyn editing tools. last_unhealthy_load is present when an unhealthy load happened " +
 		"at any point, even if the workspace has since recovered. " +
 		"Beside the three axes, unwatched_roots lists the directories whose file watcher could not start or has stopped, with the reason " +

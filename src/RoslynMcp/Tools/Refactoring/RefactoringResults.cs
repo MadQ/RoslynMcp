@@ -17,7 +17,14 @@ internal sealed record RefactoringActionChoice(
 	string? EquivalenceKey);
 
 /// <summary>An action a provider offered that the headless host cannot run, and why.</summary>
-internal sealed record UnavailableActionInfo(string Title, string Provider, string Reason);
+internal sealed record UnavailableActionInfo(string Title, string Provider, string Reason)
+{
+	/// <summary>
+	///     The diagnostic a code fix was offered for, which need not be the one asked about: a
+	///     companion at the same place is tried when it has no fixer. Absent for a refactoring.
+	/// </summary>
+	public string? DiagnosticId { get; init; }
+}
 
 /// <summary>A provider source as the tools report it: where it came from, what it yielded, what went wrong.</summary>
 internal sealed record ProviderSourceInfo(

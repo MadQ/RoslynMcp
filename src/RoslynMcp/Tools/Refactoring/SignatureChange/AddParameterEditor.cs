@@ -24,6 +24,28 @@ internal sealed class AddParameterEditor : SignatureEditor
 			
 			return "Cannot add parameters to abstract methods — override chain would break.";
 		
+		// The entries come from JSON an agent wrote: a missing property deserializes to null
+		// whatever the record declares, and a null name or type would throw in SyntaxFactory
+		// instead of being answered.
+		for(var i = 0; i < request.AddParameters.Length; i++) {
+			
+			var p = request.AddParameters[i];
+			
+			if(p is null)
+				
+				return $"addParameters entry {i + 1} is null; each entry needs a name and a type.";
+			
+			if(string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Type)) {
+				
+				var missing = string.IsNullOrWhiteSpace(p.Name)
+					? string.IsNullOrWhiteSpace(p.Type) ? "name and type" : "name"
+					: "type"
+				;
+				
+				return $"addParameters entry {i + 1}{(string.IsNullOrWhiteSpace(p.Name) ? "" : $" ('{p.Name}')")} has no {missing}; each entry needs a name and a type, and may give a defaultValue.";
+			}
+		}
+		
 		// Check for name collisions with existing parameters.
 		var existingNames = method.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal)
 		;

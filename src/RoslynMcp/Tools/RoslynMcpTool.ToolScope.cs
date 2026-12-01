@@ -32,8 +32,6 @@ internal abstract partial class RoslynMcpTool
 		string? cacheTag;          // null = no paging in play, else "STORED", "HIT" or "MISS" (#498)
 		int     estimatedTokens;
 		string? args;              // Serialized input args; included in log only on failure.
-		string? _pendingHint
-		;
 		string? pendingCaution;
 		long    deferredElapsed;   // Elapsed time at Dispose, for an entry the call filter writes later (#371).
 		
@@ -154,9 +152,6 @@ internal abstract partial class RoslynMcpTool
 		/// </summary>
 		internal void NoteStored() => cacheTag ??= "STORED";
 		
-		/// <summary>Stores a hint to be merged into the next <see cref="Outcome{T}"/> result (only if that result has no hint of its own).</summary>
-		public void SetHint(string hint) => _pendingHint = hint;
-		
 		/// <summary>Stores a caution to be merged into the next <see cref="Outcome{T}"/> result (only if that result has no caution of its own).</summary>
 		public void SetCaution(string caution) => pendingCaution = caution;
 		
@@ -276,9 +271,6 @@ internal abstract partial class RoslynMcpTool
 			return Convert.ToHexString(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int) buffer.Length)));
 		}
 		
-		/// <summary>Records a success detail appended to the log line on dispose.</summary>
-		public void Outcome(string detail) { this.detail = detail; completed = true; }
-		
 		/// <summary>Records a success detail and returns <paramref name="returnValue"/> for fluent use in return statements.</summary>
 		public T Outcome<T>(string detail, T returnValue)
 		{
@@ -290,7 +282,7 @@ internal abstract partial class RoslynMcpTool
 		}
 		
 		/// <summary>
-		///     Marks the call successful and merges the session note and any pending hint or caution into
+		///     Marks the call successful and merges the session note and any pending caution into
 		///     <paramref name="returnValue"/>. Shared by the success terminals, which differ only in how
 		///     they measure the response for the log.
 		/// </summary>
@@ -309,10 +301,10 @@ internal abstract partial class RoslynMcpTool
 			if(pendingCaution is null && returnValue is ToolResult { Caution: null } && WatchNews.TryTake(out var watchNews))
 				pendingCaution = watchNews;
 			
-			// Merge pending hint/caution into the result when it is a ToolResult.
+			// Merge the pending caution into the result when it is a ToolResult.
 			// Non-ToolResult returns (to be phased out) pass through unchanged.
-			if(returnValue is ToolResult tr && (_pendingHint is not null || pendingCaution is not null))
-				returnValue = (T)(object)(tr with { Hint = tr.Hint ?? _pendingHint, Caution = tr.Caution ?? pendingCaution });
+			if(returnValue is ToolResult tr && pendingCaution is not null)
+				returnValue = (T)(object)(tr with { Caution = tr.Caution ?? pendingCaution });
 			
 			// Joined to whatever caution the answer has, never left out for it.
 			if(addedCaution is not null && returnValue is ToolResult noted)

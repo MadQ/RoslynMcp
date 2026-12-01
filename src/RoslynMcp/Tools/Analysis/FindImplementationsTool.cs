@@ -14,12 +14,13 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 	
 	[McpServerTool(Name = "roslyn_find_implementations", ReadOnly = true, Title = "Find Implementations", OpenWorld = false, Idempotent = true)]
 	[Description(
-		"Use this to discover all concrete implementations of an interface or abstract class, or all overrides of an " +
-		"abstract or virtual method, across the entire project. " +
-		"This is the right tool when you need to know every type that fulfills a contract, or every method that overrides " +
-		"a base implementation — useful for impact analysis before refactoring. " +
+		"Use this to discover all concrete implementations of an interface or abstract class, all implementations of an " +
+		"interface method, or all overrides of an abstract or virtual method, across the entire solution. " +
+		"This is the right tool when you need to know every type that fulfills a contract, or every method that implements " +
+		"or overrides a member — useful for impact analysis before refactoring. " +
 		"For interface and abstract class symbols, returns implementing types. " +
-		"For abstract or virtual method symbols, returns overriding methods with full signatures. " +
+		"For a method of an interface, returns the methods that implement it (explicit implementations included); " +
+		"for an abstract or virtual method of a class, the overriding methods; both with full signatures. " +
 		"Each entry is its name and where it is declared: file, line, its lines ('108-158': pass them to roslyn_read_file to read " +
 		"the whole declaration) and at ('112:2': the line and column roslyn_replace_in_code takes), so an implementation can be read " +
 		"or edited without another lookup. One declared in a referenced assembly has its name only. " +
@@ -128,6 +129,9 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 				var allResults    = await OverridesAsync([methodSymbol], solution, rootPath, cancellationToken);
 				var methodDisplay = FormatMethod(methodSymbol);
 				
+				// For the log: an interface member's are implementations, though the answer keeps its shape.
+				var found = methodSymbol.ContainingType.TypeKind == TypeKind.Interface ? "implementation" : "override";
+				
 				// In the page shape, so that a later page cut from the kept result says it too.
 				var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
 				
@@ -139,19 +143,19 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 						
 						var page = Cut(merged, ref skip, ref take, out var more);
 						
-						return scope.Outcome($"{page.Length}/{merged.Length} override(s) across {report.Count(entry => entry.State == "searched")} solution(s)",
+						return scope.Outcome($"{page.Length}/{merged.Length} {found}(s) across {report.Count(entry => entry.State == "searched")} solution(s)",
 							new FindOverridesResult("method", methodDisplay, merged.Length, skip, take, page, null, more) { Solutions = report, Caution = caution, Hint = more ? AcrossPagingHint : null });
 					}
 				}
 				
 				if(allResults.Length == 0)
 					
-					return scope.Outcome("no overrides", new FindOverridesResult("method", methodDisplay, 0, skip, take, []) { Caution = caution });
+					return scope.Outcome($"no {found}s", new FindOverridesResult("method", methodDisplay, 0, skip, take, []) { Caution = caution });
 				
 				var shape  = OverridesShape(methodDisplay, caution);
 				var result = PaginateAndStore(allResults, ref skip, take, shape);
 				
-				return scope.Outcome($"{result.Items.Length}/{result.Total} override(s)", shape(result));
+				return scope.Outcome($"{result.Items.Length}/{result.Total} {found}(s)", shape(result));
 			}
 			
 			return scope.Error(new ErrorResult($"'{symbolName}' is not an abstract, virtual, or override method."));
@@ -174,16 +178,25 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 		return [..entries.OrderBy(entry => entry.Name)];
 	}
 	
-	/// <summary>The methods that override the symbols in a solution, by name.</summary>
+	/// <summary>
+	///     The methods that override the symbols in a solution, or for a member of an interface
+	///     the methods that implement it, by name.
+	/// </summary>
 	static async Task<ImplementationEntry[]> OverridesAsync(ISymbol[] symbols, Solution solution, string rootPath, CancellationToken cancellationToken)
 	{
 		var entries = new List<ImplementationEntry>();
 		
-		foreach(var method in symbols.OfType<IMethodSymbol>())
-			entries.AddRange(
-				(await RoslynSymbolFinder.FindOverridesAsync(method, solution, cancellationToken: cancellationToken))
-					.OfType<IMethodSymbol>()
-					.Select(m => Entry(FormatMethod(m), m, rootPath, cancellationToken)));
+		foreach(var method in symbols.OfType<IMethodSymbol>()) {
+			
+			// An interface member is implemented, not overridden: FindOverridesAsync answers
+			// nothing for it, so every interface method was "no overrides".
+			var found = method.ContainingType.TypeKind == TypeKind.Interface
+				? await RoslynSymbolFinder.FindImplementationsAsync(method, solution, cancellationToken: cancellationToken)
+				: await RoslynSymbolFinder.FindOverridesAsync(method, solution, cancellationToken: cancellationToken)
+			;
+			
+			entries.AddRange(found.OfType<IMethodSymbol>().Select(m => Entry(FormatMethod(m), m, rootPath, cancellationToken)));
+		}
 		
 		return [..entries.OrderBy(entry => entry.Name)];
 	}

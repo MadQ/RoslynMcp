@@ -570,7 +570,6 @@ Every `return` statement that carries a value must go through a scope terminal. 
 | Method | When to use |
 |--------|-------------|
 | `scope.Outcome(detail, returnValue)` | Normal success. `detail` is a short log annotation ("12 results", "3 files changed"). Serializes the return value for log peek and token estimate. **Use this for successful returns.** |
-| `scope.Outcome(detail)` | Success with no return value (rare — only for `void`-adjacent paths before final `return`). |
 | `scope.Outcome(detail, header, source)` | Success for a tool that returns source code (#328). `header` is a `ToolResult` serialized as one JSON line; `source` follows as a raw text block, so the model reads the code unescaped and can copy it verbatim into an edit. The overload taking a list of `(Header, Source)` parts writes a one-line JSON header before each part. Every block ends with a newline, because a client may join blocks with nothing between them. Never put source text in a `ToolResult` property. |
 | `scope.Error<T>(returnValue)` | Structured error. `T` must satisfy `where T : ToolResult, IToolError`. Marks the invocation failed, logs the error message. **Prefer over `Failed` when returning a known `ErrorResult` or custom `IToolError` type.** |
 | `scope.Failed(reason, returnValue)` | Unstructured failure. Use when the error is a raw string (e.g., caught exception message) and no `IToolError` type is appropriate. |

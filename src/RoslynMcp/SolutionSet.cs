@@ -226,13 +226,14 @@ internal static class SolutionSet
 }
 
 /// <summary>
-///     Where the current tool call has landed, for a call that named no project in a session
-///     whose root is a <see cref="SolutionSet"/>. Two things follow the call from the moment its
-///     solution is picked. The solution itself: a project file can be part of several loaded
-///     solutions, and a path to it alone would be answered by whichever was loaded last. And the
-///     root paths are relative to: such a call takes and reports paths relative to the root of
-///     the set, since a path relative to one solution could not be passed to the next call
-///     without naming that solution.
+///     Where the current tool call has landed. Two things follow the call from the moment its
+///     solution is picked. The solution itself (<see cref="Solution"/>), set wherever a call is
+///     narrowed from a solution to a project, in any session: a project file can be part of several
+///     loaded solutions, and a path to it alone would be answered by whichever was loaded last. And,
+///     only in a session whose root is a <see cref="SolutionSet"/>, the root paths are relative to
+///     (<see cref="ReportRoot"/>): such a call takes and reports paths relative to the root of the
+///     set, since a path relative to one solution could not be passed to the next call without
+///     naming that solution.
 /// </summary>
 internal sealed class CallLanding
 {

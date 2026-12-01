@@ -1,4 +1,4 @@
-﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace RoslynMcp.Tools.SignatureChange;
@@ -40,10 +40,6 @@ internal abstract class SignatureEditor
 internal sealed record SignatureChangeRequest
 {
 	public NewParameter[] AddParameters    { get; init; } = [];
-	// Phase 2:
-	// public string[]?   RemoveParameters   { get; init; }
-	// public Dictionary<int,int>? Reorder   { get; init; }
-	// public bool         BreakingMode      { get; init; }
 }
 
 internal sealed record NewParameter(string Name, string Type, string? DefaultValue);

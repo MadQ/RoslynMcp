@@ -16,7 +16,8 @@ internal sealed class GetLineCountTool : RoslynMcpTool
         "whether to read the full content with roslyn_read_file. " +
         "Accepts a comma-separated list of paths for efficient batch queries in a single call. " +
         "Tracked Roslyn text documents are counted from the in-memory workspace; untracked files are read " +
-        "from disk, so counts reflect the saved state for untracked files. " +
+        "from disk, so counts reflect the saved state for untracked files. Either way a count is the total_lines " +
+        "roslyn_read_file reports for the file (every line break it counts: CRLF, CR, LF, U+0085, U+2028 and U+2029; an empty file is one line). " +
         "Files not found return a null count with a per-entry error message rather than failing the " +
         "whole request — safe to use on mixed lists where some files may be absent.")]
     public async Task<object> GetLineCount(
@@ -157,32 +158,54 @@ internal sealed class GetLineCountTool : RoslynMcpTool
 	}
 
     /// <summary>
-    ///     Counts lines by scanning for newline chars without allocating a full string per line.
+    ///     Counts lines as <c>SourceText</c> and <c>TextLineReader</c> number them, the count
+    ///     <c>roslyn_read_file</c> reports as <c>total_lines</c>: a line ends at CR LF, CR, LF,
+    ///     U+0085, U+2028 or U+2029, and what follows the last break is a line, so N breaks are
+    ///     N + 1 lines and an empty file is one. Counting LF bytes gave a file with CR line ends
+    ///     one line, and a UTF-16 file a count of its byte pattern.
     /// </summary>
+    /// <remarks>
+    ///     Not <c>TextLineReader</c> itself: its line limit would refuse to count a file without
+    ///     line breaks, which a count streams through a fixed buffer and keeps nothing of. Decoded
+    ///     as <c>FileReader.OpenLines</c> decodes (byte order mark, else UTF-8).
+    /// </remarks>
     private static async Task<int> CountLinesAsync(string fullPath)
     {
-        var buffer    = new byte[8192];
-        var lineCount = 1; // A non-empty file has at least one line.
-        var isEmpty   = true
-;
+        const char NextLine           = (char) 0x0085;
+        const char LineSeparator      = (char) 0x2028;
+        const char ParagraphSeparator = (char) 0x2029;
+
+        var buffer    = new char[8192];
+        var lineCount = 1;
+        var afterCr   = false;
 
         // Shared with writers: a count is never written back, so a log another program is still
         // writing can be counted (#349).
         await using var stream = FileReader.OpenForCount(fullPath);
+        using var reader       = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
 
         int read;
 
-        while((read = await stream.ReadAsync(buffer)) > 0) {
-
-            isEmpty = false;
+        while((read = await reader.ReadAsync(buffer)) > 0) {
 
             for(var i = 0; i < read; i++) {
 
-                if(buffer[i] == '\n')
+                var c = buffer[i];
+
+                // The LF of a CR LF ends the line the CR already ended, also across two buffers.
+                if(c == '\n' && afterCr) {
+
+                    afterCr = false;
+                    continue;
+                }
+
+                afterCr = c == '\r';
+
+                if(c is '\r' or '\n' or NextLine or LineSeparator or ParagraphSeparator)
                     lineCount++;
             }
         }
 
-        return isEmpty ? 0 : lineCount;
+        return lineCount;
     }
 }

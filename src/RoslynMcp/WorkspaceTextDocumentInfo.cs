@@ -26,12 +26,9 @@ internal enum WorkspaceTextDocumentKind
 ///     it carries are meaningless against any other, so callers must not mix snapshots.
 /// </summary>
 internal sealed record WorkspaceTextDocumentInfo(
-	string                     FullPath,
 	WorkspaceTextDocumentKind  Kind,
 	ImmutableArray<DocumentId> DocumentIds)
 {
-	public bool IsTracked => Kind is not WorkspaceTextDocumentKind.None;
-	
 	/// <summary>
 	///     True when <see cref="WithText"/> can update this document in place. Analyzer-config
 	///     documents are tracked but excluded: <c>MSBuildWorkspace.CanApplyChange(ChangeAnalyzerConfigDocument)</c>
@@ -51,8 +48,8 @@ internal sealed record WorkspaceTextDocumentInfo(
 		var docIds = solution.GetDocumentIdsWithFilePath(fullPath);
 		
 		return docIds.IsEmpty
-			? new WorkspaceTextDocumentInfo(fullPath, WorkspaceTextDocumentKind.None, [])
-			: new WorkspaceTextDocumentInfo(fullPath, Classify(solution, docIds[0]), docIds);
+			? new WorkspaceTextDocumentInfo(WorkspaceTextDocumentKind.None, [])
+			: new WorkspaceTextDocumentInfo(Classify(solution, docIds[0]), docIds);
 	}
 	
 	static WorkspaceTextDocumentKind Classify(Solution solution, DocumentId id)

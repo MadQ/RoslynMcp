@@ -2078,12 +2078,17 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			: error with { Hint = $"{error.Hint} The snapshot of the file as it was before this write has the token '{backupToken}': roslyn_local_history (action: \"apply\") with it rolls the file back.".TrimStart() }
 	;
 	
-	// Returns recovery guidance that agents can act on when a write produces bad results.
-	protected static string BackupRecoveryHint(string relPath) =>
-		$"Both pre- and post-write snapshots were saved before the write. " +
-		$"Use roslyn_local_history (action: \"list\", filePath: \"{relPath}\") to find tokens — " +
-		"apply the \"post\" snapshot to restore the intended content, or the \"pre\" snapshot to roll back. " +
-		$"As a last resort: git checkout -- {relPath}";
+	// Returns recovery guidance that agents can act on when a write produces bad results. A file
+	// the write was creating has no pre snapshot (SaveBackupsAsync skips it), so the guidance
+	// for one must not send an agent looking for it.
+	protected static string BackupRecoveryHint(string relPath, bool newFile = false) => newFile
+		? "A post-write snapshot was saved before the write; the file did not exist before it, so there is no pre-write snapshot. " +
+		  $"Use roslyn_local_history (action: \"list\", filePath: \"{relPath}\") to find its token and apply it to restore the intended content, " +
+		  "or delete the file to roll back."
+		: $"Both pre- and post-write snapshots were saved before the write. " +
+		  $"Use roslyn_local_history (action: \"list\", filePath: \"{relPath}\") to find tokens — " +
+		  "apply the \"post\" snapshot to restore the intended content, or the \"pre\" snapshot to roll back. " +
+		  $"As a last resort: git checkout -- {relPath}";
 		
 		
 		/// <summary>
@@ -2143,9 +2148,6 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			return false;
 		}
 	}
-	
-	protected static string FormatModifiers(ISymbol symbol)
-		=> SymbolFormatter.FormatModifiers(symbol);
 	
 	/// <summary>
 	///     Finds the SyntaxTree <paramref name="filePath"/> names in the compilation. An absolute path, or a
@@ -2974,11 +2976,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		return string.IsNullOrEmpty(second) ? first : $"{first} {second}";
 	}
 	
-	/// <summary>
-	///     Joins three optional caution strings with a space, skipping null/empty. Fixed arity (no params
-	///     array, no LINQ) because this runs on most tool responses — keeps the hot path allocation-free
-	///     beyond the single result string.
-	/// </summary>
+	/// <summary>Joins three optional caution strings with a space, skipping null/empty; null when all are absent.</summary>
 	protected static string? ComposeCautions(string? first, string? second, string? third) =>
 		ComposeCautions(ComposeCautions(first, second), third);
 	
@@ -2994,6 +2992,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	{
 		string? preToken = null;
 		var    preSaved = false;
+		// Whether the pre phase is behind the call, saved or skipped: a failure after it is the
+		// post snapshot's, also for a new file, which has no pre snapshot to save.
+		var    preDone  = skipPre;
 		
 		try {
 			
@@ -3001,6 +3002,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				preToken = await backups.SavePreAsync(fullPath, projectPath, toolName);
 				preSaved = preToken is not null;
+				preDone  = true;
 			}
 			
 			await backups.SavePostAsync(fullPath, projectPath, toolName, postBytes);
@@ -3009,7 +3011,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			
-			var phase = preSaved ? "post" : "pre";
+			var phase = preDone ? "post" : "pre";
 			var hint  = preSaved
 				? "Resolve the issue and retry. The pre-change snapshot that was saved is not needed since the file was not touched."
 				: "Resolve the issue (disk space or permissions) and retry.";

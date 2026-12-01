@@ -751,10 +751,8 @@ internal sealed partial class WorkspaceManager
 				// reload was otherwise invisible in the log (#273).
 				logger.LogInfo("Reload", path is null ? $"Flagged ({reason})" : $"Flagged ({reason}): {path}");
 
-				#pragma warning disable CS0420 // A reference to a volatile field will not be treated as volatile
-				if(Volatile.Read(ref reloadVersion) == 0)
+				if(reloadVersion == 0)
 					Interlocked.Increment(ref reloadVersion);
-				#pragma warning restore CS0420
 
 				// The workspace is behind disk from here on, and stays so until a call that reads
 				// code runs the reload. A page token reads none, so without this count its cached

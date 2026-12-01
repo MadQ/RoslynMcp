@@ -1011,33 +1011,12 @@ internal sealed record SemanticSearchResult(
 	[property: JsonPropertyName("context")]       string?  Context = null
 ) : ToolResult;
 
-internal sealed record SemanticSearchListResult(
-	[property: JsonPropertyName("values")]      string[] Values,
-	[property: JsonPropertyName("description")] string   Description
-) : ToolResult;
-
 internal sealed record DiscoveryKindsResult(
 	[property: JsonPropertyName("mode")]         string   Mode,
 	[property: JsonPropertyName("count")]        int      Count,
 	[property: JsonPropertyName("common_kinds")] string[] CommonKinds,
 	[property: JsonPropertyName("all_kinds")]    string[] AllKinds
 ) : ToolResult;
-
-internal sealed record DiscoveryValuesResult(
-	[property: JsonPropertyName("mode")]  string   Mode,
-	[property: JsonPropertyName("kinds")] string[] Kinds
-) : ToolResult;
-
-internal sealed record DiscoveryContextsResult(
-	[property: JsonPropertyName("mode")]     string   Mode,
-	[property: JsonPropertyName("contexts")] string[] Contexts
-) : ToolResult;
-
-internal sealed record DiscoveryNoMatchResult(
-	[property: JsonPropertyName("message")]       string   Message,
-	[property: JsonPropertyName("provided_kind")] string   ProvidedKind,
-	[property: JsonPropertyName("valid_kinds")]   string[] ValidKinds
-) : ToolResult, IToolError;
 
 internal sealed record DetailedErrorResult(
 	[property: JsonPropertyName("details")] string Details
@@ -1061,7 +1040,7 @@ internal sealed record BuildResult(
 	[property: JsonPropertyName("skip_reason")]   string?          SkipReason,
 	[property: JsonPropertyName("duration_ms")]   long             DurationMs,
 	[property: JsonPropertyName("exit_code")]     int?             ExitCode,      // null when build_skipped is true (no build ran)
-	[property: JsonPropertyName("error_details")] string?          ErrorDetails = null // non-null when succeeded is false and errors[] is empty
+	[property: JsonPropertyName("error_details")] string?          ErrorDetails = null // the failed build's output tail, when its output parsed into no error finding (files[] and general hold none)
 ) : ToolResult;
 
 internal sealed record ReplaceInCodeResult(
@@ -1069,7 +1048,10 @@ internal sealed record ReplaceInCodeResult(
 	[property: JsonPropertyName("change_count")]  int      ChangeCount,
 	[property: JsonPropertyName("changed_nodes")] object[] ChangedNodes,
 	[property: JsonPropertyName("message")]       string?  Message     = null,
-	[property: JsonPropertyName("syntax_valid")]  bool     SyntaxValid = true
+	// Set only where the file as the edit leaves it was parsed and found free of errors (a write,
+	// a dry run); absent where nothing was parsed (no match, several matches), which it used to
+	// answer true for as well.
+	[property: JsonPropertyName("syntax_valid")]  bool?    SyntaxValid = null
 ) : ToolResult
 {
 	// What the file holds instead, when nothing matched (#476).
@@ -1148,7 +1130,7 @@ internal sealed record UnexpectedErrorResult(
 ///     a prior edit triggered an MSBuild reload and this call landed before it settled. The operation
 ///     is safe to retry once the reload completes (seconds). <see cref="Fault"/> carries the underlying
 ///     exception type and message for log diagnosis; <see cref="Retryable"/> is always <see langword="true"/>.
-///     Returned by the editing tools' guarded workspace-resolution helpers instead of letting the
+///     Returned by <see cref="RoslynMcpTool"/>'s resolution guards, for every tool, instead of letting the
 ///     exception propagate unhandled (which the MCP transport reports as an opaque invocation error).
 /// </summary>
 internal sealed record TransientWorkspaceError(

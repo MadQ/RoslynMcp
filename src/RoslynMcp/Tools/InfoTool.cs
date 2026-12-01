@@ -18,7 +18,7 @@ internal sealed class InfoTool : RoslynMcpTool
 	
 	[McpServerTool(Name = "roslyn_info", Title = "Server Info", ReadOnly = true, OpenWorld = false, Idempotent = true)]
 	[Description(
-		"Returns server metadata: version, build hash, process ID, uptime, and MSBuild discovery method; the default workspace " +
+		"Returns server metadata: version (with the build's commit hash), process ID, uptime, and MSBuild discovery method; the default workspace " +
 		"(default_workspace: the solution or project an omitted projectPath stands for, or why there is none, and which setting " +
 		"chose its root; for a root that holds several solutions below it, solutions lists them and which are loaded: a call " +
 		"then lands in the solution above the file it names); and the code-action " +

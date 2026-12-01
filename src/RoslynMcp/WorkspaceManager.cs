@@ -224,7 +224,7 @@ internal sealed record PartialReferences(ProjectKey Project, int Expected, strin
 /// </summary>
 internal sealed partial class WorkspaceManager : IDisposable
 {
-	record CacheEntry(string Key, WorkspaceInstance Instance, SecurityBoundary Boundary, DateTime LastAccess);
+	record CacheEntry(WorkspaceInstance Instance, SecurityBoundary Boundary, DateTime LastAccess);
 	
 	// Every path-keyed structure here compares paths as the file system does (SecurityBoundary.PathComparer):
 	// where names are case-sensitive Upper/ and upper/ are two directories, and a case-blind key would let
@@ -250,9 +250,10 @@ internal sealed partial class WorkspaceManager : IDisposable
 	readonly int        maxCachedWorkspaces;
 	readonly FileLogger logger;
 	
-	// Deferred disposal: evicted instances are held here with a grace period so concurrent
-	// callers that already hold a reference can finish before the instance is disposed.
-	// Swept on each eviction and in Dispose(). See issue #145 item 1.
+	// Deferred disposal: evicted instances, and the ones UnloadAll unloads on request (#554), are
+	// held here with a grace period so concurrent callers that already hold a reference can finish
+	// before the instance is disposed. Swept on each eviction, by UnloadAll and in Dispose(). See
+	// issue #145 item 1.
 	readonly List<(WorkspaceInstance Instance, DateTime EvictedAt)> retired = new()
 	;
 	const    int RetiredGraceSeconds = 30;
@@ -483,7 +484,7 @@ internal sealed partial class WorkspaceManager : IDisposable
 				// The instance's own, which it keeps in step with the projects it holds (#541).
 				var boundary = instance.Boundary;
 				
-				cache[cacheKey] = new CacheEntry(cacheKey, instance, boundary, DateTime.UtcNow);
+				cache[cacheKey] = new CacheEntry(instance, boundary, DateTime.UtcNow);
 				
 				return instance;
 			}
@@ -754,8 +755,9 @@ internal sealed partial class WorkspaceManager : IDisposable
 	
 	/// <summary>
 	///     Applies an updated solution to the workspace and writes changed documents to disk
-	///     (MSBuildWorkspace only). FSW events are suppressed during the write to prevent
-	///     reload loops. Use this instead of direct file I/O + <see cref="InvalidateFile"/>
+	///     (MSBuildWorkspace only). The file watchers stay live during the write (#358): their reports of
+	///     the written files are held back (<c>applyingPaths</c>) until the apply ends, and are then recognised
+	///     as the server's own write, so no reload loop starts. Use this instead of direct file I/O + <see cref="InvalidateFile"/>
 	///     for tools that already hold the updated <see cref="Solution"/> in memory.
 	/// </summary>
 	public bool ApplyChanges(string resolvedProjectPath, Solution newSolution)
@@ -1082,7 +1084,7 @@ internal sealed partial class WorkspaceManager : IDisposable
 				foreach(var csproj in instance.ProjectPaths)
 					projectToCacheKey.TryAdd(csproj, cacheKey);
 				
-				cache[cacheKey] = new CacheEntry(cacheKey, instance, instance.Boundary, DateTime.MinValue);
+				cache[cacheKey] = new CacheEntry(instance, instance.Boundary, DateTime.MinValue);
 				kept            = true;
 			}
 		}

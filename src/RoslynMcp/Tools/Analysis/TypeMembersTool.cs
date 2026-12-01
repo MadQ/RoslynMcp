@@ -11,7 +11,7 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 	
 	[McpServerTool(Name = "roslyn_get_type_members", ReadOnly = true, Title = "Get Type Members", OpenWorld = false, Idempotent = true)]
 	[Description(
-		"Use this to inspect a type's API surface — all fields, properties, methods, events, and (for enums) member values, " +
+		"Use this to inspect a type's API surface — all fields, properties, methods, events, nested types (members.namedtype), and (for enums) member values, " +
 		"with full signatures, modifiers, parameter types, return types, and XML doc summaries, listed by kind (members.method, members.property, …). " +
 		"This is the right first tool when you need to understand what a type can do before generating code that uses it. " +
 		"By default returns only members declared directly on the type; set includeInherited=true to also include " +
@@ -132,7 +132,7 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 	
 	private static INamedTypeSymbol? FindType(Compilation compilation, string typeName)
 	{
-		// Try global namespace lookup first (handles simple names).
+		// Try the metadata-name lookup first (handles fully-qualified names).
 		var direct = GetTypeByMetadataNameOrBest(compilation, typeName)
 		;
 		

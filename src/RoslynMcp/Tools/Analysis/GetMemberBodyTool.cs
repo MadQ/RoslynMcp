@@ -24,7 +24,7 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		"Returns a structured metadata error (not source) if the symbol is defined in a compiled assembly " +
 		"rather than project source code.")]
 	public async Task<object> GetMemberBody(
-		[Description("The declared symbol name, e.g. 'GetCompilation', 'RootPath', 'WorkspaceManager'. Use the simple name, not a qualified path.")] string symbolName,
+		[Description("The declared symbol name, e.g. 'GetCompilation', 'RootPath', 'WorkspaceManager'. A simple name, or a qualified one ('Type.Member', 'Ns.Type') to pick one of several declarations of the name.")] string symbolName,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional containing type to disambiguate when multiple types have a member with the same name, e.g. 'WorkspaceManager'.")] string? containingType = null,
 		CancellationToken ct = default)

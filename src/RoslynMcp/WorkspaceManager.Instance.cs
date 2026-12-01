@@ -974,7 +974,8 @@ internal sealed partial class WorkspaceManager
 			// to @lock, workspace and reloadGate; disposing them under it converts a slow load into
 			// an ObjectDisposedException on another thread — and @lock.Dispose() while a writer is
 			// inside it is worse than that. Leaking one instance is the strictly safer outcome:
-			// the process is either shutting down, or evicting a single LRU cache entry.
+			// the process is either shutting down, evicting a single LRU cache entry, or unloading its
+			// workspaces on request (UnloadAll, #554).
 			if(!reloadGate.Wait(ReloadQuiesceTimeout)) {
 
 				logger.LogError(

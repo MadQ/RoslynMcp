@@ -19,7 +19,7 @@ internal sealed class GetSymbolDocumentationTool : RoslynMcpTool
 		"using it, without reading its source code. " +
 		"For a brief summary only, use roslyn_get_symbol_definition; for full source code when docs are " +
 		"absent, use roslyn_get_member_body. " +
-		"Returns a structured empty result (not an error) when no XML doc comments are found for the symbol.")]
+		"When the symbol has no XML doc comments, answers an error that names the symbol and its kind.")]
 	public async Task<object> GetSymbolDocumentation(
 		[Description("The symbol name, e.g. 'WorkspaceManager', 'GetCompilation', 'RootPath'.")] string symbolName,
 		CancellationToken cancellationToken,

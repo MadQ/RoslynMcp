@@ -18,7 +18,7 @@ namespace RoslynMcp;
 ///     assemblies through <see cref="MefComposition"/>; the server's bundled fixers; a project's
 ///     analyzer references, reflected from the shadow-copied assemblies the diagnostics tool already
 ///     loads; and the assemblies or packages the user's and the project's config files name. Each
-///     source is loaded once and reports what it yielded and what went wrong, so a tool can say where
+///     source is loaded once per build of its files and reports what it yielded and what went wrong, so a tool can say where
 ///     an action came from and why a source contributed nothing. A provider that throws is a
 ///     <see cref="ProviderFailure"/>, never a failed call: the others still run.
 /// </summary>
@@ -298,7 +298,7 @@ internal sealed class CodeActionHost
 			
 			foreach(var action in registered)
 				Flatten(action, null, entry.Name, unavailable,
-					(leaf, title) => fixes.Add(new AvailableCodeFix(diagnostic.Id, entry.Name, title, leaf.EquivalenceKey, entry.Provider, leaf)));
+					(leaf, title) => fixes.Add(new AvailableCodeFix(entry.Name, title, leaf.EquivalenceKey, leaf)));
 		}
 		
 		return new CodeFixQuery(providers.Settings, fixes.ToImmutable(), unavailable.ToImmutable(), providers.Sources, failures.ToImmutable());

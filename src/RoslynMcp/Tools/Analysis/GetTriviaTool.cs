@@ -39,7 +39,7 @@ internal sealed class GetTriviaTool : RoslynMcpTool
     {
         using var scope = BeginTool("roslyn_get_trivia", filePath, new { projectPath, startLine, endLine, syntaxKind, triviaKind, includeLeading, includeTrailing, skip, take, listSyntaxKinds, listTriviaKinds });
 
-        if(TryHandleDiscovery(listSyntaxKinds, listTriviaKinds, listMemberKinds: false, listTypeKinds: false, listSearchContexts: false, out var discovery))
+        if(TryHandleDiscovery(listSyntaxKinds, listTriviaKinds, out var discovery))
 
             return scope.Outcome("discovery", discovery);
 

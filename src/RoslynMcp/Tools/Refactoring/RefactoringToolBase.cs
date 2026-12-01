@@ -24,13 +24,10 @@ internal abstract class RefactoringToolBase : RoslynMcpTool
 		"add endLine and endColumn.";
 	
 	protected sealed record RefactoringTarget(
-		string           ProjectPath,
-		Project          Project,
 		Document         Document,
 		string           FullPath,
 		string           RootPath,
 		SecurityBoundary Boundary,
-		SourceText       Text,
 		TextSpan         Span);
 	
 	/// <summary>
@@ -90,7 +87,7 @@ internal abstract class RefactoringToolBase : RoslynMcpTool
 				return (null, new ErrorResult("invalid_location", "The selection ends before it starts."));
 		}
 		
-		return (new RefactoringTarget(projectPath, project, document, fullPath, rootPath, boundary, text, TextSpan.FromBounds(start, end)), null);
+		return (new RefactoringTarget(document, fullPath, rootPath, boundary, TextSpan.FromBounds(start, end)), null);
 	}
 	
 	protected static RefactoringActionChoice Choice(RefactoringAction action, int index)

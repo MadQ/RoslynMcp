@@ -28,7 +28,7 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 		"Previews adding parameters to a method signature — step 1 of a two-step workflow; no files are written until roslyn_apply_signature_change is called. " +
 		"Creates a non-breaking forwarding overload of the original method, marked [Obsolete], so all existing call sites continue to compile unchanged. " +
 		"Returns a unified diff and a confirmation token — review the diff, then pass the token to roslyn_apply_signature_change to commit or cancel. " +
-		"Provide addParameters as a JSON array with name, type, and defaultValue for each new parameter. " +
+		"Provide addParameters as a JSON array with name, type, and an optional defaultValue for each new parameter. " +
 		"Provide containingType when multiple methods share the same name to avoid ambiguous matches. " +
 		"Ambiguous names never modify a first match: the call fails with a structured candidates list — " +
 		"re-call with a candidate's containingType. (If the server was started with --elicit and the client " +
@@ -40,7 +40,7 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 		McpServer server,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional containing type to disambiguate when multiple methods share the same name, e.g. 'OrderService'.")] string? containingType = null,
-		[Description("Parameters to add as a JSON array: [{\"name\":\"x\",\"type\":\"string\",\"defaultValue\":\"\\\"default\\\"\"}]. Each entry requires name, type, and defaultValue. Omit or pass null to preview the overload structure without adding parameters.")] string? addParameters = null)
+		[Description("Parameters to add as a JSON array: [{\"name\":\"x\",\"type\":\"string\",\"defaultValue\":\"\\\"default\\\"\"}]. Each entry requires name and type; defaultValue is optional (the forwarding overload passes 'default' for a parameter without one). At least one entry is required.")] string? addParameters = null)
 	{
 		using var scope = BeginTool("roslyn_change_signature", containingType is not null ? $"{containingType}.{methodName}" : methodName, new { containingType, addParameters });
 		
@@ -153,7 +153,7 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 		
 		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
 		var diff  = await SolutionDiff.BuildAsync(result.BaseSolution, newSolution, workspaceRoot, cancellationToken);
-		var token = approvals.Register(result.BaseSolution, newSolution, diff,
+		var token = approvals.Register(result.BaseSolution, newSolution,
 			$"{method.ContainingType?.ToDisplayString()}::{method.Name}({string.Join(",", method.Parameters.Select(p => p.Type.ToDisplayString()))})",
 			ApprovalWorkflow.SignatureChange,
 			null,

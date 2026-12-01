@@ -23,7 +23,8 @@ namespace RoslynMcp;
 ///     <para>
 ///         Security: this is a committed, potentially untrusted repo file. Only the
 ///         commit-worthy keys <c>elicit</c>, <c>workspace</c>, <c>vsVersion</c>, <c>solution</c>
-///         (a bare file name beside the config file), <c>ignore</c> (bare directory names) and
+///         (a bare file name beside the config file), <c>ignore</c> (bare directory names, paths below the file's
+///         directory and <c>!</c> exceptions, #543) and
 ///         <c>codeActions</c> (#389; the assembly paths it may name load only behind a per-user trust
 ///         opt-in) are honored.
 ///         Machine-specific settings (log, MSBuild, and backup paths) and <c>preload</c> are never
@@ -425,7 +426,8 @@ internal sealed class ProjectConfig
 				return Empty;
 			}
 			
-			// A file past the limit throws FileTooLargeException, logged below like any failed read.
+			// A file past the limit throws FileTooLargeException, caught below on its own: logged and
+			// taken as Empty, a file not to be used, not as a failed read to be tried again.
 			using var doc = JsonDocument.Parse(FileReader.ReadAllText(filePath, maxFileSizeBytes), new JsonDocumentOptions {
 				
 				AllowTrailingCommas = true,

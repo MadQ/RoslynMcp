@@ -12,8 +12,10 @@ namespace RoslynMcp;
 ///         is <see cref="MSBuildBootstrap"/>, which uses the same pattern.
 ///     </para>
 ///     <para>
-///         Call <see cref="Initialize"/> as the very first statement in <c>Program.cs</c> so that
-///         all DI-constructed services and static fields can safely read <see cref="Current"/>.
+///         Call <see cref="Initialize"/> before any DI setup or static field access that reads
+///         <see cref="Current"/>, so that all DI-constructed services and static fields can safely
+///         read it. <c>Program.cs</c> dispatches the CLI subcommands first, and the <c>hook</c>
+///         subcommand calls it itself on its <c>--log</c> path.
 ///     </para>
 /// </remarks>
 internal sealed class ServerArgs
@@ -29,8 +31,8 @@ internal sealed class ServerArgs
             $"{nameof(ServerArgs)}.{nameof(Initialize)}() must be called before accessing {nameof(Current)}.");
 
     /// <summary>
-    ///     Parses all CLI args and environment variables. Must be called exactly once, as the very
-    ///     first statement in <c>Program.cs</c>, before any DI setup or static field access.
+    ///     Parses all CLI args and environment variables. Must be called exactly once, before any DI
+    ///     setup or static field access that reads <see cref="Current"/>.
     ///     Throws if called a second time.
     /// </summary>
     public static void Initialize(string[] rawArgs)

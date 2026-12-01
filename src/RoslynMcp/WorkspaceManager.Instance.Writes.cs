@@ -117,7 +117,7 @@ internal sealed partial class WorkspaceManager
 				}
 		}
 		
-		// ── FileSystemWatcher ────────────────────────────────────────────────
+		// ── Applying solution changes ──────────────────────────────────────
 		
 		/// <summary>
 		///     Applies solution changes to the workspace, which in a project writes the changed
@@ -436,10 +436,6 @@ internal sealed partial class WorkspaceManager
 		//   The ordering of InvalidateFile vs the finally-decrement is not arbitrary.
 		//   The ownedDeletePaths pattern for rename suppression is not redundant.
 		//   The FSW Deleted/Created split is intentional. Change any of it carefully.
-		//
-		// Forwarding overload — non-rename writes have no movedFromPath to suppress.
-		internal Task WriteAndInvalidate(string fullPath, Func<Task> write)
-			=> WriteAndInvalidate(fullPath, null, write);
 		
 		// movedFromPath: for file renames, the old path whose FSW Deleted event should be consumed
 		// and not trigger a full reload — the new path's InvalidateFile handles workspace sync.
