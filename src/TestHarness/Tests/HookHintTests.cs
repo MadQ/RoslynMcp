@@ -438,6 +438,24 @@ static class HookHintTests
 			},
 				expected: "mcp__MadQ_RoslynMcp__"),
 			
+			// A declined .mcp.json entry is kept in the project's settings files as well, here the
+			// local one, which is not committed: the entry is passed over as one ~/.claude.json declines.
+			Keyed(ctx, "a .mcp.json entry the project's local settings decline is passed over", (config, session) => {
+				
+				File.WriteAllText(Path.Combine(session, ".mcp.json"), """{"mcpServers":{"declined":{"command":"madq-roslynmcp"}}}""");
+				Directory.CreateDirectory(Path.Combine(session, ".claude"));
+				File.WriteAllText(Path.Combine(session, ".claude", "settings.local.json"), """{"disabledMcpjsonServers":["declined"]}""");
+				File.WriteAllText(Path.Combine(config, ".claude.json"), """{"mcpServers":{"MadQ.RoslynMcp":{"command":"madq-roslynmcp"}}}""");
+			},
+				expected: "mcp__MadQ_RoslynMcp__"),
+			
+			// An entry is this server by the program it starts, never by text in an argument: a
+			// filesystem server listed first and given a directory named after the tool is not it.
+			Keyed(ctx, "a server given a directory named after the tool is not taken for it", (config, _) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"),
+					"""{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/work/madq-roslynmcp"]},"roslyn":{"command":"dotnet","args":["tool","run","madq-roslynmcp"]}}}"""),
+				expected: "mcp__roslyn__"),
+			
 			// Claude Code takes the first scope's entry for a key: a local server under the key the
 			// user's RoslynMcp entry has is what that key's tools are, so the key is not RoslynMcp's.
 			Keyed(ctx, "a key a scope before holds for another server is not taken", (config, session) =>

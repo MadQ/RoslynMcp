@@ -73,6 +73,24 @@ internal static partial class HookCommand
 			var local          = new List<JsonNode?>();
 			var taken          = new HashSet<string>(StringComparer.Ordinal);
 			
+			// A declined .mcp.json entry is also kept in the settings files: the user's, and each
+			// project's shared and local one, from the session's directory up to its repository's root.
+			var userSettings = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 }
+				? Path.Combine(configDirectory, "settings.json")
+				: Path.Combine(configDirectory, ".claude", "settings.json");
+			
+			AddNames(ReadObject(userSettings)?["disabledMcpjsonServers"], disabledShared);
+			
+			if(session is not null)
+				for(var directory = session; directory is not null; directory = Path.GetDirectoryName(directory)) {
+					
+					AddNames(ReadObject(Path.Combine(directory, ".claude", "settings.json"))?["disabledMcpjsonServers"], disabledShared);
+					AddNames(ReadObject(Path.Combine(directory, ".claude", "settings.local.json"))?["disabledMcpjsonServers"], disabledShared);
+					
+					if(Path.Exists(Path.Combine(directory, ".git")))
+						break;
+				}
+			
 			if(session is not null && config?["projects"] is JsonObject projects)
 				for(var directory = session; directory is not null; directory = Path.GetDirectoryName(directory))
 					foreach(var (project, settings) in projects)
@@ -153,8 +171,8 @@ internal static partial class HookCommand
 	
 	/// <summary>
 	///     The key of the entry in <paramref name="servers"/> that runs this server: the key
-	///     <c>setup</c> writes, or a command line that names the tool, the development host or the
-	///     script that starts either. A bare <c>roslynmcp</c> is not taken for it: an unrelated
+	///     <c>setup</c> writes, or a command line that starts the tool, the development host or the
+	///     script that starts either (<see cref="LaunchesThisServer"/>). A bare <c>roslynmcp</c> is not taken for it: an unrelated
 	///     package has that command (see <see cref="ToolCommand.AmbiguousServerKeys"/>).
 	/// </summary>
 	static string? OurServer(JsonNode? servers, IReadOnlySet<string> disabled, HashSet<string> taken)
@@ -174,26 +192,50 @@ internal static partial class HookCommand
 				
 				return key;
 			
-			if(entry is not JsonObject server)
-				continue;
-			
-			var words = new List<string>();
-			
-			if(server["command"] is JsonValue command && command.GetValueKind() == System.Text.Json.JsonValueKind.String)
-				words.Add(command.GetValue<string>());
-			
-			if(server["args"] is JsonArray args)
-				foreach(var arg in args)
-					if(arg is JsonValue value && value.GetValueKind() == System.Text.Json.JsonValueKind.String)
-						words.Add(value.GetValue<string>());
-			
-			if(words.Any(word => word.Contains(ToolCommand.Name, StringComparison.OrdinalIgnoreCase)
-				|| word.Contains("RoslynMcp.DevHost", StringComparison.OrdinalIgnoreCase)
-				|| word.Contains("Start-RoslynMcp", StringComparison.OrdinalIgnoreCase)))
+			if(entry is JsonObject server && LaunchesThisServer(server))
 				
 				return key;
 		}
 		
 		return null;
+	}
+	
+	/// <summary>
+	///     Whether an entry starts this server: its program is the tool or the development host, or
+	///     a launcher is handed one of them as a file (the script that starts either, the host's
+	///     assembly) or the tool by its command name (<c>dotnet tool run madq-roslynmcp</c>). Judged
+	///     by file names, never by text anywhere in an argument: another server given a directory
+	///     named <c>madq-roslynmcp</c> to serve is not this one.
+	/// </summary>
+	static bool LaunchesThisServer(JsonObject server)
+	{
+		var command = server["command"] is JsonValue value && value.GetValueKind() == System.Text.Json.JsonValueKind.String ? value.GetValue<string>() : "";
+		var program = Path.GetFileNameWithoutExtension(command);
+		
+		if(program.Equals(ToolCommand.Name, StringComparison.OrdinalIgnoreCase) || program.Equals("RoslynMcp.DevHost", StringComparison.OrdinalIgnoreCase))
+			
+			return true;
+		
+		// The launchers that take a tool by its command name.
+		var byName = program.ToLowerInvariant() is "dotnet" or "dnx" or "cmd";
+		
+		if(server["args"] is JsonArray args)
+			foreach(var arg in args) {
+				
+				if(arg is not JsonValue text || text.GetValueKind() != System.Text.Json.JsonValueKind.String)
+					continue;
+				
+				var word = text.GetValue<string>();
+				var file = Path.GetFileName(word);
+				
+				if(file.Equals("Start-RoslynMcp.ps1", StringComparison.OrdinalIgnoreCase)
+				   || file.Equals("RoslynMcp.DevHost.dll", StringComparison.OrdinalIgnoreCase)
+				   || file.Equals("RoslynMcp.DevHost.exe", StringComparison.OrdinalIgnoreCase)
+				   || byName && word.Equals(ToolCommand.Name, StringComparison.OrdinalIgnoreCase))
+					
+					return true;
+			}
+		
+		return false;
 	}
 }
