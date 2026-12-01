@@ -166,8 +166,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				Encoding encoding;
 				
 				try {
-					content  = FileReader.ReadAllText(fullPath, FileReader.DocumentLimit);
-					encoding = FileReader.EncodingOf(fullPath);
+					(content, encoding) = FileReader.ReadForEdit(fullPath, FileReader.DocumentLimit);
 				}
 				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 					

@@ -122,8 +122,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		Encoding encoding;
 		
 		try {
-			originalContent = FileReader.ReadAllText(fullPath, FileReader.DocumentLimit);
-			encoding        = FileReader.EncodingOf(fullPath);
+			(originalContent, encoding) = FileReader.ReadForEdit(fullPath, FileReader.DocumentLimit);
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			return scope.Error(ReadFailure(ex));

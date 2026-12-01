@@ -2053,6 +2053,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		FileTooLargeException tooLarge              => new FileTooLargeResult(tooLarge),
 		LineTooLongException tooLong                => new LineTooLongResult(tooLong),
+		NotUtf8Exception notUtf8                    => new ErrorResult(notUtf8.Message, "Save the file as UTF-8 (with or without a byte order mark) and edit it again. A C# file of a loaded project can be edited with roslyn_replace_in_code, which writes it in the encoding the project reads it in."),
 		_ when FileReader.IsHeldByAnotherHandle(ex) => new ErrorResult($"Failed to read file: {ex.Message}", HeldFileHint),
 		_                                           => new ErrorResult($"Failed to read file: {ex.Message}"),
 	};

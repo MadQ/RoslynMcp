@@ -39,9 +39,13 @@ static class EditEncodingTests
 	
 	static string Notes(string extra = "") => $"alpha\n{extra}beta\n";
 	
+	// Windows-1252, as a file of a legacy code page holds its text: one byte per character, no mark.
+	static byte[] Latin(string text) => Encoding.Latin1.GetBytes(text);
+	
 	internal static TestGroup Build(TestContext ctx)
 	{
-		var fx = TestFixtures.NewMsBuildProject("EditEncodings");
+		// loose/ is no part of the project: a C# file there is written by the server itself.
+		var fx = TestFixtures.NewMsBuildProject("EditEncodings", targetFrameworks: null, extraProjectXml: "<ItemGroup><Compile Remove=\"loose/**\" /></ItemGroup>");
 		
 		string[] tools = ["replace", "code", "insert", "batch", "write"];
 		
@@ -51,6 +55,21 @@ static class EditEncodingTests
 				File.WriteAllBytes(fx.PathOf($"{tool}_{name}.cs"), Bytes(Code($"{tool}_{name}", 1), encoding));
 				File.WriteAllBytes(fx.PathOf($"{tool}_{name}.txt"), Bytes(Notes(), encoding));
 			}
+		
+		// A C# file the workspace does not hold, for roslyn_replace_in_code's own write.
+		Directory.CreateDirectory(fx.PathOf("loose"));
+		
+		foreach(var (name, encoding) in Encodings)
+			File.WriteAllBytes(fx.PathOf($"loose/code_{name}.cs"), Bytes(Code($"loose_{name}", 1), encoding));
+		
+		// Windows-1252 without a mark: 'café' is not valid UTF-8 as these bytes.
+		foreach(var tool in new[] { "replace", "insert", "batch" })
+			File.WriteAllBytes(fx.PathOf($"latin_{tool}.txt"), Latin("café\nbeta\n"));
+		
+		File.WriteAllBytes(fx.PathOf("latin_code.cs"), Latin("class Latin\n{\n\tstring Name() => \"café\";\n\tint One() => 1;\n}\n"));
+		
+		// A config file saved with a mark, which roslyn_ignore rewrites.
+		File.WriteAllBytes(fx.PathOf(".madq_roslynmcp.json"), Bytes("{\n  \"ignore\": [\"generated\"]\n}\n", Encodings[0].Encoding));
 		
 		fx.Write("newline.txt", Notes());
 		fx.Write("blank.txt", Notes());
@@ -118,6 +137,55 @@ static class EditEncodingTests
 			Each("write", "txt",
 				file => Call("roslyn_write_file", new { filePath = file, content = "written\n", projectPath = fx.Csproj }),
 				_ => "written\n"),
+			
+			// A C# file of no project is read and written by roslyn_replace_in_code itself, not by
+			// the workspace, and keeps its encoding the same way.
+			Each("loose/code", "cs",
+				file => Call("roslyn_replace_in_code", new { filePath = file, nodeKind = "method", textPattern = "One", replacement = "int One() => 2;", projectPath = fx.Csproj }),
+				name => Code($"loose_{name}", 2)),
+			
+			// A file of a legacy code page without a mark: read as UTF-8, its 'é' became U+FFFD and
+			// the edit wrote that back. The edit is refused, saying why, and the file keeps its bytes.
+			new("edit encodings: an edit of a file that is not UTF-8 and has no mark is refused", async () => {
+				
+				var answers = new[] {
+					await Call("roslyn_replace_in_file", new { filePath = "latin_replace.txt", pattern = "beta", replacement = "gamma", projectPath = fx.Csproj }),
+					await Call("roslyn_insert_lines", new { filePath = "latin_insert.txt", insertAfter = "beta", text = "gamma", projectPath = fx.Csproj }),
+					await Call("roslyn_multi_edit", new { edits = new[] { new { op = "roslyn_replace_in_file", filePath = "latin_batch.txt", pattern = "beta", replacement = "gamma" } }, projectPath = fx.Csproj }),
+				};
+				
+				var kept    = new[] { "replace", "insert", "batch" }.All(tool => File.ReadAllBytes(fx.PathOf($"latin_{tool}.txt")).AsSpan().SequenceEqual(Latin("café\nbeta\n")));
+				var refused = answers.All(answer => answer?.ToJsonString().Contains("not valid UTF-8") == true);
+				
+				return kept && refused
+					? (true, "PASS")
+					: (false, $"FAIL  (kept: {kept}; answers: {string.Join(" | ", answers.Select(answer => answer?.ToJsonString()))})");
+			}),
+			
+			// A C# document of a project in a legacy code page: the workspace read it in that code
+			// page, and roslyn_replace_in_code writes it back in it, its other characters unchanged.
+			new("edit encodings: replace_in_code keeps a project document's legacy code page", async () => {
+				
+				var answer   = await Call("roslyn_replace_in_code", new { filePath = "latin_code.cs", nodeKind = "method", textPattern = "One", replacement = "int One() => 2;", projectPath = fx.Csproj });
+				var bytes    = File.ReadAllBytes(fx.PathOf("latin_code.cs"));
+				var expected = Latin("class Latin\n{\n\tstring Name() => \"café\";\n\tint One() => 2;\n}\n");
+				
+				return bytes.AsSpan().SequenceEqual(expected)
+					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()}; file: {Convert.ToHexString(bytes)})");
+			}),
+			
+			// roslyn_ignore rewrites the config file in the root: one saved with a mark keeps it.
+			new("edit encodings: roslyn_ignore keeps the config file's byte order mark", async () => {
+				
+				var answer = await Call("roslyn_ignore", new { action = "add", entry = "scratch", projectPath = fx.Csproj });
+				var bytes  = File.ReadAllBytes(fx.PathOf(".madq_roslynmcp.json"));
+				var text   = Encoding.UTF8.GetString(bytes);
+				
+				return bytes is [0xEF, 0xBB, 0xBF, ..] && text.Contains("scratch")
+					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()}; starts {Convert.ToHexString(bytes.AsSpan(0, Math.Min(6, bytes.Length)))})");
+			}),
 			
 			// A line break at the end of the text ends its last line: two rows are two lines, as
 			// every line-oriented tool reads them, and a table they are inserted into stays whole.

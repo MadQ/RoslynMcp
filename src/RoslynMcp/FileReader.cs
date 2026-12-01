@@ -21,6 +21,20 @@ internal sealed class FileTooLargeException : IOException
 }
 
 /// <summary>
+///     A file an edit refuses because it has no byte order mark and is not valid UTF-8 (#601): a
+///     legacy code page (Windows-1252, Latin-1) with characters outside ASCII. Read as UTF-8 each
+///     such character became U+FFFD, and the edit wrote that back, changing lines it was not
+///     asked to touch. An <see cref="IOException"/>, as <see cref="FileTooLargeException"/> is.
+/// </summary>
+internal sealed class NotUtf8Exception : IOException
+{
+	internal NotUtf8Exception(string path)
+		: base($"'{Path.GetFileName(path)}' has no byte order mark and is not valid UTF-8 (a legacy code page such as Windows-1252), so an edit would change characters it was not asked to touch. Nothing was written.")
+	{
+	}
+}
+
+/// <summary>
 ///     Centralised entry point for whole-file reads in RoslynMcp, the counterpart of
 ///     <see cref="FileWriter"/>: every read takes a limit, and a file that holds more than it is
 ///     refused with <see cref="FileTooLargeException"/> instead of being read into memory (#230).
@@ -278,6 +292,26 @@ internal static class FileReader
 		using var reader = OpenText(path, maxBytes, FileOptions.None);
 		
 		return reader.ReadToEnd();
+	}
+	
+	/// <summary>
+	///     A file's text and the encoding to write it back in, from one read, for an edit (#601):
+	///     decoded as <see cref="ReadAllText"/> decodes it, in the encoding <see cref="WrittenAs"/>
+	///     names. A file without a byte order mark that is not valid UTF-8 is refused with
+	///     <see cref="NotUtf8Exception"/>: decoded as UTF-8 it would come back with U+FFFD in place
+	///     of its other characters.
+	/// </summary>
+	internal static (string Text, Encoding Encoding) ReadForEdit(string path, long maxBytes)
+	{
+		var bytes    = ReadAllBytes(path, maxBytes);
+		var encoding = WrittenAs(bytes);
+		var preamble = encoding.GetPreamble().Length;
+		
+		if(preamble == 0 && !System.Text.Unicode.Utf8.IsValid(bytes))
+			
+			throw new NotUtf8Exception(path);
+		
+		return (encoding.GetString(bytes, preamble, bytes.Length - preamble), encoding);
 	}
 	
 	/// <summary>

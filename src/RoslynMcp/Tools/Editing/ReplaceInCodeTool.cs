@@ -104,21 +104,32 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			return scope.Error(solutionError);
 		var docIds   = solution.GetDocumentIdsWithFilePath(fullPath);
 		
-		// The file is written back in the encoding it has on disk, byte order mark included (#601).
+		// The file is written back in the encoding it has, byte order mark included (#601).
 		Encoding encoding;
-		
-		try {
-			encoding = FileReader.EncodingOf(fullPath);
-		}
-		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
-			return scope.Error(ReadFailure(ex));
-		}
 		
 		if(docIds.Length > 0) {
 			
 			var doc = solution.GetDocument(docIds[0])!;
 			sourceText = await doc.GetTextAsync(cancellationToken);
 			syntaxTree = (await doc.GetSyntaxTreeAsync(cancellationToken))!;
+			
+			// A mark on disk names the encoding. Without one, the document's own encoding where it
+			// is not UTF-8: the workspace read a file of a legacy code page in that code page, as
+			// its compiler does, and writing it as UTF-8 would change its other characters. A
+			// document whose file is gone from disk, with no reload yet, is written back as the
+			// workspace holds it, as it was before.
+			try {
+				encoding = FileReader.EncodingOf(fullPath);
+			}
+			catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) {
+				encoding = sourceText.Encoding ?? FileWriter.Utf8NoBom;
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+				return scope.Error(ReadFailure(ex));
+			}
+			
+			if(encoding.GetPreamble().Length == 0 && sourceText.Encoding is { CodePage: not 65001 } legacy)
+				encoding = legacy;
 		}
 		
 		else {
@@ -126,6 +137,13 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			try {
 				
 				var bytes = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit, cancellationToken);
+				
+				encoding = FileReader.WrittenAs(bytes);
+				
+				// No project reads this file, so there is no code page to read it in: a file
+				// without a mark that is not UTF-8 is refused, as the other edit tools refuse it.
+				if(encoding.GetPreamble().Length == 0 && !System.Text.Unicode.Utf8.IsValid(bytes))
+					throw new NotUtf8Exception(fullPath);
 				
 				sourceText = SourceText.From(bytes, bytes.Length, FileWriter.Utf8NoBom);
 			}
