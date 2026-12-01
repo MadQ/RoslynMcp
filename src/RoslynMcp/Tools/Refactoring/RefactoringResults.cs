@@ -23,7 +23,7 @@ internal sealed record UnavailableActionInfo(string Title, string Provider, stri
 	///     The diagnostic a code fix was offered for, which need not be the one asked about: a
 	///     companion at the same place is tried when it has no fixer. Absent for a refactoring.
 	/// </summary>
-	public string? Diagnostic { get; init; }
+	public string? DiagnosticId { get; init; }
 }
 
 /// <summary>A provider source as the tools report it: where it came from, what it yielded, what went wrong.</summary>

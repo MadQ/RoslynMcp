@@ -169,7 +169,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		;
 		
 		UnavailableActionInfo[]? unavailableInfo = unavailable.Count > 0
-			? [..unavailable.Distinct().Select(entry => new UnavailableActionInfo(entry.Action.Title, entry.Action.Provider, entry.Action.Reason) { Diagnostic = entry.Diagnostic })]
+			? [..unavailable.Distinct().Select(entry => new UnavailableActionInfo(entry.Action.Title, entry.Action.Provider, entry.Action.Reason) { DiagnosticId = entry.Diagnostic })]
 			: null
 		;
 		
@@ -211,9 +211,9 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			return scope.Failed("no fixes", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, [],
 				unavailable.Any(entry => entry.Diagnostic == askedId)
-					? $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why, each with the diagnostic it was offered for.{CompanionFailureNote(companionFailures)}"
+					? $"Diagnostic '{askedId}' was found, but every fix offered for it is one the server cannot run; unavailable says why, each with the diagnostic it was offered for.{CompanionFailureNote(companionFailures)}"
 					: unavailable.Count > 0
-						? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it; diagnostics at the same place offer only fixes the server cannot run, listed under unavailable with the diagnostic each was offered for.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
+						? $"Diagnostic '{askedId}' was found, but no code-fix provider available to the server supports it; diagnostics at the same place offer only fixes the server cannot run, listed under unavailable with the diagnostic each was offered for.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
 						: $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}",
 				"no fixes")
 			{
@@ -582,9 +582,10 @@ internal sealed record PreviewCodeFixResult : ToolResult, IToolError
 	public ProviderProblemInfo[]? ProviderProblems { get; init; }
 	
 	/// <summary>
-	///     The fixes offered for the diagnostic that the server cannot run (one that needs a dialog
-	///     for its options, one that changes more than documents), each with the reason, in the
-	///     shape <c>roslyn_list_refactorings</c> gives its own.
+	///     The fixes offered that the server cannot run (one that needs a dialog for its options,
+	///     one that changes more than documents), for the diagnostic asked about and for every
+	///     companion tried at the same place: each with the reason, in the shape
+	///     <c>roslyn_list_refactorings</c> gives its own, plus the id of the diagnostic it was offered for.
 	/// </summary>
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public UnavailableActionInfo[]? Unavailable { get; init; }
