@@ -2045,7 +2045,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     file of a legacy code page keeps its code page, and nothing is written in its place.
 	/// </summary>
 	protected static ErrorResult Unencodable(string filePath, string character, System.Text.Encoding encoding) => new(
-		$"'{filePath}' is in {encoding.EncodingName}, which has no '{character}' (U+{char.ConvertToUtf32(character, 0):X4}). Nothing was written.",
+		// A lone surrogate, which no encoding holds, is one char; a pair is one code point.
+		$"'{filePath}' is in {encoding.EncodingName}, which has no '{character}' (U+{(character.Length == 2 && char.IsSurrogatePair(character[0], character[1]) ? char.ConvertToUtf32(character[0], character[1]) : character[0]):X4}). Nothing was written.",
 		"Write the character another way (an escape in a string literal, an entity in markup), or save the file as UTF-8 first; the edit tools keep a file in the code page it is in.")
 	;
 	

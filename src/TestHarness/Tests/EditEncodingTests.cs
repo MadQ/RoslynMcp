@@ -69,6 +69,10 @@ static class EditEncodingTests
 		// UTF-8 with one byte of Windows-1252 in it: of no one encoding.
 		File.WriteAllBytes(fx.PathOf("mixed.txt"), [.. Encoding.UTF8.GetBytes("naïve caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
 		
+		// The same with a UTF-8 mark in front, which made it look like a UTF-8 file.
+		File.WriteAllBytes(fx.PathOf("mixed_bom.txt"), [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes("naïve caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
+
+		
 		File.WriteAllBytes(fx.PathOf("latin_code.cs"), Latin("class Latin\n{\n\tstring Name() => \"café\";\n\tint One() => 1;\n}\n"));
 		
 		// A config file saved with a mark, which roslyn_ignore rewrites.
@@ -183,15 +187,21 @@ static class EditEncodingTests
 			
 			// A file that is UTF-8 in part and another code page in part cannot be written back as it
 			// was in any one encoding: the edit is refused, saying why, and the file keeps its bytes.
-			new("edit encodings: an edit of a file of mixed encodings is refused", async () => {
+			new("edit encodings: an edit of a file of mixed encodings is refused, with a mark or without", async () => {
 				
-				byte[] before = File.ReadAllBytes(fx.PathOf("mixed.txt"));
+				var wrong = new List<string>();
 				
-				var answer = await Call("roslyn_replace_in_file", new { filePath = "mixed.txt", pattern = "beta", replacement = "gamma", projectPath = fx.Csproj });
+				foreach(var file in new[] { "mixed.txt", "mixed_bom.txt" }) {
+					
+					byte[] before = File.ReadAllBytes(fx.PathOf(file));
+					
+					var answer = await Call("roslyn_replace_in_file", new { filePath = file, pattern = "beta", replacement = "gamma", projectPath = fx.Csproj });
+					
+					if(!File.ReadAllBytes(fx.PathOf(file)).AsSpan().SequenceEqual(before) || answer?["error"]?.GetValue<string>().Contains("mixes UTF-8") != true)
+						wrong.Add($"{file}: {answer?.ToJsonString()}");
+				}
 				
-				return File.ReadAllBytes(fx.PathOf("mixed.txt")).AsSpan().SequenceEqual(before) && answer?["error"]?.GetValue<string>().Contains("mixes UTF-8") == true
-					? (true, "PASS")
-					: (false, $"FAIL  ({answer?.ToJsonString()})");
+				return wrong.Count == 0 ? (true, "PASS") : (false, $"FAIL  ({string.Join("; ", wrong)})");
 			}),
 			
 			// What an agent reads is what it can match: roslyn_read_file and the search of files on

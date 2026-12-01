@@ -330,9 +330,21 @@ internal static class FileReader
 		var encoding = WrittenAs(bytes);
 		var preamble = encoding.GetPreamble().Length;
 		
+		// A UTF-8 mark over bytes that are not all UTF-8: a file saved with the mark, into which a
+		// tool of another code page wrote a line. As mixed as one without the mark.
+		if(preamble > 0 && encoding is UTF8Encoding && !System.Text.Unicode.Utf8.IsValid(bytes.AsSpan(preamble)))
+			
+			return (Utf8OrLegacy.GetString(bytes, preamble, bytes.Length - preamble), null);
+		
 		if(preamble > 0 || System.Text.Unicode.Utf8.IsValid(bytes))
 			
 			return (encoding.GetString(bytes, preamble, bytes.Length - preamble), encoding);
+		
+		// A double-byte code page (Shift-JIS, GBK, Big5, Korean) makes byte pairs that are valid
+		// UTF-8 by chance, so a file of it would look mixed: its own round trip is tried first.
+		if(!LegacyCodePage.IsSingleByte && RoundTrips(LegacyCodePage, bytes))
+			
+			return (LegacyCodePage.GetString(bytes), LegacyCodePage);
 		
 		if(HoldsUtf8Sequence(bytes))
 			
@@ -361,12 +373,10 @@ internal static class FileReader
 	
 	// The legacy code page when it gives the bytes back as they are, else Latin-1, which maps
 	// every byte to a character and back: a file is never changed by being read and written.
-	static Encoding LegacyFor(byte[] bytes)
-	{
-		var legacy = LegacyCodePage;
-		
-		return legacy.GetBytes(legacy.GetString(bytes)).AsSpan().SequenceEqual(bytes) ? legacy : Encoding.Latin1;
-	}
+	static Encoding LegacyFor(byte[] bytes) => RoundTrips(LegacyCodePage, bytes) ? LegacyCodePage : Encoding.Latin1;
+
+	// Whether the bytes decode in the encoding to a text it encodes back into the same bytes.
+	static bool RoundTrips(Encoding encoding, byte[] bytes) => encoding.GetBytes(encoding.GetString(bytes)).AsSpan().SequenceEqual(bytes);
 	
 	/// <summary>
 	///     The code page a file without a mark that is not UTF-8 is read in: the system's ANSI code
@@ -432,7 +442,10 @@ internal static class FileReader
 			
 			public override bool Fallback(byte[] bytesUnknown, int index)
 			{
-				chars = LegacyCodePage.GetString(bytesUnknown);
+				// One run of bytes at a time: a double-byte code page's pair can be cut in two
+				// here, so such a page is read as Latin-1, byte for byte. A known limit of the reads
+				// a piece at a time; a whole-file read (Decode) reads it in its code page.
+				chars = (LegacyCodePage.IsSingleByte ? LegacyCodePage : Encoding.Latin1).GetString(bytesUnknown);
 				next  = 0;
 				
 				return chars.Length > 0;

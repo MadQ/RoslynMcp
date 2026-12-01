@@ -470,7 +470,11 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		if(original?.Contains("\r\n") ?? OperatingSystem.IsWindows())
 			output = output.Replace("\n", "\r\n");
 		
-		var bytes = FileWriter.Encode(output, encoding);
+		// A config in a legacy code page keeps it (#601): an entry it cannot hold refuses the change,
+		// where the encoder wrote '?' into the committed file.
+		if(!FileWriter.TryEncode(output, encoding, out var bytes, out var unencodable))
+			
+			return Unencodable(fileLabel, unencodable!, encoding);
 		
 		var (backupToken, backupError) = await SaveBackupsAsync(
 			backups, configPath, projectPath, "roslyn_ignore", bytes,
