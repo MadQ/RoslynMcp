@@ -219,6 +219,12 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		resultLines.AddRange(lines[insertIndex..]);
 		
 		
+		// A file of a legacy code page keeps it (#601): a character it cannot hold refuses the
+		// insertion, before the dry-run exit, so that a dry run's verdict is the write's.
+		if(!FileWriter.TryEncode(string.Join(eol, newLines), encoding, out _, out var unencodable))
+			
+			return scope.Failed("character not in the file's encoding", Unencodable(filePath, unencodable!, encoding));
+		
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new InsertLinesResult(false, insertIndex + 1, newLines.Length, Enumerable.Range(insertIndex + 1, newLines.Length),

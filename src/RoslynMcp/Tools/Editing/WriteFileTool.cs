@@ -79,10 +79,8 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		Encoding targetEncoding = FileWriter.Utf8NoBom;
 		
 		try {
-			existingContent = await FileReader.ReadAllTextAsync(fullPath, FileReader.DocumentLimit);
-			
 			// A file that is written over keeps its encoding, byte order mark included (#601).
-			targetEncoding  = FileReader.EncodingOf(fullPath);
+			(existingContent, targetEncoding) = await FileReader.ReadForEditAsync(fullPath, FileReader.DocumentLimit);
 		}
 		catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) { }
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
@@ -99,6 +97,12 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		var lineCount = CountLines(normalizedContent);
 		
+		// A file of a legacy code page keeps it (#601): a character it cannot hold refuses the
+		// write, before the dry-run exit, so that a dry run's verdict is the write's.
+		if(!FileWriter.TryEncode(normalizedContent, targetEncoding, out var writeBytes, out var unencodable))
+			
+			return scope.Failed("character not in the file's encoding", Unencodable(filePath, unencodable!, targetEncoding));
+		
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new WriteFileResult(
@@ -112,8 +116,6 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		// Compute the exact bytes that will land on disk so we can pass them to BackupStore.
 		// This lets Save() do correct dedup (skip if identical) and store PostWriteHash upfront.
-		byte[] writeBytes = FileWriter.Encode(normalizedContent, targetEncoding)
-		;
 		
 		// Save pre-change snapshot (existing files only) and post-change snapshot (always).
 		// Abort without touching the file if either snapshot fails to save.

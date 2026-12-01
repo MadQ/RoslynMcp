@@ -2041,6 +2041,15 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	}
 	
 	/// <summary>
+	///     The refusal of an edit that writes a character the file's encoding cannot hold (#601): a
+	///     file of a legacy code page keeps its code page, and nothing is written in its place.
+	/// </summary>
+	protected static ErrorResult Unencodable(string filePath, string character, System.Text.Encoding encoding) => new(
+		$"'{filePath}' is in {encoding.EncodingName}, which has no '{character}' (U+{char.ConvertToUtf32(character, 0):X4}). Nothing was written.",
+		"Write the character another way (an escape in a string literal, an entity in markup), or save the file as UTF-8 first; the edit tools keep a file in the code page it is in.")
+	;
+	
+	/// <summary>
 	///     The result of a file read that threw: <see cref="FileTooLargeResult"/> for a file past
 	///     the <see cref="FileReader"/> limit, otherwise the read's own message. A file held by
 	///     another handle (<see cref="FileReader.IsHeldByAnotherHandle"/>: a sharing violation on
@@ -2053,7 +2062,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		FileTooLargeException tooLarge              => new FileTooLargeResult(tooLarge),
 		LineTooLongException tooLong                => new LineTooLongResult(tooLong),
-		NotUtf8Exception notUtf8                    => new ErrorResult(notUtf8.Message, "Save the file as UTF-8 (with or without a byte order mark) and edit it again. A C# file of a loaded project can be edited with roslyn_replace_in_code, which writes it in the encoding the project reads it in."),
+		MixedEncodingException mixed                => new ErrorResult(mixed.Message, "Save the file in one encoding (UTF-8, or the code page of the rest of it) and edit it again."),
 		_ when FileReader.IsHeldByAnotherHandle(ex) => new ErrorResult($"Failed to read file: {ex.Message}", HeldFileHint),
 		_                                           => new ErrorResult($"Failed to read file: {ex.Message}"),
 	};

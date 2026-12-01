@@ -21,15 +21,15 @@ internal sealed class FileTooLargeException : IOException
 }
 
 /// <summary>
-///     A file an edit refuses because it has no byte order mark and is not valid UTF-8 (#601): a
-///     legacy code page (Windows-1252, Latin-1) with characters outside ASCII. Read as UTF-8 each
-///     such character became U+FFFD, and the edit wrote that back, changing lines it was not
-///     asked to touch. An <see cref="IOException"/>, as <see cref="FileTooLargeException"/> is.
+///     A file an edit refuses because its bytes are of no one encoding (#601): no byte order
+///     mark, UTF-8 sequences, and bytes that are no UTF-8, as a UTF-8 file that a tool of
+///     another code page wrote a line into has. No encoding writes both back as they were. An
+///     <see cref="IOException"/>, as <see cref="FileTooLargeException"/> is.
 /// </summary>
-internal sealed class NotUtf8Exception : IOException
+internal sealed class MixedEncodingException : IOException
 {
-	internal NotUtf8Exception(string path)
-		: base($"'{Path.GetFileName(path)}' has no byte order mark and is not valid UTF-8 (a legacy code page such as Windows-1252), so an edit would change characters it was not asked to touch. Nothing was written.")
+	internal MixedEncodingException(string path)
+		: base($"'{Path.GetFileName(path)}' mixes UTF-8 with bytes of another code page, so no encoding writes it back as it was, and it was not edited. Nothing was written.")
 	{
 	}
 }
@@ -91,13 +91,13 @@ internal static class FileReader
 	/// <summary>
 	///     Opens <paramref name="path"/> to read its lines one at a time (#327, #401), up to
 	///     <see cref="StreamLimit"/> bytes and <see cref="TextLineReader.LineLimit"/> characters a
-	///     line. Decoded as <see cref="ReadLines"/> decodes, which is also how
-	///     <c>roslyn_read_file</c> decodes a file it reads whole: a byte order mark selects the
-	///     encoding, a file without one is UTF-8, and a byte that is not valid becomes U+FFFD.
+	///     line. Decoded as <see cref="ReadLines"/> decodes: a byte order mark selects the
+	///     encoding, a file without one is UTF-8, and a byte that is not valid UTF-8 is read in the
+	///     legacy code page (<see cref="Utf8OrLegacy"/>), as <see cref="Decode"/> reads a legacy file.
 	///     Shared like every read whose content comes out (<see cref="ReadSharing"/>).
 	/// </summary>
 	internal static TextLineReader OpenLines(string path) =>
-		new(path, new StreamReader(BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+		new(path, new StreamReader(BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing), Utf8OrLegacy, detectEncodingFromByteOrderMarks: true))
 	;
 	
 	/// <summary>
@@ -287,53 +287,124 @@ internal static class FileReader
 		return rest.ToArray();
 	}
 	
-	internal static string ReadAllText(string path, long maxBytes)
-	{
-		using var reader = OpenText(path, maxBytes, FileOptions.None);
-		
-		return reader.ReadToEnd();
-	}
+	internal static string ReadAllText(string path, long maxBytes) => Decode(ReadAllBytes(path, maxBytes)).Text;
 	
 	/// <summary>
 	///     A file's text and the encoding to write it back in, from one read, for an edit (#601):
-	///     decoded as <see cref="ReadAllText"/> decodes it, in the encoding <see cref="WrittenAs"/>
-	///     names. A file without a byte order mark that is not valid UTF-8 is refused with
-	///     <see cref="NotUtf8Exception"/>: decoded as UTF-8 it would come back with U+FFFD in place
-	///     of its other characters.
+	///     <see cref="Decode"/>'s answer for the file's bytes.
 	/// </summary>
-	internal static (string Text, Encoding Encoding) ReadForEdit(string path, long maxBytes)
+	internal static (string Text, Encoding Encoding) ReadForEdit(string path, long maxBytes) => ForEdit(path, Decode(ReadAllBytes(path, maxBytes)));
+	
+	/// <inheritdoc cref="ReadForEdit"/>
+	internal static async Task<(string Text, Encoding Encoding)> ReadForEditAsync(string path, long maxBytes) => ForEdit(path, Decode(await ReadAllBytesAsync(path, maxBytes)));
+	
+	// A file of no one encoding cannot be written back as it was: an edit of it is refused.
+	static (string Text, Encoding Encoding) ForEdit(string path, (string Text, Encoding? Encoding) decoded) =>
+		(decoded.Text, decoded.Encoding ?? throw new MixedEncodingException(path))
+	;
+	
+	/// <summary>
+	///     The text of a file's bytes and the encoding it is written back in (#601), one rule for
+	///     every read that decodes a whole file and every edit that writes one back:
+	///     <list type="bullet">
+	///         <item>a byte order mark names the encoding (UTF-8, UTF-16, UTF-32, either byte
+	///         order), and the file is written back with the mark;</item>
+	///         <item>bytes without a mark that are valid UTF-8 are UTF-8, written back without one;</item>
+	///         <item>bytes without a mark of which none is a UTF-8 sequence of more than one byte
+	///         are a legacy code page, written back in it, without a mark:
+	///         <see cref="LegacyCodePage"/> when its decoding gives back the same bytes, else
+	///         Latin-1, which gives back any bytes;</item>
+	///         <item>bytes that hold UTF-8 sequences and bytes that are no UTF-8 are of no one
+	///         encoding: read as <see cref="Utf8OrLegacy"/> reads them, a piece at a time, and of no
+	///         encoding to write back in (null), so an edit of such a file is refused
+	///         (<see cref="MixedEncodingException"/>). Read whole as a legacy code page, its UTF-8
+	///         characters, line separators included, were mangled.</item>
+	///     </list>
+	///     Such files are common in older repositories. Read as UTF-8, every character outside
+	///     ASCII became U+FFFD, and an edit wrote that back into lines it was not asked to touch;
+	///     the edit tools wrote every file as UTF-8 without a mark, so an edit also took the mark off
+	///     a file that had one and turned a UTF-16 file into UTF-8.
+	/// </summary>
+	internal static (string Text, Encoding? Encoding) Decode(byte[] bytes)
 	{
-		var bytes    = ReadAllBytes(path, maxBytes);
 		var encoding = WrittenAs(bytes);
 		var preamble = encoding.GetPreamble().Length;
 		
-		if(preamble == 0 && !System.Text.Unicode.Utf8.IsValid(bytes))
+		if(preamble > 0 || System.Text.Unicode.Utf8.IsValid(bytes))
 			
-			throw new NotUtf8Exception(path);
+			return (encoding.GetString(bytes, preamble, bytes.Length - preamble), encoding);
 		
-		return (encoding.GetString(bytes, preamble, bytes.Length - preamble), encoding);
+		if(HoldsUtf8Sequence(bytes))
+			
+			return (Utf8OrLegacy.GetString(bytes), null);
+		
+		var legacy = LegacyFor(bytes);
+		
+		return (legacy.GetString(bytes), legacy);
+	}
+	
+	// Whether the bytes hold a valid UTF-8 sequence of more than one byte, which no legacy file
+	// holds but by chance and a file that is UTF-8 in part does.
+	static bool HoldsUtf8Sequence(ReadOnlySpan<byte> bytes)
+	{
+		while(!bytes.IsEmpty) {
+			
+			if(Rune.DecodeFromUtf8(bytes, out _, out var consumed) == System.Buffers.OperationStatus.Done && consumed > 1)
+				
+				return true;
+			
+			bytes = bytes[Math.Max(consumed, 1)..];
+		}
+		
+		return false;
+	}
+	
+	// The legacy code page when it gives the bytes back as they are, else Latin-1, which maps
+	// every byte to a character and back: a file is never changed by being read and written.
+	static Encoding LegacyFor(byte[] bytes)
+	{
+		var legacy = LegacyCodePage;
+		
+		return legacy.GetBytes(legacy.GetString(bytes)).AsSpan().SequenceEqual(bytes) ? legacy : Encoding.Latin1;
 	}
 	
 	/// <summary>
-	///     The encoding to write <paramref name="path"/> back in, from its first bytes (#601): the
-	///     one its byte order mark names (UTF-8, UTF-16 or UTF-32, either byte order), with the mark,
-	///     and UTF-8 without one for a file that has none, which is how the reads here decode it. The
-	///     edit tools wrote every file as UTF-8 without a mark, so an edit took the mark off a file
-	///     that had one and turned a UTF-16 file into UTF-8.
+	///     The code page a file without a mark that is not UTF-8 is read in: the system's ANSI code
+	///     page on Windows, which the compiler and Roslyn's own reads take for such a file, else
+	///     Windows-1252, the one such files most often are in. Never UTF-8, which is no legacy page.
 	/// </summary>
-	internal static Encoding EncodingOf(string path)
+	internal static readonly Encoding LegacyCodePage =
+		CodePagesEncodingProvider.Instance.GetEncoding(0) is { CodePage: not 65001 } ansi
+			? ansi
+			: CodePagesEncodingProvider.Instance.GetEncoding(1252)!
+	;
+	
+	/// <summary>
+	///     UTF-8 for a read that decodes a file a piece at a time (<see cref="OpenLines"/>,
+	///     <see cref="ReadLines"/>), which cannot know before its end whether the file is valid
+	///     UTF-8: a byte that is not valid becomes its character in <see cref="LegacyCodePage"/>,
+	///     not U+FFFD, so a line of a legacy file reads as <see cref="Decode"/> reads it.
+	/// </summary>
+	internal static readonly Encoding Utf8OrLegacy = Encoding.GetEncoding("utf-8", EncoderFallback.ReplacementFallback, new LegacyByteFallback());
+	
+	/// <summary>
+	///     A file read into the workspace (a flush, an invalidation, an AdhocWorkspace's source): its
+	///     bytes as <see cref="Decode"/> decodes them, so the workspace holds what the edit tools
+	///     read and write. Read with the encoding the caller's text loader would have guessed, a
+	///     legacy file an edit had just written came back into the workspace as U+FFFD.
+	/// </summary>
+	internal static Microsoft.CodeAnalysis.Text.SourceText TextOf(Stream stream)
 	{
-		Span<byte> head = stackalloc byte[4];
+		using var buffer = new MemoryStream();
 		
-		int read;
+		stream.CopyTo(buffer);
 		
-		using(var stream = OpenFile(path, FileOptions.None, ReadSharing))
-			read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+		var (text, encoding) = Decode(buffer.ToArray());
 		
-		return WrittenAs(head[..read]);
+		return Microsoft.CodeAnalysis.Text.SourceText.From(text, encoding ?? FileWriter.Utf8NoBom);
 	}
 	
-	/// <summary>The encoding <see cref="EncodingOf"/> answers for a file that begins with <paramref name="head"/>.</summary>
+	/// <summary>The encoding a byte order mark at the start of <paramref name="head"/> names, with the mark; UTF-8 without one where there is none.</summary>
 	internal static Encoding WrittenAs(ReadOnlySpan<byte> head) => head switch {
 		
 		[0xEF, 0xBB, 0xBF, ..]       => new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
@@ -345,13 +416,50 @@ internal static class FileReader
 		_                            => FileWriter.Utf8NoBom,
 	};
 	
-
-	internal static async Task<string> ReadAllTextAsync(string path, long maxBytes)
+	// One byte that is not valid UTF-8, decoded in the legacy code page.
+	sealed class LegacyByteFallback : DecoderFallback
 	{
-		using var reader = OpenText(path, maxBytes, FileOptions.Asynchronous);
+		public override int MaxCharCount => 4;
 		
-		return await reader.ReadToEndAsync();
+		public override DecoderFallbackBuffer CreateFallbackBuffer() => new Buffer();
+		
+		sealed class Buffer : DecoderFallbackBuffer
+		{
+			string chars = "";
+			int    next;
+			
+			public override int Remaining => chars.Length - next;
+			
+			public override bool Fallback(byte[] bytesUnknown, int index)
+			{
+				chars = LegacyCodePage.GetString(bytesUnknown);
+				next  = 0;
+				
+				return chars.Length > 0;
+			}
+			
+			public override char GetNextChar() => next < chars.Length ? chars[next++] : '\0';
+			
+			public override bool MovePrevious()
+			{
+				if(next == 0)
+					return false;
+				
+				next--;
+				
+				return true;
+			}
+			
+			public override void Reset()
+			{
+				chars = "";
+				next  = 0;
+			}
+		}
 	}
+	
+
+	internal static async Task<string> ReadAllTextAsync(string path, long maxBytes) => Decode(await ReadAllBytesAsync(path, maxBytes)).Text;
 	
 	internal static string[] ReadAllLines(string path, long maxBytes) => [..ReadLines(path, maxBytes)];
 	
@@ -379,7 +487,7 @@ internal static class FileReader
 	};
 	
 	static StreamReader OpenText(string path, long maxBytes, FileOptions options) =>
-		new(BoundedStream.Open(path, maxBytes, options, ReadSharing), Encoding.UTF8, detectEncodingFromByteOrderMarks: true)
+		new(BoundedStream.Open(path, maxBytes, options, ReadSharing), Utf8OrLegacy, detectEncodingFromByteOrderMarks: true)
 	;
 	
 	/// <summary>

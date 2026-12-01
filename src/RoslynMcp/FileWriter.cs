@@ -76,6 +76,34 @@ internal static class FileWriter
     /// </summary>
     internal static byte[] Encode(string text, Encoding encoding) => [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
 
+    /// <summary>
+    ///     <see cref="Encode"/>, refusing a character <paramref name="encoding"/> has no bytes for
+    ///     (#601): a legacy code page has no '→' and no CJK, and its encoder writes '?' for one
+    ///     without a word, so an edit reported success while the file held what the agent did not
+    ///     write. <paramref name="character"/> is the first such character.
+    /// </summary>
+    internal static bool TryEncode(string text, Encoding encoding, out byte[] bytes, out string? character)
+    {
+        var strict = (Encoding) encoding.Clone();
+
+        strict.EncoderFallback = EncoderFallback.ExceptionFallback;
+
+        try {
+
+            bytes     = [.. encoding.GetPreamble(), .. strict.GetBytes(text)];
+            character = null;
+
+            return true;
+        }
+        catch(EncoderFallbackException ex) {
+
+            bytes     = [];
+            character = ex.CharUnknown != '\0' ? ex.CharUnknown.ToString() : $"{ex.CharUnknownHigh}{ex.CharUnknownLow}";
+
+            return false;
+        }
+    }
+
     internal static Task WriteAllBytesAsync(string path, byte[] bytes) =>
         WriteWithRetryAsync(() => File.WriteAllBytesAsync(path, bytes), path)
 ;

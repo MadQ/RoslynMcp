@@ -291,6 +291,22 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				broken.Add(new(file.Relative, ChangedLines(file)) { State = "not_written", Error = $"The batch would add {quoted}" });
 		}
 		
+		// A file of a legacy code page keeps it (#601): one that cannot hold a character the batch
+		// writes is named, and nothing is written.
+		var unwritable = new List<MultiEditFile>();
+		
+		foreach(var file in files.Values)
+			if(!FileWriter.TryEncode(file.NewContent, file.Encoding, out _, out var character))
+				unwritable.Add(new(file.Relative, ChangedLines(file)) { State = "not_written", Error = Unencodable(file.Relative, character!, file.Encoding).Error });
+		
+		if(unwritable.Count > 0)
+			
+			return scope.Failed("character not in the file's encoding", new MultiEditResult(false, edits.Length, outcomes, [..unwritable],
+				$"Nothing was written: {unwritable.Count} file(s) cannot hold a character the batch writes, named in files[].")
+			{
+				Hint = "Write the character another way (an escape in a string literal, an entity in markup), or save the file as UTF-8 first; the edit tools keep a file in the code page it is in.",
+			});
+		
 		if(broken.Count > 0)
 			
 			return scope.Failed("would add syntax errors", new MultiEditResult(false, edits.Length, outcomes, [..broken],

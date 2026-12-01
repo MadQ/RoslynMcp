@@ -485,7 +485,7 @@ internal sealed partial class WorkspaceManager
 				
 				using var stream = FileReader.OpenUnbounded(path);
 				
-				return held.ContentEquals(SourceText.From(stream, FileWriter.Utf8NoBom));
+				return held.ContentEquals(FileReader.TextOf(stream));
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 				

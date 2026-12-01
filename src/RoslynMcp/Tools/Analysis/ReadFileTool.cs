@@ -84,7 +84,11 @@ internal sealed class ReadFileTool : RoslynMcpTool
 					// program is saving must not be read half-done (#349).
 					var bytes = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit);
 					
-					sourceText = SourceText.From(bytes, bytes.Length);
+					// Decoded by the rule the edit tools read and write by (#601), so a line read here is one
+			// an edit's pattern matches, a legacy code page's characters included.
+			var (text, encoding) = FileReader.Decode(bytes);
+			
+			sourceText = SourceText.From(text, encoding);
 				}
 				catch(FileTooLargeException) {
 					

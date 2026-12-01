@@ -113,13 +113,24 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			sourceText = await doc.GetTextAsync(cancellationToken);
 			syntaxTree = (await doc.GetSyntaxTreeAsync(cancellationToken))!;
 			
-			// A mark on disk names the encoding. Without one, the document's own encoding where it
-			// is not UTF-8: the workspace read a file of a legacy code page in that code page, as
-			// its compiler does, and writing it as UTF-8 would change its other characters. A
-			// document whose file is gone from disk, with no reload yet, is written back as the
+			// The encoding is the file's, by the rule every read and edit shares (FileReader.Decode).
+			// A document whose file is gone from disk, with no reload yet, is written back as the
 			// workspace holds it, as it was before.
 			try {
-				encoding = FileReader.EncodingOf(fullPath);
+				
+				var (onDisk, diskEncoding) = await FileReader.ReadForEditAsync(fullPath, FileReader.DocumentLimit);
+				
+				encoding = diskEncoding;
+				
+				// A file of a legacy code page is taken as the edit tools read it. Roslyn reads one
+				// in the system's code page on Windows, as Decode does, but as UTF-8 elsewhere, and
+				// its text there holds U+FFFD for every character outside ASCII: an edit of that text
+				// wrote them back into lines it was not asked to touch.
+				if(encoding.CodePage is not (65001 or 1200 or 1201 or 12000 or 12001) && !sourceText.ContentEquals(SourceText.From(onDisk, encoding))) {
+					
+					sourceText = SourceText.From(onDisk, encoding);
+					syntaxTree = CSharpSyntaxTree.ParseText(sourceText, (CSharpParseOptions?) doc.Project.ParseOptions, fullPath, cancellationToken);
+				}
 			}
 			catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) {
 				encoding = sourceText.Encoding ?? FileWriter.Utf8NoBom;
@@ -127,25 +138,16 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 				return scope.Error(ReadFailure(ex));
 			}
-			
-			if(encoding.GetPreamble().Length == 0 && sourceText.Encoding is { CodePage: not 65001 } legacy)
-				encoding = legacy;
 		}
 		
 		else {
 			
 			try {
 				
-				var bytes = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit, cancellationToken);
+				var (text, textEncoding) = await FileReader.ReadForEditAsync(fullPath, FileReader.DocumentLimit);
 				
-				encoding = FileReader.WrittenAs(bytes);
-				
-				// No project reads this file, so there is no code page to read it in: a file
-				// without a mark that is not UTF-8 is refused, as the other edit tools refuse it.
-				if(encoding.GetPreamble().Length == 0 && !System.Text.Unicode.Utf8.IsValid(bytes))
-					throw new NotUtf8Exception(fullPath);
-				
-				sourceText = SourceText.From(bytes, bytes.Length, FileWriter.Utf8NoBom);
+				encoding   = textEncoding;
+				sourceText = SourceText.From(text, encoding);
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 				return scope.Error(ReadFailure(ex));
@@ -173,11 +175,16 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		var detached = DocAttachment.Check(syntaxTree, plan.Changes, new bool[plan.Changes.Length]).Caution;
 		var caution  = detached is null ? plan.Caution : plan.Caution is null ? detached : $"{plan.Caution} {detached}";
 		
+		// A file of a legacy code page keeps it (#601): a character it cannot hold refuses the
+		// edit, before the dry-run exit, so that a dry run's verdict is the write's.
+		if(!FileWriter.TryEncode(newText, encoding, out var newBytes, out var unencodable))
+			
+			return scope.Failed("character not in the file's encoding", Unencodable(filePath, unencodable!, encoding));
+		
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.", SyntaxValid: true) { Caution = caution });
 		
-		var newBytes = FileWriter.Encode(newText, encoding);
 		
 		var (backupToken, backupErr) = await SaveBackupsAsync(
 			backups, fullPath, projectPath, "roslyn_replace_in_code", newBytes);

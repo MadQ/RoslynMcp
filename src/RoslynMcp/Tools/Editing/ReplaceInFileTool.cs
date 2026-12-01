@@ -177,12 +177,16 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			modeCaution = modeCaution is null ? allowed : $"{modeCaution} {allowed}";
 		}
 		
+		// Written in the encoding the file had, byte order mark included (#601); before the dry-run
+		// exit, so that a dry run's verdict is the write's.
+		if(!FileWriter.TryEncode(newContent, encoding, out var newBytes, out var unencodable))
+			
+			return scope.Failed("character not in the file's encoding", Unencodable(filePath, unencodable!, encoding));
+		
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new ReplaceInFileResult(false, plan.MatchCount, plan.ChangedLines, Message: $"Dry run: {plan.MatchCount} replacement(s) would be made.") { Caution = modeCaution });
 		
-		// Written in the encoding the file had, byte order mark included (#601).
-		var newBytes = FileWriter.Encode(newContent, encoding);
 		
 		var (backupToken, backupErr) = await SaveBackupsAsync(
 			backups, fullPath, projectPath, "roslyn_replace_in_file", newBytes);

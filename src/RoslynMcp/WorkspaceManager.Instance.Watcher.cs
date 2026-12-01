@@ -864,7 +864,7 @@ internal sealed partial class WorkspaceManager
 					// which file a path leads to, and when that answer is out of date one
 					// file's text is written into another (#341).
 					using var stream = FileReader.OpenUnbounded(path);
-					var text = SourceText.From(stream, FileWriter.Utf8NoBom);
+					var text = FileReader.TextOf(stream);
 					
 					// Read: whatever kept the file from being read before is over, whether or
 					// not the text turns out to be new.

@@ -55,7 +55,7 @@ internal sealed partial class WorkspaceManager
 					try {
 						
 						using var stream = FileReader.OpenUnbounded(fullPath);
-						var newText     = SourceText.From(stream, FileWriter.Utf8NoBom);
+						var newText     = FileReader.TextOf(stream);
 						var newSolution = info.WithText(currentSolution, newText);
 						
 						// The file has the text already, so the workspace takes it without

@@ -63,8 +63,11 @@ static class EditEncodingTests
 			File.WriteAllBytes(fx.PathOf($"loose/code_{name}.cs"), Bytes(Code($"loose_{name}", 1), encoding));
 		
 		// Windows-1252 without a mark: 'café' is not valid UTF-8 as these bytes.
-		foreach(var tool in new[] { "replace", "insert", "batch" })
+		foreach(var tool in new[] { "replace", "insert", "batch", "arrow", "read" })
 			File.WriteAllBytes(fx.PathOf($"latin_{tool}.txt"), Latin("café\nbeta\n"));
+		
+		// UTF-8 with one byte of Windows-1252 in it: of no one encoding.
+		File.WriteAllBytes(fx.PathOf("mixed.txt"), [.. Encoding.UTF8.GetBytes("naïve caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
 		
 		File.WriteAllBytes(fx.PathOf("latin_code.cs"), Latin("class Latin\n{\n\tstring Name() => \"café\";\n\tint One() => 1;\n}\n"));
 		
@@ -145,21 +148,66 @@ static class EditEncodingTests
 				name => Code($"loose_{name}", 2)),
 			
 			// A file of a legacy code page without a mark: read as UTF-8, its 'é' became U+FFFD and
-			// the edit wrote that back. The edit is refused, saying why, and the file keeps its bytes.
-			new("edit encodings: an edit of a file that is not UTF-8 and has no mark is refused", async () => {
+			// the edit wrote that back. Such files are everywhere in older repositories, so they are
+			// read in their code page, which is what lets a pattern with 'é' match, and written back
+			// in it, without a mark: every byte the edit did not change stays as it was.
+			new("edit encodings: a legacy code page file is edited in its code page, without a mark", async () => {
 				
 				var answers = new[] {
-					await Call("roslyn_replace_in_file", new { filePath = "latin_replace.txt", pattern = "beta", replacement = "gamma", projectPath = fx.Csproj }),
-					await Call("roslyn_insert_lines", new { filePath = "latin_insert.txt", insertAfter = "beta", text = "gamma", projectPath = fx.Csproj }),
+					await Call("roslyn_replace_in_file", new { filePath = "latin_replace.txt", pattern = "café", replacement = "thé", projectPath = fx.Csproj }),
+					await Call("roslyn_insert_lines", new { filePath = "latin_insert.txt", insertAfter = "café", text = "crème", projectPath = fx.Csproj }),
 					await Call("roslyn_multi_edit", new { edits = new[] { new { op = "roslyn_replace_in_file", filePath = "latin_batch.txt", pattern = "beta", replacement = "gamma" } }, projectPath = fx.Csproj }),
 				};
 				
-				var kept    = new[] { "replace", "insert", "batch" }.All(tool => File.ReadAllBytes(fx.PathOf($"latin_{tool}.txt")).AsSpan().SequenceEqual(Latin("café\nbeta\n")));
-				var refused = answers.All(answer => answer?.ToJsonString().Contains("not valid UTF-8") == true);
+				var wrong = new[] {
+					(File: "latin_replace.txt", Expected: "thé\nbeta\n"),
+					(File: "latin_insert.txt",  Expected: "café\ncrème\nbeta\n"),
+					(File: "latin_batch.txt",   Expected: "café\ngamma\n"),
+				}.Where(each => !File.ReadAllBytes(fx.PathOf(each.File)).AsSpan().SequenceEqual(Latin(each.Expected))).Select(each => $"{each.File}: {Convert.ToHexString(File.ReadAllBytes(fx.PathOf(each.File)))}");
 				
-				return kept && refused
+				return !wrong.Any()
 					? (true, "PASS")
-					: (false, $"FAIL  (kept: {kept}; answers: {string.Join(" | ", answers.Select(answer => answer?.ToJsonString()))})");
+					: (false, $"FAIL  ({string.Join("; ", wrong)}; answers: {string.Join(" | ", answers.Select(answer => answer?.ToJsonString()))})");
+			}),
+			
+			// A character the code page has no byte for refuses the edit: its encoder wrote '?' in its
+			// place, and the tool reported success.
+			new("edit encodings: a character the file's code page cannot hold refuses the edit", async () => {
+				
+				var answer = await Call("roslyn_replace_in_file", new { filePath = "latin_arrow.txt", pattern = "beta", replacement = "a → b", projectPath = fx.Csproj });
+				
+				return File.ReadAllBytes(fx.PathOf("latin_arrow.txt")).AsSpan().SequenceEqual(Latin("café\nbeta\n")) && answer?["error"]?.GetValue<string>().Contains("U+2192") == true
+					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()})");
+			}),
+			
+			// A file that is UTF-8 in part and another code page in part cannot be written back as it
+			// was in any one encoding: the edit is refused, saying why, and the file keeps its bytes.
+			new("edit encodings: an edit of a file of mixed encodings is refused", async () => {
+				
+				byte[] before = File.ReadAllBytes(fx.PathOf("mixed.txt"));
+				
+				var answer = await Call("roslyn_replace_in_file", new { filePath = "mixed.txt", pattern = "beta", replacement = "gamma", projectPath = fx.Csproj });
+				
+				return File.ReadAllBytes(fx.PathOf("mixed.txt")).AsSpan().SequenceEqual(before) && answer?["error"]?.GetValue<string>().Contains("mixes UTF-8") == true
+					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()})");
+			}),
+			
+			// What an agent reads is what it can match: roslyn_read_file and the search of files on
+			// disk read the file in its code page too, not with U+FFFD for its 'é'.
+			new("edit encodings: a legacy code page file reads and searches in its code page", async () => {
+				
+				// roslyn_read_file answers a header and then the lines as raw text, in blocks of their own.
+				await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call", @params = new { name = "roslyn_read_file", arguments = new { filePath = "latin_read.txt", projectPath = fx.Csproj } } });
+				
+				var blocks = (await ctx.ReceiveAsync())?["result"]?["content"]?.AsArray() ?? [];
+				var read   = string.Concat(blocks.Select(block => block?["text"]?.GetValue<string>()));
+				var search = await Call("roslyn_search_files", new { pattern = "café", filePattern = "latin_read.txt", projectPath = fx.Csproj });
+				
+				return read?.Contains("café\n") == true && search?["total_matches"]?.GetValue<int>() == 1
+					? (true, "PASS")
+					: (false, $"FAIL  (read: {read}; search: {search?.ToJsonString()})");
 			}),
 			
 			// A C# document of a project in a legacy code page: the workspace read it in that code

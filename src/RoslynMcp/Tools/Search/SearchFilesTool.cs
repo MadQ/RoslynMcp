@@ -278,7 +278,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						if(IsCSharpSourcePath(fullPath)) {
 							
 							var bytes  = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit);
-							var onDisk = SourceText.From(bytes, bytes.Length);
+							var (diskText, diskEncoding) = FileReader.Decode(bytes);
+							var onDisk = SourceText.From(diskText, diskEncoding);
 							
 							await SearchSourceAsync(fullPath, onDisk, token => Task.FromResult<SyntaxNode?>(CSharpSyntaxTree.ParseText(onDisk, DiskParseOptions, cancellationToken: token).GetRoot(token)));
 							

@@ -371,10 +371,8 @@ internal sealed class IgnoreTool : RoslynMcpTool
 			
 			if(info.Exists) {
 				
-				original = await FileReader.ReadAllTextAsync(configPath, ProjectConfig.MaxFileSize);
-				
 				// The file is written back in its own encoding, byte order mark included (#601).
-				encoding = FileReader.EncodingOf(configPath);
+				(original, encoding) = await FileReader.ReadForEditAsync(configPath, ProjectConfig.MaxFileSize);
 			}
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
