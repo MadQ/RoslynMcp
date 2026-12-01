@@ -129,6 +129,9 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 				var allResults    = await OverridesAsync([methodSymbol], solution, rootPath, cancellationToken);
 				var methodDisplay = FormatMethod(methodSymbol);
 				
+				// For the log: an interface member's are implementations, though the answer keeps its shape.
+				var found = methodSymbol.ContainingType.TypeKind == TypeKind.Interface ? "implementation" : "override";
+				
 				// In the page shape, so that a later page cut from the kept result says it too.
 				var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
 				
@@ -140,19 +143,19 @@ internal sealed class FindImplementationsTool : RoslynMcpTool
 						
 						var page = Cut(merged, ref skip, ref take, out var more);
 						
-						return scope.Outcome($"{page.Length}/{merged.Length} override(s) across {report.Count(entry => entry.State == "searched")} solution(s)",
+						return scope.Outcome($"{page.Length}/{merged.Length} {found}(s) across {report.Count(entry => entry.State == "searched")} solution(s)",
 							new FindOverridesResult("method", methodDisplay, merged.Length, skip, take, page, null, more) { Solutions = report, Caution = caution, Hint = more ? AcrossPagingHint : null });
 					}
 				}
 				
 				if(allResults.Length == 0)
 					
-					return scope.Outcome("no overrides", new FindOverridesResult("method", methodDisplay, 0, skip, take, []) { Caution = caution });
+					return scope.Outcome($"no {found}s", new FindOverridesResult("method", methodDisplay, 0, skip, take, []) { Caution = caution });
 				
 				var shape  = OverridesShape(methodDisplay, caution);
 				var result = PaginateAndStore(allResults, ref skip, take, shape);
 				
-				return scope.Outcome($"{result.Items.Length}/{result.Total} override(s)", shape(result));
+				return scope.Outcome($"{result.Items.Length}/{result.Total} {found}(s)", shape(result));
 			}
 			
 			return scope.Error(new ErrorResult($"'{symbolName}' is not an abstract, virtual, or override method."));

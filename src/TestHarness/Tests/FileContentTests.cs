@@ -25,7 +25,7 @@ static class FileContentTests
 		var rangeLock  = fx.Write("range-locked.txt", "locked range\n");
 		
 		// Five line breaks of five kinds (CR LF, LF, CR, U+2028, LF), so six lines as SourceText
-		// counts them; a count of LF bytes says three.
+		// counts them; the old count, one plus a line per LF byte, said four.
 		fx.Write("mixed-breaks.txt", "a\r\nb\nc\rd" + (char) 0x2028 + "e\n");
 		
 		var tests = new List<TestCase> {

@@ -17,7 +17,7 @@ internal sealed class GetLineCountTool : RoslynMcpTool
         "Accepts a comma-separated list of paths for efficient batch queries in a single call. " +
         "Tracked Roslyn text documents are counted from the in-memory workspace; untracked files are read " +
         "from disk, so counts reflect the saved state for untracked files. Either way a count is the total_lines " +
-        "roslyn_read_file reports for the file (any line break counts: CRLF, CR, LF; an empty file is one line). " +
+        "roslyn_read_file reports for the file (every line break it counts: CRLF, CR, LF, U+0085, U+2028 and U+2029; an empty file is one line). " +
         "Files not found return a null count with a per-entry error message rather than failing the " +
         "whole request — safe to use on mixed lists where some files may be absent.")]
     public async Task<object> GetLineCount(

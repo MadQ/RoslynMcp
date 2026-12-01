@@ -134,6 +134,9 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 					foreach(var failure in companionQuery.Failures)
 						companionFailures.Add((companion.Id, failure));
 					
+					// A companion whose only fixes need a dialog is still a fixer the agent should hear of.
+					unavailable.AddRange(companionQuery.Unavailable);
+					
 					continue;
 				}
 				

@@ -22,7 +22,7 @@ internal sealed class ApplyRenameTool : RoslynMcpTool
 	[Description(
 		"Commits or cancels a rename previewed by roslyn_preview_rename — always call that tool first to obtain a token. " +
 		"This is step 2 of a two-step rename workflow; calling this without a valid token will fail. " +
-		"Pass approval 'y' to apply, 'session' to apply and remember the symbol under its old name and containing type for this session, " +
+		"Pass approval 'y' to apply, 'session' to apply and remember the symbol under its old name and containing type (and a method's parameter types) for this session, " +
 		"or 'n' to cancel without writing any files. A remembered symbol is never renamed automatically: a later roslyn_preview_rename " +
 		"of a symbol with that same name and containing type only says 'Pre-confirmed', and still needs this tool and a token. " +
 		"Tokens are single-use — once consumed or rejected, run roslyn_preview_rename again if another rename is needed. " +
@@ -34,7 +34,7 @@ internal sealed class ApplyRenameTool : RoslynMcpTool
 		"projectPath may be omitted: the token knows the workspace its preview was made in. When given, it must resolve to that same workspace; a mismatch fails with a structured error.")]
 	public async Task<ApplyRenameResult> ApplyRename(
 		[Description("The confirmation token returned by roslyn_preview_rename. Tokens are single-use — they expire after being applied or rejected.")] string token,
-		[Description("'y' to apply this rename; 'session' to apply it and mark later previews of a symbol with the same old name and containing type as pre-confirmed (nothing is applied without a call here); 'n' to cancel without writing any files.")] string approval,
+		[Description("'y' to apply this rename; 'session' to apply it and mark later previews of a symbol with the same old name and containing type (and, for a method, the same parameter types) as pre-confirmed (nothing is applied without a call here); 'n' to cancel without writing any files.")] string approval,
 		CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null
 	)
