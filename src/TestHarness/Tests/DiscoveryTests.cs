@@ -139,6 +139,35 @@ static class DiscoveryTests
 						: (false, $"unset: [{string.Join(", ", unset)}]; open-world: [{string.Join(", ", open)}]");
 				}),
 			
+			// A client puts a server's instructions in the agent's context even when it has loaded
+			// none of the tools (#599): they are how an agent that sees tool names alone learns which
+			// one takes the place of a built-in read, search or edit. Every tool they name must be
+			// one the server lists, or the text sends the agent to a tool that is not there; a tool
+			// renamed or removed without the text fails here.
+			new("initialize: the instructions name the tools to prefer, and only tools the server has",
+				async () => {
+					
+					var instructions = ctx.Initialized?["result"]?["instructions"]?.GetValue<string>();
+					
+					if(instructions is null)
+						return (false, "initialize answered no instructions");
+					
+					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/list", @params = new { } });
+					
+					var listed = (await ctx.ReceiveAsync())?["result"]?["tools"]?.AsArray()
+						.Select(tool => tool?["name"]?.GetValue<string>())
+						.ToHashSet() ?? [];
+					
+					var named   = System.Text.RegularExpressions.Regex.Matches(instructions, "roslyn_[a-z_]+").Select(m => m.Value).Distinct().ToArray();
+					var unknown = named.Where(name => !listed.Contains(name)).ToArray();
+					var missing = new[] { "roslyn_get_file_outline", "roslyn_search_files", "roslyn_replace_in_file", "roslyn_get_diagnostics" }.Except(named).ToArray();
+					
+					return unknown.Length == 0 && missing.Length == 0
+						? (true, $"{named.Length} tools named")
+						: (false, $"not listed: [{string.Join(", ", unknown)}]; not named: [{string.Join(", ", missing)}]");
+				}),
+			
+
 			new("roslyn_get_usings: extract using directives from Program.cs",
 				() => ctx.RunTestAsync(
 					"roslyn_get_usings",

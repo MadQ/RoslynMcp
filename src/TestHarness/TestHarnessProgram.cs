@@ -313,6 +313,8 @@ sealed class HarnessRun(string[] args, HarnessSelection selection)
 			return;
 		}
 		
+		ctx.Initialized = initResponse;
+		
 		await ctx.SendAsync(new { jsonrpc = "2.0", method = "notifications/initialized" });
 		
 		Info("OK MCP session initialized\n");
