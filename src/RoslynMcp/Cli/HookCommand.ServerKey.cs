@@ -16,7 +16,9 @@ internal static partial class HookCommand
 	/// </summary>
 	static string LoadLine(string hint, string? workingDirectory)
 	{
-		var names = ToolName().Matches(hint).Select(m => m.Value).Distinct(StringComparer.Ordinal);
+		// A shell hint quotes the command's own arguments in the call it fills in, and a file named
+		// roslyn_example.cs is no tool: the names are taken from the text outside the quotes.
+		var names = ToolName().Matches(QuotedText().Replace(hint, "")).Select(m => m.Value).Distinct(StringComparer.Ordinal);
 		
 		if(ServerKeyFor(workingDirectory) is not { } key)
 			
@@ -30,6 +32,10 @@ internal static partial class HookCommand
 	[GeneratedRegex("roslyn_[a-z_]+")]
 	private static partial Regex ToolName();
 	
+	// A JSON string as ShellCommand quotes a value: quotes, and backslash escapes inside.
+	[GeneratedRegex("\"(?:[^\"\\\\]|\\\\.)*\"")]
+	private static partial Regex QuotedText();
+	
 	// Claude Code turns a server's key into the part of a tool name between the underscores by
 	// replacing every character other than these: MadQ.RoslynMcp becomes MadQ_RoslynMcp.
 	[GeneratedRegex("[^a-zA-Z0-9_-]")]
@@ -42,7 +48,9 @@ internal static partial class HookCommand
 	///     the session's directory or one above it), the project's <c>.mcp.json</c> (in the
 	///     session's directory or one above it, up to the root of its git repository), then the
 	///     user's <c>mcpServers</c>. An entry the project's settings disable is passed over: a key
-	///     for a server that is not connected names tools the agent cannot load. A server configured
+	///     for a server that is not connected names tools the agent cannot load. So is an entry whose
+	///     key a scope before it already holds for another server, since Claude Code takes the first
+	///     scope's entry for a key and the tools under it are that server's. A server configured
 	///     anywhere else (a plugin, <c>--mcp-config</c>) is not found, and every failure is a key not
 	///     found: the hint then goes without it.
 	/// </summary>
@@ -63,6 +71,7 @@ internal static partial class HookCommand
 			var disabledShared = new HashSet<string>(StringComparer.Ordinal);
 			var disabled       = new HashSet<string>(StringComparer.Ordinal);
 			var local          = new List<JsonNode?>();
+			var taken          = new HashSet<string>(StringComparer.Ordinal);
 			
 			if(session is not null && config?["projects"] is JsonObject projects)
 				for(var directory = session; directory is not null; directory = Path.GetDirectoryName(directory))
@@ -75,7 +84,7 @@ internal static partial class HookCommand
 						}
 			
 			foreach(var servers in local)
-				if(OurServer(servers, disabled) is { } key)
+				if(OurServer(servers, disabled, taken) is { } key)
 					
 					return key;
 			
@@ -85,7 +94,7 @@ internal static partial class HookCommand
 			if(session is not null)
 				for(var directory = session; directory is not null; directory = Path.GetDirectoryName(directory)) {
 					
-					if(OurServer(ReadObject(Path.Combine(directory, ".mcp.json"))?["mcpServers"], disabledShared) is { } shared)
+					if(OurServer(ReadObject(Path.Combine(directory, ".mcp.json"))?["mcpServers"], disabledShared, taken) is { } shared)
 						
 						return shared;
 					
@@ -93,7 +102,7 @@ internal static partial class HookCommand
 						break;
 				}
 			
-			return OurServer(config?["mcpServers"], disabled);
+			return OurServer(config?["mcpServers"], disabled, taken);
 		}
 		catch {
 			
@@ -148,15 +157,17 @@ internal static partial class HookCommand
 	///     script that starts either. A bare <c>roslynmcp</c> is not taken for it: an unrelated
 	///     package has that command (see <see cref="ToolCommand.AmbiguousServerKeys"/>).
 	/// </summary>
-	static string? OurServer(JsonNode? servers, IReadOnlySet<string> disabled)
+	static string? OurServer(JsonNode? servers, IReadOnlySet<string> disabled, HashSet<string> taken)
 	{
 		if(servers is not JsonObject entries)
 			
 			return null;
 		
+		// taken holds every key a scope before this one has, whatever server it runs: a key seen
+		// there again here is that scope's server, not this entry's.
 		foreach(var (key, entry) in entries) {
 			
-			if(disabled.Contains(key))
+			if(!taken.Add(key) || disabled.Contains(key))
 				continue;
 			
 			if(key == ToolCommand.ServerKey)

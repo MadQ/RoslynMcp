@@ -57,7 +57,7 @@ internal static partial class HookCommand
 	// tools and leaves the reasons to the first.
 	const string ShortRead    = "roslyn_get_file_outline, roslyn_get_member_body or roslyn_read_file";
 	const string ShortSearch  = "roslyn_search_files, roslyn_semantic_search or roslyn_find_references";
-	const string ShortEdit    = "roslyn_replace_in_file, roslyn_replace_in_code or roslyn_multi_edit, and roslyn_list_refactorings for a structural change";
+	const string ShortEdit    = "roslyn_replace_in_file, roslyn_replace_in_code, roslyn_multi_edit, or roslyn_write_file for a new file, and roslyn_list_refactorings for a structural change";
 	const string ShortProject = "roslyn_read_file, roslyn_replace_in_file or roslyn_get_project_info";
 
 	/// <summary>

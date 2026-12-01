@@ -395,7 +395,9 @@ static class HookHintTests
 				var fresh  = HintOf(await RunHookAsync(ctx, other));
 				
 				bool Full(string? hint)  => hint is not null && hint.Contains("roslyn_preview_code_fix") && hint.Contains("ToolSearch");
-				bool Short(string? hint) => hint is not null && hint.Contains("roslyn_replace_in_file") && !hint.Contains("roslyn_preview_code_fix") && hint.Contains("ToolSearch");
+				// The short form keeps roslyn_write_file: a Write that creates a file comes after an
+				// edit in most sessions, and none of the other edit tools creates one.
+				bool Short(string? hint) => hint is not null && hint.Contains("roslyn_replace_in_file") && hint.Contains("roslyn_write_file") && !hint.Contains("roslyn_preview_code_fix") && hint.Contains("ToolSearch");
 				
 				return Full(first) && Short(second) && Full(fresh)
 					? (true, "PASS")
@@ -435,6 +437,22 @@ static class HookHintTests
 				}.ToJsonString());
 			},
 				expected: "mcp__MadQ_RoslynMcp__"),
+			
+			// Claude Code takes the first scope's entry for a key: a local server under the key the
+			// user's RoslynMcp entry has is what that key's tools are, so the key is not RoslynMcp's.
+			Keyed(ctx, "a key a scope before holds for another server is not taken", (config, session) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"), new JsonObject {
+					["mcpServers"] = new JsonObject { ["shared"] = new JsonObject { ["command"] = "madq-roslynmcp" } },
+					["projects"]   = new JsonObject { [session.Replace('\\', '/')] = new JsonObject { ["mcpServers"] = new JsonObject { ["shared"] = new JsonObject { ["command"] = "node", ["args"] = new JsonArray("other.js") } } } },
+				}.ToJsonString()),
+				expected: null),
+			
+			// A shell hint fills in a call with the command's own arguments, and the file it reads
+			// has a name that looks like a tool's: the load line names the tools the hint suggests.
+			Keyed(ctx, "a tool-like file name in a shell command is not loaded as a tool", (config, _) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"), """{"mcpServers":{"MadQ.RoslynMcp":{"command":"madq-roslynmcp"}}}"""),
+				expected: "mcp__MadQ_RoslynMcp__",
+				command: "cat roslyn_example.cs"),
 			
 			// No entry found: the hint says that a load comes first, and names no key it made up.
 			Keyed(ctx, "without an entry the hint says to load the tools", (_, _) => { }, expected: null),
@@ -496,7 +514,7 @@ static class HookHintTests
 	///     The hint must carry the line that loads the read tools under <paramref name="expected"/>,
 	///     the prefix of the server's tools, or, when that is null, the line without a key.
 	/// </summary>
-	static TestCase Keyed(TestContext ctx, string name, Action<string, string> arrange, string? expected)
+	static TestCase Keyed(TestContext ctx, string name, Action<string, string> arrange, string? expected, string? command = null)
 		=> new($"hook: {name}", async () => {
 			
 			var root       = Path.Combine(TestFixtures.TempRoot, $"hook-key.{Guid.NewGuid():N}");
@@ -516,15 +534,19 @@ static class HookHintTests
 				File.WriteAllText(Path.Combine(heartbeats, "heartbeat.4194304"), $"4194304\n{session}");
 				arrange(config, session);
 				
-				var output = await RunHookAsync(ctx,
-					new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Read", tool_input = new { file_path = "src/Foo.cs" } },
-					heartbeats, config);
+				object hookEvent = command is null
+					? new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Read", tool_input = (object) new { file_path = "src/Foo.cs" } }
+					: new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Bash", tool_input = (object) new { command } };
+				
+				var output = await RunHookAsync(ctx, hookEvent, heartbeats, config);
 				
 				var hint = output?["hookSpecificOutput"]?["additionalContext"]?.GetValue<string>() ?? "";
 				
 				var ok = expected is null
 					? hint.Contains("load them with ToolSearch first") && !hint.Contains("mcp__")
-					: hint.Contains($"ToolSearch(\"select:{expected}roslyn_read_file,") && hint.Contains($"{expected}roslyn_get_member_body");
+					: hint.Contains($"ToolSearch(\"select:{expected}roslyn_read_file,") && hint.Contains($"{expected}roslyn_get_member_body")
+						// A name in the command's own arguments is no tool.
+						&& !hint.Contains($"{expected}roslyn_example");
 				
 				return ok ? (true, "PASS") : (false, $"FAIL  (hint: {hint})");
 			}
