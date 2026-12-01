@@ -40,7 +40,22 @@ static class EditEncodingTests
 	static string Notes(string extra = "") => $"alpha\n{extra}beta\n";
 	
 	// Windows-1252, as a file of a legacy code page holds its text: one byte per character, no mark.
-	static byte[] Latin(string text) => Encoding.Latin1.GetBytes(text);
+	static byte[] Latin(string text) => LegacyEncoding.GetBytes(Local(text));
+	
+	// The code page the server reads a legacy file in on this machine (FileReader.LegacyCodePage):
+	// the system's ANSI code page on Windows, else Windows-1252. A fixture written in 1252 alone
+	// failed on a machine of another code page, where the server, rightly, read it in that one.
+	static readonly Encoding LegacyEncoding = CodePagesEncodingProvider.Instance.GetEncoding(0) is { CodePage: not 65001 } ansi
+		? ansi
+		: CodePagesEncodingProvider.Instance.GetEncoding(1252)!
+	;
+	
+	// The texts are written with 'é' and 'è', and stand for the characters bytes E9 and E8 are in
+	// that code page: 'é' and 'è' in Windows-1252, 'й' and 'и' in Windows-1251.
+	static string Local(string text) => text.Replace("é", LegacyEncoding.GetString([0xE9])).Replace("è", LegacyEncoding.GetString([0xE8]));
+	
+	// A double-byte code page has no character for E9 alone; the legacy tests do not apply there.
+	static (bool, string)? DoubleByte() => LegacyEncoding.IsSingleByte ? null : Skip.NotApplicable($"the system's code page ({LegacyEncoding.CodePage}) is double-byte");
 	
 	internal static TestGroup Build(TestContext ctx)
 	{
@@ -62,15 +77,18 @@ static class EditEncodingTests
 		foreach(var (name, encoding) in Encodings)
 			File.WriteAllBytes(fx.PathOf($"loose/code_{name}.cs"), Bytes(Code($"loose_{name}", 1), encoding));
 		
-		// Windows-1252 without a mark: 'café' is not valid UTF-8 as these bytes.
+		// The legacy code page without a mark: 'café' (E9) is not valid UTF-8 as these bytes.
 		foreach(var tool in new[] { "replace", "insert", "batch", "arrow", "read" })
 			File.WriteAllBytes(fx.PathOf($"latin_{tool}.txt"), Latin("café\nbeta\n"));
 		
 		// UTF-8 with one byte of Windows-1252 in it: of no one encoding.
-		File.WriteAllBytes(fx.PathOf("mixed.txt"), [.. Encoding.UTF8.GetBytes("naïve caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
+		File.WriteAllBytes(fx.PathOf("mixed.txt"), [.. Encoding.UTF8.GetBytes("naïve über façade caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
+		
+		// A legacy file with a byte pair that is valid UTF-8 by chance: 'Рёбра' in Windows-1251.
+		File.WriteAllBytes(fx.PathOf("incidental.txt"), [0xD0, 0xB8, 0xE1, 0xF0, 0xE0, .. Encoding.ASCII.GetBytes("\nbeta\n")]);
 		
 		// The same with a UTF-8 mark in front, which made it look like a UTF-8 file.
-		File.WriteAllBytes(fx.PathOf("mixed_bom.txt"), [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes("naïve caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
+		File.WriteAllBytes(fx.PathOf("mixed_bom.txt"), [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes("naïve über façade caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
 
 		
 		File.WriteAllBytes(fx.PathOf("latin_code.cs"), Latin("class Latin\n{\n\tstring Name() => \"café\";\n\tint One() => 1;\n}\n"));
@@ -157,9 +175,12 @@ static class EditEncodingTests
 			// in it, without a mark: every byte the edit did not change stays as it was.
 			new("edit encodings: a legacy code page file is edited in its code page, without a mark", async () => {
 				
+				if(DoubleByte() is { } skip)
+					return skip;
+				
 				var answers = new[] {
-					await Call("roslyn_replace_in_file", new { filePath = "latin_replace.txt", pattern = "café", replacement = "thé", projectPath = fx.Csproj }),
-					await Call("roslyn_insert_lines", new { filePath = "latin_insert.txt", insertAfter = "café", text = "crème", projectPath = fx.Csproj }),
+					await Call("roslyn_replace_in_file", new { filePath = "latin_replace.txt", pattern = Local("café"), replacement = Local("thé"), projectPath = fx.Csproj }),
+					await Call("roslyn_insert_lines", new { filePath = "latin_insert.txt", insertAfter = Local("café"), text = Local("crème"), projectPath = fx.Csproj }),
 					await Call("roslyn_multi_edit", new { edits = new[] { new { op = "roslyn_replace_in_file", filePath = "latin_batch.txt", pattern = "beta", replacement = "gamma" } }, projectPath = fx.Csproj }),
 				};
 				
@@ -177,6 +198,9 @@ static class EditEncodingTests
 			// A character the code page has no byte for refuses the edit: its encoder wrote '?' in its
 			// place, and the tool reported success.
 			new("edit encodings: a character the file's code page cannot hold refuses the edit", async () => {
+				
+				if(DoubleByte() is { } skip)
+					return skip;
 				
 				var answer = await Call("roslyn_replace_in_file", new { filePath = "latin_arrow.txt", pattern = "beta", replacement = "a → b", projectPath = fx.Csproj });
 				
@@ -204,18 +228,38 @@ static class EditEncodingTests
 				return wrong.Count == 0 ? (true, "PASS") : (false, $"FAIL  ({string.Join("; ", wrong)})");
 			}),
 			
+			// A byte pair that is valid UTF-8 by chance does not make a legacy file mixed: one such
+			// pair among more bytes that are no UTF-8 made every edit of a Cyrillic file refused.
+			new("edit encodings: a legacy file with a byte pair that is valid UTF-8 by chance is edited", async () => {
+				
+				if(DoubleByte() is { } skip)
+					return skip;
+				
+				var answer = await Call("roslyn_replace_in_file", new { filePath = "incidental.txt", pattern = "beta", replacement = "gamma", projectPath = fx.Csproj });
+				var bytes  = File.ReadAllBytes(fx.PathOf("incidental.txt"));
+				
+				byte[] expected = [0xD0, 0xB8, 0xE1, 0xF0, 0xE0, .. Encoding.ASCII.GetBytes("\ngamma\n")];
+				
+				return bytes.AsSpan().SequenceEqual(expected)
+					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()}; file: {Convert.ToHexString(bytes)})");
+			}),
+			
 			// What an agent reads is what it can match: roslyn_read_file and the search of files on
 			// disk read the file in its code page too, not with U+FFFD for its 'é'.
 			new("edit encodings: a legacy code page file reads and searches in its code page", async () => {
+				
+				if(DoubleByte() is { } skip)
+					return skip;
 				
 				// roslyn_read_file answers a header and then the lines as raw text, in blocks of their own.
 				await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call", @params = new { name = "roslyn_read_file", arguments = new { filePath = "latin_read.txt", projectPath = fx.Csproj } } });
 				
 				var blocks = (await ctx.ReceiveAsync())?["result"]?["content"]?.AsArray() ?? [];
 				var read   = string.Concat(blocks.Select(block => block?["text"]?.GetValue<string>()));
-				var search = await Call("roslyn_search_files", new { pattern = "café", filePattern = "latin_read.txt", projectPath = fx.Csproj });
+				var search = await Call("roslyn_search_files", new { pattern = Local("café"), filePattern = "latin_read.txt", projectPath = fx.Csproj });
 				
-				return read?.Contains("café\n") == true && search?["total_matches"]?.GetValue<int>() == 1
+				return read?.Contains(Local("café\n")) == true && search?["total_matches"]?.GetValue<int>() == 1
 					? (true, "PASS")
 					: (false, $"FAIL  (read: {read}; search: {search?.ToJsonString()})");
 			}),
@@ -223,6 +267,9 @@ static class EditEncodingTests
 			// A C# document of a project in a legacy code page: the workspace read it in that code
 			// page, and roslyn_replace_in_code writes it back in it, its other characters unchanged.
 			new("edit encodings: replace_in_code keeps a project document's legacy code page", async () => {
+				
+				if(DoubleByte() is { } skip)
+					return skip;
 				
 				var answer   = await Call("roslyn_replace_in_code", new { filePath = "latin_code.cs", nodeKind = "method", textPattern = "One", replacement = "int One() => 2;", projectPath = fx.Csproj });
 				var bytes    = File.ReadAllBytes(fx.PathOf("latin_code.cs"));

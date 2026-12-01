@@ -310,12 +310,12 @@ internal static class FileReader
 	///         <item>a byte order mark names the encoding (UTF-8, UTF-16, UTF-32, either byte
 	///         order), and the file is written back with the mark;</item>
 	///         <item>bytes without a mark that are valid UTF-8 are UTF-8, written back without one;</item>
-	///         <item>bytes without a mark of which none is a UTF-8 sequence of more than one byte
-	///         are a legacy code page, written back in it, without a mark:
+	///         <item>other bytes without a mark are a legacy code page, written back in it,
+	///         without a mark:
 	///         <see cref="LegacyCodePage"/> when its decoding gives back the same bytes, else
 	///         Latin-1, which gives back any bytes;</item>
-	///         <item>bytes that hold UTF-8 sequences and bytes that are no UTF-8 are of no one
-	///         encoding: read as <see cref="Utf8OrLegacy"/> reads them, a piece at a time, and of no
+	///         <item>bytes that are UTF-8 in the main, with some that are no UTF-8
+	///         (<see cref="MostlyUtf8"/>), are of no one encoding: read as <see cref="Utf8OrLegacy"/> reads them, a piece at a time, and of no
 	///         encoding to write back in (null), so an edit of such a file is refused
 	///         (<see cref="MixedEncodingException"/>). Read whole as a legacy code page, its UTF-8
 	///         characters, line separators included, were mangled.</item>
@@ -346,7 +346,7 @@ internal static class FileReader
 			
 			return (LegacyCodePage.GetString(bytes), LegacyCodePage);
 		
-		if(HoldsUtf8Sequence(bytes))
+		if(MostlyUtf8(bytes))
 			
 			return (Utf8OrLegacy.GetString(bytes), null);
 		
@@ -355,20 +355,32 @@ internal static class FileReader
 		return (legacy.GetString(bytes), legacy);
 	}
 	
-	// Whether the bytes hold a valid UTF-8 sequence of more than one byte, which no legacy file
-	// holds but by chance and a file that is UTF-8 in part does.
-	static bool HoldsUtf8Sequence(ReadOnlySpan<byte> bytes)
+	// Whether the bytes are UTF-8 in the main, with some that are not: more valid UTF-8 sequences
+	// of more than one byte than bytes that are no UTF-8. A UTF-8 file into which a tool of
+	// another code page wrote a line is so. A legacy file is not, though its byte pairs are
+	// valid UTF-8 now and then by chance ('Рё' in Windows-1251 is D0 B8): one such pair made
+	// a Cyrillic file look mixed, and every edit of it was refused.
+	static bool MostlyUtf8(ReadOnlySpan<byte> bytes)
 	{
+		var sequences = 0;
+		var invalid   = 0;
+		
 		while(!bytes.IsEmpty) {
 			
-			if(Rune.DecodeFromUtf8(bytes, out _, out var consumed) == System.Buffers.OperationStatus.Done && consumed > 1)
-				
-				return true;
+			var status = Rune.DecodeFromUtf8(bytes, out _, out var consumed);
 			
-			bytes = bytes[Math.Max(consumed, 1)..];
+			consumed = Math.Max(consumed, 1);
+			
+			if(status != System.Buffers.OperationStatus.Done)
+				invalid += consumed;
+			
+			else if(consumed > 1)
+				sequences++;
+			
+			bytes = bytes[consumed..];
 		}
 		
-		return false;
+		return sequences > invalid;
 	}
 	
 	// The legacy code page when it gives the bytes back as they are, else Latin-1, which maps
