@@ -150,7 +150,23 @@ internal static class FileReader
 	/// </summary>
 	static (Encoding Encoding, int Preamble) StreamedEncodingOf(Stream stream, Func<bool>? stop)
 	{
-		var buffer    = new byte[64 * 1024];
+		// Rented: a search of files on disk opens thousands, and a buffer each was hundreds of
+		// megabytes of garbage for the pass alone.
+		var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
+		
+		try {
+			
+			return ScanEncoding(stream, stop, buffer);
+		}
+		finally {
+			
+			System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+		}
+	}
+	
+	// The pass of StreamedEncodingOf, over a buffer of at least 64 KB.
+	static (Encoding Encoding, int Preamble) ScanEncoding(Stream stream, Func<bool>? stop, byte[] buffer)
+	{
 		var held      = 0;
 		var first     = true;
 		var sequences = 0;
