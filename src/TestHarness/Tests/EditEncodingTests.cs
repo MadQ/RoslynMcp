@@ -87,6 +87,9 @@ static class EditEncodingTests
 		// A legacy file with a byte pair that is valid UTF-8 by chance: 'Рёбра' in Windows-1251.
 		File.WriteAllBytes(fx.PathOf("incidental.txt"), [0xD0, 0xB8, 0xE1, 0xF0, 0xE0, .. Encoding.ASCII.GetBytes("\nbeta\n")]);
 		
+		// 'left Â£ café' in Windows-1252: C2 A3 is valid UTF-8 ('£'), E9 is not, and the file is legacy.
+		File.WriteAllBytes(fx.PathOf("pair.txt"), [.. Encoding.ASCII.GetBytes("left "), 0xC2, 0xA3, .. Encoding.ASCII.GetBytes(" caf"), 0xE9, .. Encoding.ASCII.GetBytes("\n")]);
+		
 		// The same with a UTF-8 mark in front, which made it look like a UTF-8 file.
 		File.WriteAllBytes(fx.PathOf("mixed_bom.txt"), [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes("naïve über façade caf"), 0xE9, .. Encoding.UTF8.GetBytes("\nbeta\n")]);
 
@@ -243,6 +246,30 @@ static class EditEncodingTests
 				return bytes.AsSpan().SequenceEqual(expected)
 					? (true, "PASS")
 					: (false, $"FAIL  ({answer?.ToJsonString()}; file: {Convert.ToHexString(bytes)})");
+			}),
+			
+			// The search of files on disk reads a file a line at a time, and read the byte pair of a
+			// legacy file that is valid UTF-8 as UTF-8, where roslyn_read_file reads the whole file in
+			// its code page: a line copied from the read was not found. The line is found as it reads.
+			new("edit encodings: the search finds a legacy file's line as roslyn_read_file reads it", async () => {
+				
+				if(DoubleByte() is { } skip)
+					return skip;
+				
+				await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call", @params = new { name = "roslyn_read_file", arguments = new { filePath = "pair.txt", projectPath = fx.Csproj } } });
+				
+				var blocks = (await ctx.ReceiveAsync())?["result"]?["content"]?.AsArray() ?? [];
+				var line   = blocks.Count > 1 ? blocks[1]?["text"]?.GetValue<string>().TrimEnd('\n') : null;
+				
+				if(line is null)
+					
+					return (false, $"FAIL  (no text from roslyn_read_file: {blocks.ToJsonString()})");
+				
+				var search = await Call("roslyn_search_files", new { pattern = line, mode = "literal", filePattern = "pair.txt", projectPath = fx.Csproj });
+				
+				return search?["total_matches"]?.GetValue<int>() == 1
+					? (true, "PASS")
+					: (false, $"FAIL  (read '{line}'; search: {search?.ToJsonString()})");
 			}),
 			
 			// What an agent reads is what it can match: roslyn_read_file and the search of files on

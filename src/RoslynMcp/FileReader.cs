@@ -91,14 +91,102 @@ internal static class FileReader
 	/// <summary>
 	///     Opens <paramref name="path"/> to read its lines one at a time (#327, #401), up to
 	///     <see cref="StreamLimit"/> bytes and <see cref="TextLineReader.LineLimit"/> characters a
-	///     line. Decoded as <see cref="ReadLines"/> decodes: a byte order mark selects the
-	///     encoding, a file without one is UTF-8, and a byte that is not valid UTF-8 is read in the
-	///     legacy code page (<see cref="Utf8OrLegacy"/>), as <see cref="Decode"/> reads a legacy file.
-	///     Shared like every read whose content comes out (<see cref="ReadSharing"/>).
+	///     line, decoded as <see cref="Decode"/> decodes the whole file (#601): the encoding is
+	///     chosen for the file by one pass over its bytes first (<see cref="StreamedEncodingOf"/>),
+	///     since a decoder that goes a piece at a time cannot know whether the file is legacy, and
+	///     read UTF-8 where a byte pair of a legacy file happened to be UTF-8, so the search of files
+	///     on disk missed a pattern copied from roslyn_read_file. Shared like every read whose
+	///     content comes out (<see cref="ReadSharing"/>).
 	/// </summary>
-	internal static TextLineReader OpenLines(string path) =>
-		new(path, new StreamReader(BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing), Utf8OrLegacy, detectEncodingFromByteOrderMarks: true))
-	;
+	internal static TextLineReader OpenLines(string path)
+	{
+		var (encoding, preamble) = StreamedEncodingOf(path);
+		var stream               = BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing);
+		
+		try {
+			
+			// The mark is taken off here, not by the reader, which would swap a UTF-8 decoder of its
+			// own for this one and read the stray bytes of a mixed file as U+FFFD.
+			if(preamble > 0)
+				stream.ReadExactly(new byte[preamble]);
+			
+			return new(path, new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: false));
+		}
+		catch {
+			
+			stream.Dispose();
+			throw;
+		}
+	}
+
+	/// <summary>
+	///     The encoding <see cref="OpenLines"/> reads a file in, and the length of its mark, by
+	///     <see cref="Decode"/>'s rule over one pass of its bytes: a mark names it (UTF-8 behind one
+	///     is read as <see cref="Utf8OrLegacy"/>, which reads a mixed file as Decode does); bytes that
+	///     are no UTF-8 and not <see cref="MostlyUtf8"/> are the legacy code page; everything else is
+	///     <see cref="Utf8OrLegacy"/>, UTF-8 for a file that is UTF-8 throughout. A double-byte code
+	///     page is read as Latin-1, as its round trip is not tried here: a known limit.
+	/// </summary>
+	static (Encoding Encoding, int Preamble) StreamedEncodingOf(string path)
+	{
+		using var stream = BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing);
+		
+		var buffer    = new byte[64 * 1024];
+		var held      = 0;
+		var first     = true;
+		var sequences = 0;
+		var invalid   = 0;
+		
+		while(true) {
+			
+			var read  = stream.ReadAtLeast(buffer.AsSpan(held), buffer.Length - held, throwOnEndOfStream: false);
+			var final = held + read < buffer.Length;
+			var span  = buffer.AsSpan(0, held + read);
+			
+			if(first) {
+				
+				first = false;
+				
+				var marked = WrittenAs(span);
+				var length = marked.GetPreamble().Length;
+				
+				if(length > 0)
+					
+					return (marked is UTF8Encoding ? Utf8OrLegacy : marked, length);
+			}
+			
+			while(!span.IsEmpty) {
+				
+				var status = Rune.DecodeFromUtf8(span, out _, out var consumed);
+				
+				// A sequence cut by the end of the buffer is decoded with the next one.
+				if(status == System.Buffers.OperationStatus.NeedMoreData && !final)
+					break;
+				
+				consumed = Math.Max(consumed, 1);
+				
+				if(status != System.Buffers.OperationStatus.Done)
+					invalid += consumed;
+				
+				else if(consumed > 1)
+					sequences++;
+				
+				span = span[consumed..];
+			}
+			
+			if(final)
+				break;
+			
+			span.CopyTo(buffer);
+			held = span.Length;
+		}
+		
+		if(invalid == 0 || sequences > invalid)
+			
+			return (Utf8OrLegacy, 0);
+		
+		return (LegacyCodePage.IsSingleByte ? LegacyCodePage : Encoding.Latin1, 0);
+	}
 	
 	/// <summary>
 	///     Opens <paramref name="path"/> for a read with no limit, shared like every other read
