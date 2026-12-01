@@ -91,8 +91,12 @@ internal static partial class HookCommand
 						break;
 				}
 			
+			// Claude Code applies the entry of the directory a session started in, which the working
+			// directory may lie below; an entry above the repository is another project's, and in a
+			// repository nested in another it names a server this session does not have.
 			if(session is not null && config?["projects"] is JsonObject projects)
-				for(var directory = session; directory is not null; directory = Path.GetDirectoryName(directory))
+				for(var directory = session; directory is not null; directory = Path.GetDirectoryName(directory)) {
+					
 					foreach(var (project, settings) in projects)
 						if(SamePath(project, directory)) {
 							
@@ -100,6 +104,10 @@ internal static partial class HookCommand
 							AddNames(settings?["disabledMcpjsonServers"], disabledShared);
 							AddNames(settings?["disabledMcpServers"], disabled);
 						}
+					
+					if(Path.Exists(Path.Combine(directory, ".git")))
+						break;
+				}
 			
 			foreach(var servers in local)
 				if(OurServer(servers, disabled, taken) is { } key)

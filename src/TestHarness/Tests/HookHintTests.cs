@@ -464,6 +464,16 @@ static class HookHintTests
 					"""{"mcpServers":{"dev":{"command":"/home/me/.local/share/RoslynMcp/dev/host/RoslynMcp.DevHost"}}}"""),
 				expected: "mcp__dev__"),
 			
+			// A local entry for a directory above the session's repository belongs to the project that
+			// contains it, a session of which this is not: the search for one ends at the repository's
+			// root, and the user's own entry is the one found.
+			Keyed(ctx, "a local entry above the session's repository is not taken", (config, session) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"), new JsonObject {
+					["mcpServers"] = new JsonObject { ["MadQ.RoslynMcp"] = new JsonObject { ["command"] = "madq-roslynmcp" } },
+					["projects"]   = new JsonObject { [Path.GetDirectoryName(session)!.Replace('\\', '/')] = new JsonObject { ["mcpServers"] = new JsonObject { ["outer"] = new JsonObject { ["command"] = "madq-roslynmcp" } } } },
+				}.ToJsonString()),
+				expected: "mcp__MadQ_RoslynMcp__"),
+			
 			// Claude Code takes the first scope's entry for a key: a local server under the key the
 			// user's RoslynMcp entry has is what that key's tools are, so the key is not RoslynMcp's.
 			Keyed(ctx, "a key a scope before holds for another server is not taken", (config, session) =>
