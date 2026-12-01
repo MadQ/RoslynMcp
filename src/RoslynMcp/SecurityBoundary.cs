@@ -58,7 +58,9 @@ internal sealed partial class SecurityBoundary
 	public SecurityBoundary(string workspaceRoot)
 	{
 		this.workspaceRoot = workspaceRoot;
-		trusted            = new([workspaceRoot], [], noFiles, noFiles);
+		
+		// With no project and no file: the root, and the repository it is in (#605).
+		trusted = Plan([], [], static _ => true);
 	}
 	
 	/// <summary>
@@ -69,6 +71,9 @@ internal sealed partial class SecurityBoundary
 	/// </summary>
 	internal sealed record Trust(string[] Roots, string[] Refused, Dictionary<string, string> Files, Dictionary<string, string> JudgedBelow)
 	{
+		/// <summary>The root of the git repository the workspace root is in, when it is a trusted root beside it (#605).</summary>
+		public string? Repository { get; init; }
+		
 		/// <summary>The trusted files, each once, by where it leads.</summary>
 		public IEnumerable<string> DistinctFiles => Files.Values.Distinct(PathComparer);
 	}
@@ -136,6 +141,21 @@ internal sealed partial class SecurityBoundary
 	{
 		var roots   = new List<string> { workspaceRoot };
 		var refused = new List<string>();
+		
+		// The checkout the workspace root is a part of is a root too (#605): the user opened that
+		// repository, and git and an agent's own file tools take it as one, while the file beside
+		// the solution's directory (a README, the agent's instructions) was refused here. It lies
+		// above the workspace root, where a link is where the user put things (#330), so it is
+		// judged as written. Before the projects: one inside the repository needs no root of its own.
+		string? repository = null;
+		
+		if(GitWorktrees.RepositoryRootOf(workspaceRoot) is { } checkout && !PathComparer.Equals(checkout, workspaceRoot)) {
+			
+			if(MayBeTrusted(checkout))
+				roots.Add(repository = checkout);
+			else
+				refused.Add(checkout);
+		}
 		
 		foreach(var projectFile in projectFiles) {
 			
@@ -265,7 +285,9 @@ internal sealed partial class SecurityBoundary
 				below[resolved] = ResolveLinks(shared) ?? "";
 		}
 		
-		return files.Count > 0 ? new([..roots], [..refused], files, below) : new([..roots], [..refused], noFiles, noFiles);
+		return files.Count > 0
+			? new([..roots], [..refused], files, below) { Repository = repository }
+			: new([..roots], [..refused], noFiles, noFiles) { Repository = repository };
 	}
 	
 	// The deepest directory that holds both the path and the directory, or null when they share none.

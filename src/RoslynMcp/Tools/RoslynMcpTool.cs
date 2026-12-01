@@ -1161,13 +1161,62 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     The answer for a file path the security boundary refuses (#575): one outside the workspace
 	///     root, or one through a link inside it that leads out. "File not found" was the answer, which
 	///     is not true where the file exists, and gave an agent nothing to try next.
+	///     <para>
+	///         Where the path lies under no trusted root and a solution or project file is above it,
+	///         the hint names that file as the <c>projectPath</c> that reaches it (#605): the call
+	///         then works, and an agent told only "outside" did not think of it.
+	///     </para>
 	/// </summary>
-	protected static PathErrorResult OutsideWorkspaceError(string filePath)
+	protected static PathErrorResult OutsideWorkspaceError(string filePath, string fullPath, SecurityBoundary boundary)
 		=> new($"'{filePath}' is outside the workspace.", ProvidedPath: filePath)
 		{
 			Error = OutsideWorkspace,
-			Hint  = "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed."
+			Hint  = !boundary.IsUnderARoot(fullPath) && WorkspaceAbove(fullPath) is { } reachedBy
+				? $"It is reached through another workspace: pass projectPath: '{reachedBy}', and filePath as an absolute path or relative to that file's directory."
+				: "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed."
 		};
+
+	// How far above a refused path a solution or project is looked for.
+	const int MaxWorkspaceAncestors = 16;
+
+	// The nearest solution file above the path, else the nearest project file: what a call would
+	// name as projectPath to reach it. Null where there is none, or where its directory is one no
+	// workspace is opened on.
+	static string? WorkspaceAbove(string fullPath)
+	{
+		string? project = null;
+		
+		try {
+			
+			var directory = Path.GetDirectoryName(fullPath);
+			
+			for(var depth = 0; !string.IsNullOrEmpty(directory) && depth < MaxWorkspaceAncestors; directory = Path.GetDirectoryName(directory), depth++) {
+				
+				if(!Directory.Exists(directory))
+					continue;
+				
+				if(!SecurityBoundary.MayBeTrusted(directory))
+					break;
+				
+				foreach(var file in Directory.EnumerateFiles(directory)) {
+					
+					var extension = Path.GetExtension(file.AsSpan());
+					
+					if(extension.Equals(".sln", StringComparison.OrdinalIgnoreCase) || extension.Equals(".slnx", StringComparison.OrdinalIgnoreCase))
+						
+						return file;
+					
+					if(project is null && extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+						project = file;
+				}
+			}
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) {
+			// What was found so far stands.
+		}
+		
+		return project;
+	}
 	
 	/// <summary>
 	///     The answer for an edit whose path names no file, where one file has the path's name
@@ -1857,7 +1906,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				if(!boundary.IsPathAllowed(full)) {
 					
-					failure = OutsideWorkspaceError(filePath);
+					failure = OutsideWorkspaceError(filePath, full, boundary);
 					
 					return null;
 				}
@@ -1875,7 +1924,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// inside, and an edit wrote it (#574).
 			if(!boundary.IsPathAllowed(direct)) {
 				
-				failure = OutsideWorkspaceError(filePath);
+				failure = OutsideWorkspaceError(filePath, direct, boundary);
 				
 				return null;
 			}
@@ -2127,7 +2176,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				// Said as the other file tools say it (#575): "not accessible" named no way on.
 				if(!boundary.IsPathAllowed(rootedFull)) {
 					
-					error = OutsideWorkspaceError(filePath);
+					error = OutsideWorkspaceError(filePath, rootedFull, boundary);
 					
 					return false;
 				}
@@ -2143,7 +2192,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// Under-root guard — prevent path traversal (e.g. ../../etc/passwd).
 			if(!boundary.IsPathAllowed(candidate)) {
 				
-				error = OutsideWorkspaceError(filePath);
+				error = OutsideWorkspaceError(filePath, candidate, boundary);
 				
 				return false;
 			}

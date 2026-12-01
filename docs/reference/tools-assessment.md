@@ -110,7 +110,7 @@ Where Roslyn tools genuinely beat plain read/grep workflows:
 
 Where normal tools still win:
 - blunt text hunting when semantic disambiguation is unnecessary
-- searches outside the workspace root (the file tools read, list, search and edit any text file under the root, but nothing beyond it)
+- searches outside the workspace root (the file tools read, list, search and edit any text file under the root and in the git repository the root is part of, but nothing beyond it)
 
 ## Bottom line
 

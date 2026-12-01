@@ -11,6 +11,7 @@ RoslynMcp runs as a local process with your user permissions; it is not a sandbo
 The file tools (read, list, search, write, edit, undo) are held to a per-workspace boundary ([Issue #9](https://github.com/MadQ/RoslynMcp/issues/9)). A path is allowed when it lies under:
 
 - the workspace root;
+- the root of the git repository the workspace root is in (the nearest directory at or above it with a `.git` entry; for a linked worktree or a submodule, its own checkout), with the same exceptions as the next entry;
 - the directory of a project the loaded solution brings in from outside the root (a shared project in a sibling directory, for example), unless that directory is a drive root, a system directory or one that holds a system directory, or the home directory or one above it;
 - or it is one of the single files outside those roots that the build itself uses: a source file a project links in from elsewhere, and the nearest `Directory.Build.props`, `Directory.Build.targets` and `Directory.Packages.props` above each project. Files in build output, package folders and the .NET SDK are never trusted this way.
 

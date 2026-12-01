@@ -1,0 +1,217 @@
+using System.Text.Json.Nodes;
+
+/// <summary>
+///     Covers the git repository above a workspace root as a trusted root of the boundary (#605).
+///     With a solution one directory below the root of its repository, the file tools refused the
+///     repository's own files beside the solution's directory (a README, an agent's instructions),
+///     which git and every other tool of the session take as part of what the user opened.
+///     <para>
+///         One fixture directory holds the cases side by side, each with a file one level above
+///         its workspace root, so that the only thing that differs between them is the
+///         <c>.git</c> entry:
+///         <list type="bullet">
+///             <item><c>repo</c>: a <c>.git</c> directory with a <c>HEAD</c>, the solution in <c>repo/src</c>. Trusted.</item>
+///             <item><c>plain</c>: no <c>.git</c> at all. The control: without it the rule would pass by trusting everything.</item>
+///             <item><c>stray</c>: a <c>.git</c> directory without a <c>HEAD</c>, which git does not take as a repository either.</item>
+///             <item><c>wt</c>: a <c>.git</c> file, the form of a linked worktree. Its root is its own checkout, so a file of <c>repo</c> stays refused from it.</item>
+///             <item><c>other</c>: a project of its own, in no repository of the first workspace: what a refusal's hint names, and what an edit of a batch names as its own <c>projectPath</c>.</item>
+///         </list>
+///     </para>
+///     <para>
+///         <c>plain</c>, <c>stray</c> and <c>wt</c> are directories of source files without a
+///         project, so each is an AdhocWorkspace: the rule is the boundary's and holds for every
+///         kind of workspace, and three more project loads would be seconds each for nothing.
+///     </para>
+/// </summary>
+static class RepositoryRootTests
+{
+	/// <param name="ctx">The harness server.</param>
+	internal static async Task<TestGroup> BuildAsync(TestContext ctx)
+	{
+		var fx = TestFixtures.NewAdhocDir("RepositoryRoot");
+		
+		var solution = fx.PathOf("repo/src/RepoApp.slnx");
+		
+		fx.Write("repo/.git/HEAD", "ref: refs/heads/main\n");
+		fx.Write("repo/src/RepoApp.slnx", "<Solution>\n  <Project Path=\"App/RepoApp.csproj\" />\n</Solution>\n");
+		fx.Write("repo/src/App/RepoApp.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+		fx.Write("repo/src/App/Thing.cs", "public class RepoThing { }\n");
+		
+		var instructions = fx.Write("repo/CLAUDE.md", "# Instructions\n\nfirst line\n");
+		var docs         = fx.Write("repo/docs/Guide.md", "guide text\n");
+		
+		// Above the repository: the rule ends at the checkout's root.
+		var above = fx.Write("above.txt", "above the repository\n");
+		
+		var plainRoot  = fx.PathOf("plain/src");
+		var plainNotes = fx.Write("plain/NOTES.md", "plain notes\n");
+		
+		fx.Write("plain/src/Plain.cs", "public class PlainThing { }\n");
+		
+		var strayRoot  = fx.PathOf("stray/src");
+		var strayNotes = fx.Write("stray/NOTES.md", "stray notes\n");
+		
+		fx.Write("stray/.git/config", "[core]\n");
+		fx.Write("stray/src/Stray.cs", "public class StrayThing { }\n");
+		
+		var worktreeRoot  = fx.PathOf("wt/src");
+		var worktreeNotes = fx.Write("wt/README.md", "worktree readme\n");
+		
+		fx.Write("wt/.git", "gitdir: ../repo/.git/worktrees/wt\n");
+		fx.Write("wt/src/Worktree.cs", "public class WorktreeThing { }\n");
+		
+		var otherProject = fx.PathOf("other/Other.csproj");
+		var otherNotes   = fx.Write("other/notes.txt", "other notes\n");
+		
+		fx.Write("other/Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+		fx.Write("other/Other.cs", "public class OtherThing { }\n");
+		
+		await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = solution });
+		
+		Task<JsonNode?> Read(string filePath, string projectPath) => ctx.CallToolJsonAsync("roslyn_read_file", new { filePath, projectPath });
+		
+		Task<JsonNode?> Replace(string filePath, string pattern, string replacement, string projectPath)
+			=> ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath, pattern, replacement, projectPath });
+		
+		static string? ErrorOf(JsonNode? answer) => answer is null ? "no result" : answer["error"]?.GetValue<string>();
+		
+		// The boundary's answer, and not whatever else can go wrong with a call.
+		static bool Refused(JsonNode? answer) => ErrorOf(answer) == "path_outside_workspace";
+		
+		var tests = new List<TestCase> {
+			
+			// The reported case: the file one directory above the solution, in no project. By its
+			// full path and by a path relative to the workspace root, since an agent uses both.
+			new("repository root: a file of the repository above the solution's directory is read and edited", async () =>
+			{
+				if(ErrorOf(await Read(instructions, solution)) is { } readError)
+					
+					return (false, $"FAIL  (the read by full path was refused: {readError})");
+				
+				if(ErrorOf(await Read("../CLAUDE.md", solution)) is { } relativeError)
+					
+					return (false, $"FAIL  (the read by a path relative to the workspace root was refused: {relativeError})");
+				
+				if(ErrorOf(await Replace(instructions, "first line", "edited line", solution)) is { } editError)
+					
+					return (false, $"FAIL  (the edit was refused: {editError})");
+				
+				return File.ReadAllText(instructions).Contains("edited line")
+					? (true, "PASS  (read by both paths, and edited)")
+					: (false, "FAIL  (the edit answered without an error, and the file is unchanged)");
+			}),
+			
+			// A root, not a list of files: a directory of the repository that holds no project, and
+			// a file that does not exist yet.
+			new("repository root: a file elsewhere in the repository is read, and a new one is created", async () =>
+			{
+				if(ErrorOf(await Read(docs, solution)) is { } readError)
+					
+					return (false, $"FAIL  (a file in another directory of the repository was refused: {readError})");
+				
+				var created = fx.PathOf("repo/docs/New.md");
+				var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = created, content = "new\n", createNew = true, projectPath = solution });
+				
+				return ErrorOf(written) is { } writeError || !File.Exists(created)
+					? (false, $"FAIL  (the new file was not created: {written?.ToJsonString()})")
+					: (true, "PASS  (read, and created)");
+			}),
+			
+			// Where the trust ends. Without this the tests above pass for a boundary that trusts
+			// every directory above the workspace root.
+			new("repository root: a file above the repository stays refused", async () =>
+			{
+				var read = await Read(above, solution);
+				var edit = await Replace(above, "above", "changed", solution);
+				
+				return Refused(read) && Refused(edit) && !File.ReadAllText(above).Contains("changed")
+					? (true, "PASS  (read and edit refused)")
+					: (false, $"FAIL  (read: {read?.ToJsonString()}; edit: {edit?.ToJsonString()})");
+			}),
+			
+			// The control: the same layout with no .git entry. What makes the directory above the
+			// root trusted is the repository, never its position.
+			new("repository root: without a .git entry the directory above the root is not trusted", async () =>
+			{
+				if(ErrorOf(await Read("Plain.cs", plainRoot)) is { } ownError)
+					
+					return (false, $"FAIL  (the workspace's own file could not be read, so the refusal below would show nothing: {ownError})");
+				
+				var read = await Read(plainNotes, plainRoot);
+				
+				return Refused(read)
+					? (true, "PASS  (refused)")
+					: (false, $"FAIL  (not refused: {read?.ToJsonString()})");
+			}),
+			
+			// An empty directory named .git is in many trees that are no checkout (a template, a
+			// test fixture). Git passes it over, and so does the rule.
+			new("repository root: a .git directory without a HEAD makes no repository", async () =>
+			{
+				var read = await Read(strayNotes, strayRoot);
+				
+				return Refused(read)
+					? (true, "PASS  (refused)")
+					: (false, $"FAIL  (not refused: {read?.ToJsonString()})");
+			}),
+			
+			// A linked worktree is a checkout of its own: its files are trusted from a workspace in
+			// it, and the main checkout's are not, though its .git file leads there.
+			new("repository root: a linked worktree's root is its own checkout, not the main one", async () =>
+			{
+				if(ErrorOf(await Read(worktreeNotes, worktreeRoot)) is { } ownError)
+					
+					return (false, $"FAIL  (a file at the worktree's root was refused: {ownError})");
+				
+				var read = await Read(docs, worktreeRoot);
+				
+				return Refused(read)
+					? (true, "PASS  (the worktree's file read, the main checkout's refused)")
+					: (false, $"FAIL  (a file of the main checkout was not refused from the worktree: {read?.ToJsonString()})");
+			}),
+			
+			// A refusal says how the file is reached, where a project is above it. The answer is the
+			// project file itself, which the next call can pass as it is.
+			new("repository root: a refused file below another project is told that project as projectPath", async () =>
+			{
+				var read = await Read(otherNotes, solution);
+				var hint = read?["hint"]?.GetValue<string>() ?? "";
+				
+				// The hint has the path as the file system spells it, the fixture as it was joined.
+				return Refused(read) && hint.Contains(Path.GetFullPath(otherProject))
+					? (true, "PASS  (refused, and the hint names the project)")
+					: (false, $"FAIL  (refused: {Refused(read)}; hint: {hint})");
+			}),
+			
+			// The batch of the report: one file the call's workspace reaches and one it does not. As
+			// one workspace it is refused whole, with nothing written; with the second edit naming
+			// its own projectPath both are written.
+			new("repository root: an edit of a batch names its own projectPath", async () =>
+			{
+				object First()  => new { op = "roslyn_replace_in_file", filePath = docs, pattern = "guide text", replacement = "guide edited" };
+				object Second(string? projectPath) => projectPath is null
+					? new { op = "roslyn_replace_in_file", filePath = otherNotes, pattern = "other notes", replacement = "other edited" }
+					: new { op = "roslyn_replace_in_file", filePath = otherNotes, pattern = "other notes", replacement = "other edited", projectPath };
+				
+				var whole = await ctx.CallToolJsonAsync("roslyn_multi_edit", new { edits = new[] { First(), Second(null) }, projectPath = solution });
+				
+				if(whole?["applied"]?.GetValue<bool>() != false || File.ReadAllText(docs).Contains("guide edited"))
+					
+					return (false, $"FAIL  (the batch with a file outside the workspace was not refused whole: {whole?.ToJsonString()})");
+				
+				var batch = await ctx.CallToolJsonAsync("roslyn_multi_edit", new { edits = new[] { First(), Second(otherProject) }, projectPath = solution });
+				
+				return batch?["applied"]?.GetValue<bool>() == true && File.ReadAllText(docs).Contains("guide edited") && File.ReadAllText(otherNotes).Contains("other edited")
+					? (true, "PASS  (refused whole without it, both files written with it)")
+					: (false, $"FAIL  (the batch was not written: {batch?.ToJsonString()})");
+			}),
+		};
+		
+		return new TestGroup($"Repository Root ({tests.Count} tests)", tests, Teardown: () =>
+		{
+			fx.Dispose();
+			
+			return Task.CompletedTask;
+		});
+	}
+}

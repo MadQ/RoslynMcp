@@ -198,6 +198,49 @@ internal static class GitWorktrees
 		return null;
 	}
 	
+	/// <summary>
+	///     The root of the checkout <paramref name="rootPath"/> is in (#605): the nearest directory
+	///     at or above it that holds a <c>.git</c> entry, or null when it is in none. A linked
+	///     worktree's root is its own, never the main checkout's, and so is a submodule's: each is
+	///     the tree its <c>.git</c> file stands in.
+	///     <para>
+	///         An entry counts only when it is what git would take: a directory with a
+	///         <c>HEAD</c>, or a file whose line names a git directory. A directory that is not
+	///         one is passed over and the search goes on above it, as git's own does; a file
+	///         that cannot be read as one ends it, as it ends git's. Never throws.
+	///     </para>
+	/// </summary>
+	public static string? RepositoryRootOf(string rootPath)
+	{
+		try {
+			
+			var directory = new DirectoryInfo(rootPath);
+			
+			for(var depth = 0; directory is not null && depth < maxAncestors; directory = directory.Parent, depth++) {
+				
+				var entry = Path.Combine(directory.FullName, ".git");
+				
+				if(Directory.Exists(entry)) {
+					
+					if(File.Exists(Path.Combine(entry, "HEAD")))
+						
+						return directory.FullName;
+					
+					continue;
+				}
+				
+				if(File.Exists(entry))
+					
+					return GitDirectoryOf(entry, rootPath) is not null ? directory.FullName : null;
+			}
+		}
+		catch(Exception ex) when(IsUnreadable(ex)) {
+			// Unreadable is as good as absent: no repository is found.
+		}
+		
+		return null;
+	}
+	
 	// What a path that cannot be used, or a file that cannot be read, throws. Each of them means
 	// "no answer from here", never a failed tool call.
 	static bool IsUnreadable(Exception ex)

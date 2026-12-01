@@ -132,7 +132,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				continue;
 			}
 			
-			if(!TryResolveProjectArg(projectPath, edit.FilePath, out var fileProject, out var projectError)) {
+			// An edit may name its own workspace (#605): a batch across two of them was refused
+			// whole for the one file the call's projectPath did not reach.
+			if(!TryResolveProjectArg(string.IsNullOrWhiteSpace(edit.ProjectPath) ? projectPath : edit.ProjectPath, edit.FilePath, out var fileProject, out var projectError)) {
 				
 				outcomes[index] = Failed(projectError.Error ?? "The project of the file could not be resolved.", projectError);
 				continue;
@@ -513,6 +515,9 @@ internal sealed class MultiEditEntry
 	
 	[Description("Relative path to the file from the workspace root.")]
 	public string FilePath { get; set; } = "";
+	
+	[Description("Optional: the projectPath for this one edit, when its file is in another workspace than the rest of the batch. Default: the call's projectPath.")]
+	public string? ProjectPath { get; set; }
 	
 	[Description("roslyn_replace_in_file: the pattern to find; literal unless mode says otherwise. A literal pattern must match once, or pass replaceAll.")]
 	public string? Pattern { get; set; }
