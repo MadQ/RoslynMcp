@@ -211,13 +211,16 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			.ToArray()
 		;
 		
+		// Named wherever they are listed, so that a companion's fixes are not read as the diagnostic's own.
+		var companionsNamed = string.Join(", ", companionIds.Select(id => $"'{id}'"));
+		
 		if(fixes.Length == 0)
 			return scope.Failed("no fixes", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, [],
 				unavailable.Count > 0
-					? $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why.{CompanionFailureNote(companionFailures)}"
+					? $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why.{(companionIds.Length > 0 ? $" Companion diagnostic(s) {companionsNamed} at the same place offer only such fixes as well; those are listed under unavailable too." : "")}{CompanionFailureNote(companionFailures)}"
 					: companionIds.Length > 0
-						? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it; companion diagnostic(s) {string.Join(", ", companionIds.Select(id => $"'{id}'"))} at the same place offer only fixes the server cannot run, listed under unavailable.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
+						? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it; companion diagnostic(s) {companionsNamed} at the same place offer only fixes the server cannot run, listed under unavailable.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
 						: $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}",
 				"no fixes")
 			{
@@ -240,7 +243,10 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			return scope.Failed("invalid action index", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, choices,
 				$"actionIndex must be between 0 and {fixes.Length - 1}.",
-				"invalid action index"));
+				"invalid action index")
+			{
+				Unavailable = unavailableInfo,
+			});
 		
 		var selected = fixes[selectedIndex];
 		Solution newSolution;
