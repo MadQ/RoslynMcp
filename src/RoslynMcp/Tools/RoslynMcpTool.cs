@@ -1177,15 +1177,15 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		};
 
 	// How far above a refused path a solution or project is looked for.
-	const int MaxWorkspaceAncestors = 16;
+	const int MaxWorkspaceAncestors = 8;
 
-	// The nearest solution file above the path, else the nearest project file: what a call would
-	// name as projectPath to reach it. Null where there is none, or where its directory is one no
-	// workspace is opened on.
+	// The solution or project file in the nearest directory above the path that has one: what a
+	// call would name as projectPath to reach it. In a directory with both, the solution, and of
+	// several the first by name. The nearest and not the widest: a solution far above an unrelated
+	// project is a load of everything for one file. Null where there is none within a few levels,
+	// or where the way up meets a directory no workspace is opened on.
 	static string? WorkspaceAbove(string fullPath)
 	{
-		string? project = null;
-		
 		try {
 			
 			var directory = Path.GetDirectoryName(fullPath);
@@ -1198,24 +1198,31 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				if(!SecurityBoundary.MayBeTrusted(directory))
 					break;
 				
-				foreach(var file in Directory.EnumerateFiles(directory)) {
+				string? solution = null, project = null;
+				
+				foreach(var file in Directory.EnumerateFiles(directory, "*.*")) {
 					
 					var extension = Path.GetExtension(file.AsSpan());
 					
-					if(extension.Equals(".sln", StringComparison.OrdinalIgnoreCase) || extension.Equals(".slnx", StringComparison.OrdinalIgnoreCase))
+					if(extension.Equals(".sln", StringComparison.OrdinalIgnoreCase) || extension.Equals(".slnx", StringComparison.OrdinalIgnoreCase)) {
 						
-						return file;
-					
-					if(project is null && extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+						if(solution is null || string.CompareOrdinal(file, solution) < 0)
+							solution = file;
+					}
+					else if(extension.Equals(".csproj", StringComparison.OrdinalIgnoreCase) && (project is null || string.CompareOrdinal(file, project) < 0))
 						project = file;
 				}
+				
+				if((solution ?? project) is { } found)
+					
+					return found;
 			}
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) {
-			// What was found so far stands.
+			// No answer from here: the refusal goes without a projectPath.
 		}
 		
-		return project;
+		return null;
 	}
 	
 	/// <summary>

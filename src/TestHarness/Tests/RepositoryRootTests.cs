@@ -14,6 +14,7 @@ using System.Text.Json.Nodes;
 ///             <item><c>plain</c>: no <c>.git</c> at all. The control: without it the rule would pass by trusting everything.</item>
 ///             <item><c>stray</c>: a <c>.git</c> directory without a <c>HEAD</c>, which git does not take as a repository either.</item>
 ///             <item><c>wt</c>: a <c>.git</c> file, the form of a linked worktree. Its root is its own checkout, so a file of <c>repo</c> stays refused from it.</item>
+///             <item><c>dangling</c>: a <c>.git</c> file that names a directory that is not there. Not trusted.</item>
 ///             <item><c>other</c>: a project of its own, in no repository of the first workspace: what a refusal's hint names, and what an edit of a batch names as its own <c>projectPath</c>.</item>
 ///         </list>
 ///     </para>
@@ -57,8 +58,26 @@ static class RepositoryRootTests
 		var worktreeRoot  = fx.PathOf("wt/src");
 		var worktreeNotes = fx.Write("wt/README.md", "worktree readme\n");
 		
+		// As git makes a worktree: its .git file names a directory of the repository's own, which
+		// has a HEAD of its own.
 		fx.Write("wt/.git", "gitdir: ../repo/.git/worktrees/wt\n");
+		fx.Write("repo/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
 		fx.Write("wt/src/Worktree.cs", "public class WorktreeThing { }\n");
+		
+		// A .git file that names a directory that is not there: what a removed worktree, or a
+		// tree unpacked from an archive, leaves behind.
+		var danglingRoot  = fx.PathOf("dangling/src");
+		var danglingNotes = fx.Write("dangling/NOTES.md", "dangling notes\n");
+		
+		fx.Write("dangling/.git", "gitdir: ../nowhere/.git/worktrees/gone\n");
+		fx.Write("dangling/src/Dangling.cs", "public class DanglingThing { }\n");
+		
+		// A source file and a project of a part of the repository the solution does not load.
+		var looseSource  = fx.Write("repo/samples/Loose.cs", "public class LooseSample { }\n");
+		var looseProject = fx.Write("repo/samples/Sample.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+		
+		// What a link inside the repository must not reach.
+		var secret = fx.Write("outside/secret.txt", "outside the repository\n");
 		
 		var otherProject = fx.PathOf("other/Other.csproj");
 		var otherNotes   = fx.Write("other/notes.txt", "other notes\n");
@@ -168,6 +187,56 @@ static class RepositoryRootTests
 				return Refused(read)
 					? (true, "PASS  (the worktree's file read, the main checkout's refused)")
 					: (false, $"FAIL  (a file of the main checkout was not refused from the worktree: {read?.ToJsonString()})");
+			}),
+			
+			// The file form is held to what the directory form is: it must lead to a git directory.
+			new("repository root: a .git file that names no git directory makes no repository", async () =>
+			{
+				var read = await Read(danglingNotes, danglingRoot);
+				
+				return Refused(read)
+					? (true, "PASS  (refused)")
+					: (false, $"FAIL  (not refused: {read?.ToJsonString()})");
+			}),
+			
+			// The repository is a root as the workspace root is one: a link below it is followed only
+			// where it stays inside. Without this the new root would be a way out for any link in a
+			// part of the repository the workspace root never covered.
+			new("repository root: a link in the repository that leads out of it is not followed", async () =>
+			{
+				try {
+					Directory.CreateSymbolicLink(fx.PathOf("repo/linked"), Path.GetDirectoryName(Path.GetFullPath(secret))!);
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+					
+					return Skip.SetupUnavailable("this machine may not create symbolic links");
+				}
+				
+				var read = await Read(fx.PathOf("repo/linked/secret.txt"), solution);
+				var edit = await Replace(fx.PathOf("repo/linked/secret.txt"), "outside", "reached", solution);
+				
+				return Refused(read) && Refused(edit) && !File.ReadAllText(secret).Contains("reached")
+					? (true, "PASS  (read and edit through the link refused)")
+					: (false, $"FAIL  (read: {read?.ToJsonString()}; edit: {edit?.ToJsonString()})");
+			}),
+			
+			// An edit can now reach every source and project file of the repository, and each was
+			// taken for an input of this solution: a full reload for a file no project of it compiles.
+			new("repository root: an edit of a source or project file the solution does not load flags no reload", async () =>
+			{
+				if(ErrorOf(await Replace(looseSource, "LooseSample", "LooseEdited", solution)) is { } sourceError)
+					
+					return (false, $"FAIL  (the source file was not edited: {sourceError})");
+				
+				if(ErrorOf(await Replace(looseProject, "net10.0", "net9.0", solution)) is { } projectError)
+					
+					return (false, $"FAIL  (the project file was not edited: {projectError})");
+				
+				var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
+				
+				return drift?["reload_pending"]?.GetValue<bool>() == true
+					? (false, $"FAIL  (a reload is pending after the two edits: {drift.ToJsonString()})")
+					: (true, "PASS  (both edited, no reload pending)");
 			}),
 			
 			// A refusal says how the file is reached, where a project is above it. The answer is the

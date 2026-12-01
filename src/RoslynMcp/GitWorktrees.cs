@@ -205,7 +205,7 @@ internal static class GitWorktrees
 	///     the tree its <c>.git</c> file stands in.
 	///     <para>
 	///         An entry counts only when it is what git would take: a directory with a
-	///         <c>HEAD</c>, or a file whose line names a git directory. A directory that is not
+	///         <c>HEAD</c>, or a file whose line names a directory with one. A directory that is not
 	///         one is passed over and the search goes on above it, as git's own does; a file
 	///         that cannot be read as one ends it, as it ends git's. Never throws.
 	///     </para>
@@ -231,7 +231,9 @@ internal static class GitWorktrees
 				
 				if(File.Exists(entry))
 					
-					return GitDirectoryOf(entry, rootPath) is not null ? directory.FullName : null;
+					// The directory it names must be a git directory, as for git: a file left behind
+					// by a worktree that is gone, or unpacked with a tree, names none.
+					return GitDirectoryOf(entry, rootPath) is { } gitDirectory && File.Exists(Path.Combine(gitDirectory, "HEAD")) ? directory.FullName : null;
 			}
 		}
 		catch(Exception ex) when(IsUnreadable(ex)) {

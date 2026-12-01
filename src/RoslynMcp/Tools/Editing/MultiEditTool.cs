@@ -96,7 +96,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false
 	)
 	{
-		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath }), dryRun, allowSyntaxErrors });
+		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors });
 		
 		if(edits is null or { Length: 0 })
 			

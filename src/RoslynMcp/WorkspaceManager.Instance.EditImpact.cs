@@ -219,14 +219,33 @@ internal sealed partial class WorkspaceManager
 				
 				var extension = Path.GetExtension(fullPath);
 				
-				if(extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) {
+				// Outside the root a file is an input only where a loaded project is (#605). Since the
+				// repository above the root is inside the boundary, an edit can reach any file of it,
+				// and a source or project file of a part of the repository this solution does not load
+				// was a full reload each time. A source file counts below the directory of a project
+				// loaded from outside the root; a project or props file there too, and in a directory
+				// above the root or above such a project, where the Directory.Build files and a
+				// global.json are. What a project names from elsewhere is found by the loop below.
+				var (compiles, evaluates) = (true, true);
+				
+				if(!SecurityBoundary.IsUnderDirectory(fullPath, rootPath)) {
+					
+					var outside   = OutsideProjectDirectories(solution);
+					var directory = Path.GetDirectoryName(fullPath) ?? "";
+					
+					compiles  = outside.Any(project => SecurityBoundary.IsUnderDirectory(fullPath, project));
+					evaluates = compiles
+						|| directory.Length > 0 && (SecurityBoundary.IsUnderDirectory(rootPath, directory) || outside.Any(project => SecurityBoundary.IsUnderDirectory(project, directory)));
+				}
+				
+				if(compiles && extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) {
 					
 					reason = ReasonNewDocument;
 					
 					return true;
 				}
 				
-				if(EvaluationInputExtensions.Contains(extension) || EvaluationInputNames.Contains(Path.GetFileName(fullPath))) {
+				if(evaluates && (EvaluationInputExtensions.Contains(extension) || EvaluationInputNames.Contains(Path.GetFileName(fullPath)))) {
 					
 					reason = ReasonEvaluationInput;
 					
