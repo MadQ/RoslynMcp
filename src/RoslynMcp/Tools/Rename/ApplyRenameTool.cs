@@ -24,7 +24,7 @@ internal sealed class ApplyRenameTool : RoslynMcpTool
 		"This is step 2 of a two-step rename workflow; calling this without a valid token will fail. " +
 		"Pass approval 'y' to apply, 'session' to apply and remember the symbol under its old name and containing type (and a method's parameter types) for this session, " +
 		"or 'n' to cancel without writing any files. A remembered symbol is never renamed automatically: a later roslyn_preview_rename " +
-		"of a symbol with that same name and containing type only says 'Pre-confirmed', and still needs this tool and a token. " +
+		"of a symbol with that same name and containing type (and parameter types, for a method) only says 'Pre-confirmed', and still needs this tool and a token. " +
 		"Tokens are single-use — once consumed or rejected, run roslyn_preview_rename again if another rename is needed. " +
 		"On success, writes all changed files to disk via a crash-safe, TOCTOU-guarded physical apply and reports a " +
 		"per-file files[] breakdown (state, and an error and recovery guidance where a file did not reach its intended state, " +

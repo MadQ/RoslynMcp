@@ -124,6 +124,10 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		// offering only such an action read as no fixer at all.
 		var unavailable = new List<UnavailableAction>(query.Unavailable);
 		
+		// Those of a companion that was not fixed are kept apart, with its id: they belong in an answer
+		// only when nothing was fixed, and the message must name the companion, not the diagnostic asked for.
+		var companionUnavailable = new List<(string Diagnostic, UnavailableAction Action)>();
+		
 		if(query.Fixes.IsEmpty && query.Failures.IsEmpty)
 			foreach(var companion in CompanionsAt(diagnostics, diagnostic, fullPath, position)) {
 				
@@ -135,7 +139,8 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 						companionFailures.Add((companion.Id, failure));
 					
 					// A companion whose only fixes need a dialog is still a fixer the agent should hear of.
-					unavailable.AddRange(companionQuery.Unavailable);
+					foreach(var action in companionQuery.Unavailable)
+						companionUnavailable.Add((companion.Id, action));
 					
 					continue;
 				}
@@ -162,10 +167,15 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			.ToArray()
 		;
 		
-		UnavailableActionInfo[]? unavailableInfo = unavailable.Count == 0
-			? null
-			: [..unavailable.Distinct().Select(action => new UnavailableActionInfo(action.Title, action.Provider, action.Reason))]
+		// A companion's are listed only when no fix is offered at all; beside a fix they would read as its.
+		var listed = fixes.IsEmpty ? unavailable.Concat(companionUnavailable.Select(entry => entry.Action)) : unavailable;
+		
+		UnavailableActionInfo[]? unavailableInfo = listed.Any()
+			? [..listed.Distinct().Select(action => new UnavailableActionInfo(action.Title, action.Provider, action.Reason))]
+			: null
 		;
+		
+		var companionIds = companionUnavailable.Select(entry => entry.Diagnostic).Distinct().ToArray();
 		
 		if(unavailableInfo is not null)
 			scope.Record($"{unavailableInfo.Length} unavailable fix(es)");
@@ -204,9 +214,11 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		if(fixes.Length == 0)
 			return scope.Failed("no fixes", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, [],
-				unavailableInfo is null
-					? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
-					: $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why.{CompanionFailureNote(companionFailures)}",
+				unavailable.Count > 0
+					? $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why.{CompanionFailureNote(companionFailures)}"
+					: companionIds.Length > 0
+						? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it; companion diagnostic(s) {string.Join(", ", companionIds.Select(id => $"'{id}'"))} at the same place offer only fixes the server cannot run, listed under unavailable.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
+						: $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}",
 				"no fixes")
 			{
 				ProviderProblems = problems.Length > 0 ? problems : null,
