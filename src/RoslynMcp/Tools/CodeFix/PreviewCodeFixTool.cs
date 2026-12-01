@@ -31,7 +31,8 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		"A fix may modify existing in-workspace text documents (.cs source, declared AdditionalFiles items, analyzer config) " +
 		"and create or delete .cs source files inside the workspace; adding or removing other files, moving files, external " +
 		"or linked files, project-system changes, and FixAll are rejected. Fixes offered that cannot run here (one that needs " +
-		"a dialog for its options, one that changes more than documents) are listed under unavailable with the reason. " +
+		"a dialog for its options, one that changes more than documents) are listed under unavailable with the reason and the " +
+		"diagnostic each was offered for (a companion at the same place is tried when the diagnostic asked about has no fixer). " +
 		"An answer without a fix says what may explain " +
 		"the missing fixer: the message names the switches that are off for the project, and providerProblems names the " +
 		"provider sources that failed to load or that this workspace cannot have. For a refactoring that is not tied to a " +
@@ -119,14 +120,13 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		// one that was not offered.
 		var companionFailures = new List<(string Diagnostic, ProviderFailure Failure)>();
 		
-		// The fixes set aside (a dialog for options, a change outside the documents) of the diagnostic
-		// asked for, and of the companion fixed in its place: once dropped unseen, so that a fixer
-		// offering only such an action read as no fixer at all.
-		var unavailable = new List<UnavailableAction>(query.Unavailable);
-		
-		// Those of a companion that was not fixed are kept apart, with its id: they belong in an answer
-		// only when nothing was fixed, and the message must name the companion, not the diagnostic asked for.
-		var companionUnavailable = new List<(string Diagnostic, UnavailableAction Action)>();
+		// The fixes set aside (a dialog for options, a change outside the documents), of the diagnostic
+		// asked for and of every companion tried: once dropped unseen, so that a fixer offering only such
+		// an action read as no fixer at all. Each is kept with its diagnostic's id, which the answer
+		// gives per entry: the diagnostic fixed is not always the one asked for, and a message that
+		// had to say whose each entry was got it wrong one case after another.
+		var askedId     = diagnostic.Id;
+		var unavailable = new List<(string Diagnostic, UnavailableAction Action)>(query.Unavailable.Select(action => (askedId, action)));
 		
 		if(query.Fixes.IsEmpty && query.Failures.IsEmpty)
 			foreach(var companion in CompanionsAt(diagnostics, diagnostic, fullPath, position)) {
@@ -140,7 +140,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 					
 					// A companion whose only fixes need a dialog is still a fixer the agent should hear of.
 					foreach(var action in companionQuery.Unavailable)
-						companionUnavailable.Add((companion.Id, action));
+						unavailable.Add((companion.Id, action));
 					
 					continue;
 				}
@@ -149,7 +149,8 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 				diagnostic = companion;
 				query      = companionQuery;
 				
-				unavailable.AddRange(companionQuery.Unavailable);
+				foreach(var action in companionQuery.Unavailable)
+					unavailable.Add((companion.Id, action));
 				
 				break;
 			}
@@ -167,15 +168,10 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			.ToArray()
 		;
 		
-		// A companion's are listed only when no fix is offered at all; beside a fix they would read as its.
-		var listed = fixes.IsEmpty ? unavailable.Concat(companionUnavailable.Select(entry => entry.Action)) : unavailable;
-		
-		UnavailableActionInfo[]? unavailableInfo = listed.Any()
-			? [..listed.Distinct().Select(action => new UnavailableActionInfo(action.Title, action.Provider, action.Reason))]
+		UnavailableActionInfo[]? unavailableInfo = unavailable.Count > 0
+			? [..unavailable.Distinct().Select(entry => new UnavailableActionInfo(entry.Action.Title, entry.Action.Provider, entry.Action.Reason) { Diagnostic = entry.Diagnostic })]
 			: null
 		;
-		
-		var companionIds = companionUnavailable.Select(entry => entry.Diagnostic).Distinct().ToArray();
 		
 		if(unavailableInfo is not null)
 			scope.Record($"{unavailableInfo.Length} unavailable fix(es)");
@@ -211,16 +207,13 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			.ToArray()
 		;
 		
-		// Named wherever they are listed, so that a companion's fixes are not read as the diagnostic's own.
-		var companionsNamed = string.Join(", ", companionIds.Select(id => $"'{id}'"));
-		
 		if(fixes.Length == 0)
 			return scope.Failed("no fixes", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, [],
-				unavailable.Count > 0
-					? $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why.{(companionIds.Length > 0 ? $" Companion diagnostic(s) {companionsNamed} at the same place offer only such fixes as well; those are listed under unavailable too." : "")}{CompanionFailureNote(companionFailures)}"
-					: companionIds.Length > 0
-						? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it; companion diagnostic(s) {companionsNamed} at the same place offer only fixes the server cannot run, listed under unavailable.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
+				unavailable.Any(entry => entry.Diagnostic == askedId)
+					? $"Diagnostic '{diagnostic.Id}' was found, but every fix offered for it is one the server cannot run; unavailable says why, each with the diagnostic it was offered for.{CompanionFailureNote(companionFailures)}"
+					: unavailable.Count > 0
+						? $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it; diagnostics at the same place offer only fixes the server cannot run, listed under unavailable with the diagnostic each was offered for.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}"
 						: $"Diagnostic '{diagnostic.Id}' was found, but no code-fix provider available to the server supports it.{CompanionFailureNote(companionFailures)}{MissingFixerNote(query.Settings, problems)}",
 				"no fixes")
 			{
