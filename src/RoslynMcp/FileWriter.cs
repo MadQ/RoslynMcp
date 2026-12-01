@@ -62,6 +62,20 @@ internal static class FileWriter
         WriteWithRetryAsync(() => File.WriteAllTextAsync(path, content, Utf8NoBom), path)
 ;
 
+    // In the encoding a file had (#601): File.WriteAllTextAsync writes the encoding's preamble,
+    // so a file read with a byte order mark is written with it.
+    internal static Task WriteAllTextAsync(string path, string content, Encoding encoding) =>
+        WriteWithRetryAsync(() => File.WriteAllTextAsync(path, content, encoding), path)
+;
+
+    /// <summary>
+    ///     The bytes a file holds when <paramref name="text"/> is written in
+    ///     <paramref name="encoding"/>: its preamble, then the text. <see cref="Encoding.GetBytes(string)"/>
+    ///     leaves the preamble out, and a backup's hash of what is written, or a write of the bytes
+    ///     themselves, must be of what lands on disk (#601).
+    /// </summary>
+    internal static byte[] Encode(string text, Encoding encoding) => [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
+
     internal static Task WriteAllBytesAsync(string path, byte[] bytes) =>
         WriteWithRetryAsync(() => File.WriteAllBytesAsync(path, bytes), path)
 ;

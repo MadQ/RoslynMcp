@@ -280,6 +280,38 @@ internal static class FileReader
 		return reader.ReadToEnd();
 	}
 	
+	/// <summary>
+	///     The encoding to write <paramref name="path"/> back in, from its first bytes (#601): the
+	///     one its byte order mark names (UTF-8, UTF-16 or UTF-32, either byte order), with the mark,
+	///     and UTF-8 without one for a file that has none, which is how the reads here decode it. The
+	///     edit tools wrote every file as UTF-8 without a mark, so an edit took the mark off a file
+	///     that had one and turned a UTF-16 file into UTF-8.
+	/// </summary>
+	internal static Encoding EncodingOf(string path)
+	{
+		Span<byte> head = stackalloc byte[4];
+		
+		int read;
+		
+		using(var stream = OpenFile(path, FileOptions.None, ReadSharing))
+			read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+		
+		return WrittenAs(head[..read]);
+	}
+	
+	/// <summary>The encoding <see cref="EncodingOf"/> answers for a file that begins with <paramref name="head"/>.</summary>
+	internal static Encoding WrittenAs(ReadOnlySpan<byte> head) => head switch {
+		
+		[0xEF, 0xBB, 0xBF, ..]       => new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
+		// Before UTF-16 little-endian, whose mark is the first half of this one.
+		[0xFF, 0xFE, 0x00, 0x00, ..] => new UTF32Encoding(bigEndian: false, byteOrderMark: true),
+		[0xFF, 0xFE, ..]             => new UnicodeEncoding(bigEndian: false, byteOrderMark: true),
+		[0xFE, 0xFF, ..]             => new UnicodeEncoding(bigEndian: true, byteOrderMark: true),
+		[0x00, 0x00, 0xFE, 0xFF, ..] => new UTF32Encoding(bigEndian: true, byteOrderMark: true),
+		_                            => FileWriter.Utf8NoBom,
+	};
+	
+
 	internal static async Task<string> ReadAllTextAsync(string path, long maxBytes)
 	{
 		using var reader = OpenText(path, maxBytes, FileOptions.Asynchronous);

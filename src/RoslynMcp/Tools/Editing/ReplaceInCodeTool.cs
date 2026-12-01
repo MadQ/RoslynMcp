@@ -104,6 +104,16 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			return scope.Error(solutionError);
 		var docIds   = solution.GetDocumentIdsWithFilePath(fullPath);
 		
+		// The file is written back in the encoding it has on disk, byte order mark included (#601).
+		Encoding encoding;
+		
+		try {
+			encoding = FileReader.EncodingOf(fullPath);
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			return scope.Error(ReadFailure(ex));
+		}
+		
 		if(docIds.Length > 0) {
 			
 			var doc = solution.GetDocument(docIds[0])!;
@@ -138,7 +148,6 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 				: scope.Outcome(stop.Detail, stop.Answer)
 			;
 		
-		var newRoot = plan.NewRoot!;
 		var newText = plan.NewText!;
 		
 		// Whether the edit separated a doc comment or attributes from their declaration (#578): a
@@ -150,7 +159,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			
 			return scope.Outcome("dry run", new ReplaceInCodeResult(false, plan.Count, plan.Nodes, $"Dry run: {plan.Count} node(s) would be {plan.Verb}.", SyntaxValid: true) { Caution = caution });
 		
-		var newBytes = FileWriter.Utf8NoBom.GetBytes(newText);
+		var newBytes = FileWriter.Encode(newText, encoding);
 		
 		var (backupToken, backupErr) = await SaveBackupsAsync(
 			backups, fullPath, projectPath, "roslyn_replace_in_code", newBytes);
@@ -164,7 +173,9 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		// for untracked files (e.g. AdhocWorkspace or files outside the project).
 		if(docIds.Length > 0) {
 			
-			var newDoc      = solution.GetDocument(docIds[0])!.WithSyntaxRoot(newRoot);
+			// As text in the file's encoding, not as a syntax root: the text a root gives takes its
+			// encoding from the tree, which is the document's as it was loaded, not the file's now.
+			var newDoc      = solution.GetDocument(docIds[0])!.WithText(SourceText.From(newText, encoding));
 			var newSolution = newDoc.Project.Solution;
 			
 			if(!TryApplyEdit(projectPath, newSolution, out var applyError))
@@ -180,7 +191,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 			try {
 				
 				await workspace.WriteAndInvalidate(projectPath, fullPath,
-					() => FileWriter.WriteAllTextAsync(fullPath, newText));
+					() => FileWriter.WriteAllTextAsync(fullPath, newText, encoding));
 				
 				if(CheckForTruncation(filePath, fullPath, newText.Length) is { } truncErr)
 					

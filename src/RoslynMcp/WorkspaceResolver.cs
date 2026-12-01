@@ -326,7 +326,7 @@ internal sealed class WorkspaceResolver
 		
 		if(!manager.TryApplyTextChange(resolved, fullPath, text))
 			await manager.WriteAndInvalidate(resolved, fullPath,
-				() => FileWriter.WriteAllTextAsync(fullPath, text.ToString()));
+				() => FileWriter.WriteAllTextAsync(fullPath, text.ToString(), text.Encoding ?? FileWriter.Utf8NoBom));
 		
 		paginationCache.InvalidateAll();
 	}

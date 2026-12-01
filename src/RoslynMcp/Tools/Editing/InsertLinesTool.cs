@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
+using System.Text;
 using System.ComponentModel;
 using ModelContextProtocol.Server;
 
@@ -74,6 +75,16 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 			insertIndex = matchIndex;
 		}
 		
+		// A line break at the end of the text ends its last line, as every line-oriented tool reads
+		// it (#601): split as it is, "a\nb\n" was three lines, the last one empty, and inserted rows
+		// of a Markdown table split the table in two. One break only, so "\n" alone, or a text that
+		// ends with two, still inserts a blank line.
+		if(text.EndsWith("\r\n", StringComparison.Ordinal))
+			text = text[..^2];
+		
+		else if(text.EndsWith('\n'))
+			text = text[..^1];
+		
 		// Split on both \r\n and \n to avoid trailing \r in lines.
 		var newLines = text.Split(LineSeparators, StringSplitOptions.None)
 		;
@@ -128,7 +139,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 	)]
 	public async Task<object> InsertLines(
 		[Description("Relative path to the file from the workspace root.")                                                ] string  filePath,
-		[Description("The text to insert. May contain newlines for multi-line insertion.")                                 ] string  text,
+		[Description("The text to insert. May contain newlines for multi-line insertion; a line break at its end ends the last line and adds no blank line ('a\\nb\\n' is two lines).")                                 ] string  text,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("1-based line number to insert BEFORE. Mutually exclusive with insertAfter/insertBefore.")            ] int?    atLine       = null,
 		[Description("Literal string pattern — inserts AFTER the first line that contains it. Returns an error if no match is found. Mutually exclusive with atLine/insertBefore.")                    ] string? insertAfter  = null,
@@ -161,10 +172,12 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 			
 			return scope.Failed(noLocation.Detail, noLocation.Answer);
 		
-		string rawContent;
+		string   rawContent;
+		Encoding encoding;
 		
 		try {
 			rawContent = FileReader.ReadAllText(fullPath, FileReader.DocumentLimit);
+			encoding   = FileReader.EncodingOf(fullPath);
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			return scope.Error(ReadFailure(ex));
@@ -216,7 +229,8 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		// write, and post-write verification.
 		var resultText  = string.Join(eol, resultLines) + eol
 		;
-		var resultBytes = FileWriter.Utf8NoBom.GetBytes(resultText)
+		// In the encoding the file had, byte order mark included (#601).
+		var resultBytes = FileWriter.Encode(resultText, encoding)
 		;
 		
 		bool    preSaved  = false;
@@ -241,7 +255,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		
 		try {
 			
-			await workspace.ApplyTextChange(projectPath, fullPath, SourceText.From(resultText, FileWriter.Utf8NoBom));
+			await workspace.ApplyTextChange(projectPath, fullPath, SourceText.From(resultText, encoding));
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException) {
 			return scope.Error(NamingBackup(new ErrorResult($"Write failed — '{filePath}' may be in an inconsistent state: {ex.Message}.", BackupRecoveryHint(filePath)), backupToken));

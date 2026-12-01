@@ -76,8 +76,13 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		string? existingContent = null
 		;
 		
+		Encoding targetEncoding = FileWriter.Utf8NoBom;
+		
 		try {
 			existingContent = await FileReader.ReadAllTextAsync(fullPath, FileReader.DocumentLimit);
+			
+			// A file that is written over keeps its encoding, byte order mark included (#601).
+			targetEncoding  = FileReader.EncodingOf(fullPath);
 		}
 		catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) { }
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
@@ -88,9 +93,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		var isNewFile = existingContent is null;
 		
-		// Detect line ending style from existing file; always write UTF-8 without BOM.
-		var targetEncoding = FileWriter.Utf8NoBom
-		;
+		// Detect line ending style from existing file; a new file is UTF-8 without a byte order mark.
 		var hasCrlf        = existingContent?.Contains("\r\n") ?? true; // CRLF default for new files on Windows
 		var normalizedContent = NormalizeContentLineEndings(content, hasCrlf);
 		
@@ -109,7 +112,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		// Compute the exact bytes that will land on disk so we can pass them to BackupStore.
 		// This lets Save() do correct dedup (skip if identical) and store PostWriteHash upfront.
-		byte[] writeBytes = targetEncoding.GetBytes(normalizedContent)
+		byte[] writeBytes = FileWriter.Encode(normalizedContent, targetEncoding)
 		;
 		
 		// Save pre-change snapshot (existing files only) and post-change snapshot (always).
