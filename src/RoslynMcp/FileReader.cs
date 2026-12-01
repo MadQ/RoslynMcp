@@ -106,6 +106,23 @@ internal static class FileReader
 	internal static FileStream OpenForCount(string path) => OpenFile(path, FileOptions.Asynchronous | FileOptions.SequentialScan, ObservingSharing);
 	
 	/// <summary>
+	///     Reads <paramref name="path"/> whole as text, up to <paramref name="maxBytes"/>, for a file
+	///     another program owns and rewrites while it runs: Claude Code's own config, which the hook
+	///     reads for the key the server is configured under (#599). Taken with
+	///     <see cref="ObservingSharing"/>, so the read never makes that program's write fail. Only for
+	///     content that is parsed for a fact and thrown away, never written back, which is what keeps
+	///     the rule of <see cref="ReadSharing"/>: a file caught half written gives a parse that fails,
+	///     and the caller takes that as nothing read. Its own method, as <see cref="OpenForCount"/> is.
+	/// </summary>
+	internal static string ReadAllTextOfOther(string path, long maxBytes)
+	{
+		using var reader = new StreamReader(BoundedStream.Open(path, maxBytes, FileOptions.SequentialScan, ObservingSharing), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+		
+		return reader.ReadToEnd();
+	}
+	
+	/// <summary>
+
 	///     Parses <paramref name="path"/> as XML — a project or solution file — read with
 	///     <see cref="DocumentLimit"/> and <see cref="ReadSharing"/>. <c>XDocument.Load(path)</c>
 	///     has no limit and opens the file without sharing it for deleting, which blocks the
@@ -156,7 +173,8 @@ internal static class FileReader
 	///     not content: with readers, writers and deletes. <c>roslyn_get_line_count</c> uses it,
 	///     so a log another program is still writing can be counted (see
 	///     <see cref="OpenForCount"/>); a file caught mid-save gives a count that is out of date
-	///     a moment later. Not for any read whose content
+	///     a moment later. <see cref="ReadAllTextOfOther"/> uses it for a config another program
+	///     rewrites, read for a fact and never written back. Not for any read whose content
 	///     comes out: <c>roslyn_read_file</c>'s output is copied into edits by the agent, so it
 	///     is written back as surely as a workspace document, a backup or an edit's own read.
 	///     Those use <see cref="ReadSharing"/>.

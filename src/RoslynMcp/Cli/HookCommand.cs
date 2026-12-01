@@ -109,6 +109,8 @@ internal static partial class HookCommand
 	// count, so an edit of a Markdown file whose new text ended in ".cs" drew the C# edit hint, and
 	// writing about C# drew it on every edit. Claude Code names a file file_path and Copilot CLI
 	// path, and a tool has one of the two, so both are read; the content of an edit never is.
+	// Copilot CLI's grep and glob are taken to name their filters as Claude Code's tools do, which
+	// has not been checked against Copilot CLI itself; its hook is experimental until it has run there.
 	static readonly string[] fileFields   = ["file_path", "path"];
 	static readonly string[] globFields   = ["pattern", "path"];
 	static readonly string[] searchFields = ["glob", "path"];
@@ -304,11 +306,14 @@ internal static partial class HookCommand
 			}
 
 			// Asked only now, when the hint is given: a hint that is not given must not use up a
-			// session's first. Only Claude Code gets the line that loads the tools, with the full form.
-			var first = isCopilotFormat || FirstInSession(sessionId, candidate.Value.Kind);
+			// session's first. A hint without a short form needs no marker.
+			var first = isCopilotFormat || candidate.Value.Full == candidate.Value.Short || FirstInSession(sessionId, candidate.Value.Kind);
 			var hint  = first ? candidate.Value.Full : candidate.Value.Short;
 
-			if(first && !isCopilotFormat)
+			// Every Claude Code hint says how to load the tools it names, the short form too: a
+			// session keeps its id through /compact, and an agent that lost the first hint's text
+			// then gets short ones only. Copilot CLI has no such step.
+			if(!isCopilotFormat)
 				hint += LoadLine(hint, workingDirectory);
 
 			// The operation always goes ahead; the hook only adds guidance to the agent's context.

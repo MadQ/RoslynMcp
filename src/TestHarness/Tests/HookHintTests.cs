@@ -102,6 +102,20 @@ static class HookHintTests
 			PassThrough(ctx, "a Copilot event before the tool ran passes through",
 				new { toolName = "create", toolArgs = new { path = "src/New.cs", file_text = "class New { }" } }),
 			
+			// Copilot CLI's grep and glob, by the target fields the hook reads for them (#599): the
+			// file filter, not the pattern searched for.
+			Hint(ctx, "Copilot grep limited to C# suggests the search tools, after the tool ran",
+				new { toolName = "grep", toolArgs = new { pattern = "TODO", glob = "*.cs" }, toolResult = new { resultType = "success", textResultForLlm = "" } },
+				claudeFormat: false,
+				expected: ["roslyn_search_files", "roslyn_semantic_search"],
+				absent:   ["roslyn_read_file", "ToolSearch"]),
+			
+			Hint(ctx, "Copilot glob of C# files suggests the listing tool, after the tool ran",
+				new { toolName = "glob", toolArgs = new { pattern = "src/**/*.cs" }, toolResult = new { resultType = "success", textResultForLlm = "" } },
+				claudeFormat: false,
+				expected: ["roslyn_list_files"],
+				absent:   ["roslyn_search_files", "ToolSearch"]),
+			
 			PassThrough(ctx, "a file tool on a non-C# file passes through",
 				new { hook_event_name = "PreToolUse", tool_name = "Read", tool_input = new { file_path = "README.md" } }),
 			
@@ -366,8 +380,8 @@ static class HookHintTests
 				absent:   ["roslyn_get_file_outline", "roslyn_get_member_body"]),
 			
 			// The hint once in full, then short (#599): the edit hint is ninety words, and given on
-			// every edit it went unread. The full form also says how to load the tools, the short
-			// one does not; a second session starts over.
+			// every edit it went unread. Both say how to load the tools, since a session keeps its
+			// id through /compact and the agent then sees short ones only; a second session starts over.
 			new("hook: the first hint of a session is full, the next of its kind short", async () => {
 				
 				var session = Guid.NewGuid().ToString();
@@ -381,7 +395,7 @@ static class HookHintTests
 				var fresh  = HintOf(await RunHookAsync(ctx, other));
 				
 				bool Full(string? hint)  => hint is not null && hint.Contains("roslyn_preview_code_fix") && hint.Contains("ToolSearch");
-				bool Short(string? hint) => hint is not null && hint.Contains("roslyn_replace_in_file") && !hint.Contains("roslyn_preview_code_fix") && !hint.Contains("ToolSearch");
+				bool Short(string? hint) => hint is not null && hint.Contains("roslyn_replace_in_file") && !hint.Contains("roslyn_preview_code_fix") && hint.Contains("ToolSearch");
 				
 				return Full(first) && Short(second) && Full(fresh)
 					? (true, "PASS")
@@ -408,6 +422,19 @@ static class HookHintTests
 				File.WriteAllText(Path.Combine(session, ".mcp.json"),
 					"""{"mcpServers":{"roslyn-dev":{"command":"C:\\Users\\me\\AppData\\Local\\RoslynMcp\\dev\\host\\RoslynMcp.DevHost.exe"}}}"""),
 				expected: "mcp__roslyn-dev__"),
+			
+			// A server the project's settings disable is not connected, and a key for it names tools
+			// the agent cannot load: the .mcp.json entry the user declined is passed over for the
+			// user's own entry.
+			Keyed(ctx, "a .mcp.json entry the project disabled is passed over", (config, session) => {
+				
+				File.WriteAllText(Path.Combine(session, ".mcp.json"), """{"mcpServers":{"declined":{"command":"madq-roslynmcp"}}}""");
+				File.WriteAllText(Path.Combine(config, ".claude.json"), new JsonObject {
+					["mcpServers"] = new JsonObject { ["MadQ.RoslynMcp"] = new JsonObject { ["command"] = "madq-roslynmcp" } },
+					["projects"]   = new JsonObject { [session.Replace('\\', '/')] = new JsonObject { ["disabledMcpjsonServers"] = new JsonArray("declined") } },
+				}.ToJsonString());
+			},
+				expected: "mcp__MadQ_RoslynMcp__"),
 			
 			// No entry found: the hint says that a load comes first, and names no key it made up.
 			Keyed(ctx, "without an entry the hint says to load the tools", (_, _) => { }, expected: null),
@@ -479,7 +506,10 @@ static class HookHintTests
 			
 			Directory.CreateDirectory(heartbeats);
 			Directory.CreateDirectory(config);
-			Directory.CreateDirectory(session);
+			
+			// The session is a repository's root, where the search for a .mcp.json ends: one above
+			// the temporary directory is no business of the test's.
+			Directory.CreateDirectory(Path.Combine(session, ".git"));
 			
 			try {
 				
