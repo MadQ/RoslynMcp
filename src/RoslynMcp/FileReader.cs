@@ -95,53 +95,82 @@ internal static class FileReader
 	///     chosen for the file by one pass over its bytes first (<see cref="StreamedEncodingOf"/>),
 	///     since a decoder that goes a piece at a time cannot know whether the file is legacy, and
 	///     read UTF-8 where a byte pair of a legacy file happened to be UTF-8, so the search of files
-	///     on disk missed a pattern copied from roslyn_read_file. Shared like every read whose
-	///     content comes out (<see cref="ReadSharing"/>).
+	///     on disk missed a pattern copied from roslyn_read_file. The pass and the read are of one
+	///     open handle, rewound between them: with two opens, a file replaced in between was read
+	///     in the other file's encoding, or past a mark it did not have. A file that cannot be
+	///     rewound (a pipe, a device) is read as <see cref="Utf8OrLegacy"/> without the pass.
+	///     <paramref name="stop"/> is asked between the pass's chunks: it may throw on cancellation,
+	///     and when it answers true the pass ends there, the encoding <see cref="Utf8OrLegacy"/>,
+	///     so a caller with a deadline is not held by the pass. Shared like every read whose content
+	///     comes out (<see cref="ReadSharing"/>).
 	/// </summary>
-	internal static TextLineReader OpenLines(string path)
+	internal static TextLineReader OpenLines(string path, Func<bool>? stop = null)
 	{
-		var (encoding, preamble) = StreamedEncodingOf(path);
-		var stream               = BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing);
+		var inner = OpenFile(path, FileOptions.SequentialScan, ReadSharing);
 		
 		try {
+			
+			if(inner.CanSeek && inner.Length > StreamLimit)
+				
+				throw new FileTooLargeException(path, StreamLimit);
+			
+			var (encoding, preamble) = inner.CanSeek ? StreamedEncodingOf(inner, stop) : (Utf8OrLegacy, 0);
+			
+			if(inner.CanSeek)
+				inner.Seek(0, SeekOrigin.Begin);
+			
+			var stream = BoundedStream.Over(inner, path, StreamLimit);
 			
 			// The mark is taken off here, not by the reader, which would swap a UTF-8 decoder of its
 			// own for this one and read the stray bytes of a mixed file as U+FFFD.
 			if(preamble > 0)
 				stream.ReadExactly(new byte[preamble]);
 			
-			return new(path, new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: false));
+			// Where the pass took no mark off (none there, or a pass stopped before its first chunk),
+		// the reader still looks for one.
+		return new(path, new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: preamble == 0));
 		}
 		catch {
 			
-			stream.Dispose();
+			inner.Dispose();
 			throw;
 		}
 	}
 
 	/// <summary>
 	///     The encoding <see cref="OpenLines"/> reads a file in, and the length of its mark, by
-	///     <see cref="Decode"/>'s rule over one pass of its bytes: a mark names it (UTF-8 behind one
-	///     is read as <see cref="Utf8OrLegacy"/>, which reads a mixed file as Decode does); bytes that
-	///     are no UTF-8 and not <see cref="MostlyUtf8"/> are the legacy code page; everything else is
-	///     <see cref="Utf8OrLegacy"/>, UTF-8 for a file that is UTF-8 throughout. A double-byte code
-	///     page is read as Latin-1, as its round trip is not tried here: a known limit.
+	///     <see cref="Decode"/>'s rule over one pass of its bytes from where <paramref name="stream"/>
+	///     stands: a mark names it (UTF-8 behind one is read as <see cref="Utf8OrLegacy"/>, which
+	///     reads a mixed file as Decode does); bytes that are no UTF-8 and not
+	///     <see cref="MostlyUtf8"/> are the legacy code page; everything else is
+	///     <see cref="Utf8OrLegacy"/>, UTF-8 for a file that is UTF-8 throughout. A NUL in the first
+	///     chunk ends the pass: the reader's binary probe refuses such a file, and a large binary
+	///     was scanned to the end to be skipped. Past <see cref="StreamLimit"/>, or when
+	///     <paramref name="stop"/> answers true, the pass ends with <see cref="Utf8OrLegacy"/>. A
+	///     double-byte code page is read as Latin-1, as its round trip is not tried here: a known limit.
 	/// </summary>
-	static (Encoding Encoding, int Preamble) StreamedEncodingOf(string path)
+	static (Encoding Encoding, int Preamble) StreamedEncodingOf(Stream stream, Func<bool>? stop)
 	{
-		using var stream = BoundedStream.OpenStreaming(path, StreamLimit, FileOptions.SequentialScan, ReadSharing);
-		
 		var buffer    = new byte[64 * 1024];
 		var held      = 0;
 		var first     = true;
 		var sequences = 0;
 		var invalid   = 0;
+		var total     = 0L;
 		
 		while(true) {
+			
+			if(stop?.Invoke() == true)
+				
+				return (Utf8OrLegacy, 0);
 			
 			var read  = stream.ReadAtLeast(buffer.AsSpan(held), buffer.Length - held, throwOnEndOfStream: false);
 			var final = held + read < buffer.Length;
 			var span  = buffer.AsSpan(0, held + read);
+			
+			if((total += read) > StreamLimit)
+				
+				return (Utf8OrLegacy, 0);
 			
 			if(first) {
 				
@@ -153,6 +182,10 @@ internal static class FileReader
 				if(length > 0)
 					
 					return (marked is UTF8Encoding ? Utf8OrLegacy : marked, length);
+				
+				if(span[..Math.Min(span.Length, 8192)].Contains((byte) 0))
+					
+					return (Utf8OrLegacy, 0);
 			}
 			
 			while(!span.IsEmpty) {
@@ -634,6 +667,9 @@ internal static class FileReader
 			
 			return OpenStreaming(path, maxBytes, options, sharing);
 		}
+		
+		/// <summary>A file already open, read from where it stands and counted from there.</summary>
+		internal static BoundedStream Over(FileStream inner, string path, long maxBytes) => new(inner, path, maxBytes);
 		
 		/// <summary>
 		///     <see cref="Open"/> for a reader that never holds the file whole, whose limit may

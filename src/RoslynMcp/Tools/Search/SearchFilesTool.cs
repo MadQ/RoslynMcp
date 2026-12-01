@@ -305,7 +305,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						continue;
 					}
 					
-					using var reader = FileReader.OpenLines(fullPath);
+					using var reader = FileReader.OpenLines(fullPath, () => { cancellationToken.ThrowIfCancellationRequested(); return false; });
 					
 					if(reader.LooksBinary()) {
 						

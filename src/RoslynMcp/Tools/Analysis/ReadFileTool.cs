@@ -227,7 +227,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		var tail      = Array.Empty<char>();
 		var tailChars = 0;
 		
-		using var reader = FileReader.OpenLines(fullPath);
+		using var reader = FileReader.OpenLines(fullPath, () => { cancellationToken.ThrowIfCancellationRequested(); return false; });
 		
 		while(reader.Read(out var line)) {
 			
