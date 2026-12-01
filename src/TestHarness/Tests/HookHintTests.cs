@@ -93,7 +93,8 @@ static class HookHintTests
 				new { toolName = "create", toolArgs = new { path = "src/New.cs", file_text = "class New { }" }, toolResult = new { resultType = "success", textResultForLlm = "Created." } },
 				claudeFormat: false,
 				expected: ["roslyn_write_file", "roslyn_replace_in_code", "roslyn_list_refactorings"],
-				absent:   ["roslyn_read_file", "roslyn_search_files"]),
+				// ToolSearch is Claude Code's: Copilot CLI gets no line that loads the tools (#599).
+				absent:   ["roslyn_read_file", "roslyn_search_files", "ToolSearch"]),
 			
 			// The same event without a result is Copilot's preToolUse, where the only thing a hook
 			// can say is a permission decision. Answered with the hint and "allow", as it was, the
@@ -334,6 +335,94 @@ static class HookHintTests
 			// where it serves, so it counts, as every heartbeat did.
 			Served(ctx, "a heartbeat without a directory counts for every session",
 				serverRoot: null, sessionDirectory: Path.Combine(TestFixtures.TempRoot, "hook-repo-other"), hinted: true),
+			
+			// Only the field that names a tool's target counts (#599). Every string argument used to,
+			// so an edit of a Markdown file whose new text ended in ".cs", or held "**/*.cs", drew
+			// the C# edit hint: the two shapes an agent's own notes about C# drew it with.
+			PassThrough(ctx, "an edit of a Markdown file whose new text ends in .cs passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Edit", tool_input = new { file_path = "notes.md", old_string = "see", new_string = "see src/Foo.cs" } }),
+			
+			PassThrough(ctx, "a write of a Markdown file that mentions **/*.cs passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Write", tool_input = new { file_path = "notes.md", content = "Glob `**/*.cs` lists them." } }),
+			
+			// A search's pattern is not its target either: a regex that ends in ".cs" searches the
+			// files the glob names, here Markdown.
+			PassThrough(ctx, "a Grep of Markdown files for a .cs name passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Grep", tool_input = new { pattern = "Foo.cs", glob = "*.md" } }),
+			
+			// The usual way to limit Grep to C#, and the one its own description names.
+			Hint(ctx, "Claude Code Grep with type cs suggests the search tools",
+				new { hook_event_name = "PreToolUse", tool_name = "Grep", tool_input = new { pattern = "TODO", type = "cs" } },
+				claudeFormat: true,
+				expected: ["roslyn_search_files", "roslyn_semantic_search"],
+				absent:   ["roslyn_read_file", "roslyn_replace_in_code"]),
+			
+			// A project file read with the built-in tool gets the hint the shell's read of it has had
+			// since #553, not the C# read tools, which do not read a project's properties.
+			Hint(ctx, "Claude Code Read of a project file suggests the project tools",
+				new { hook_event_name = "PreToolUse", tool_name = "Read", tool_input = new { file_path = "src/App/App.csproj" } },
+				claudeFormat: true,
+				expected: ["roslyn_get_project_info", "roslyn_replace_in_file"],
+				absent:   ["roslyn_get_file_outline", "roslyn_get_member_body"]),
+			
+			// The hint once in full, then short (#599): the edit hint is ninety words, and given on
+			// every edit it went unread. The full form also says how to load the tools, the short
+			// one does not; a second session starts over.
+			new("hook: the first hint of a session is full, the next of its kind short", async () => {
+				
+				var session = Guid.NewGuid().ToString();
+				var edit    = new { hook_event_name = "PreToolUse", session_id = session, tool_name = "Edit", tool_input = new { file_path = "src/Foo.cs", old_string = "a", new_string = "b" } };
+				var other   = new { hook_event_name = "PreToolUse", session_id = Guid.NewGuid().ToString(), tool_name = "Edit", tool_input = new { file_path = "src/Foo.cs", old_string = "a", new_string = "b" } };
+				
+				string? HintOf(JsonNode? output) => output?["hookSpecificOutput"]?["additionalContext"]?.GetValue<string>();
+				
+				var first  = HintOf(await RunHookAsync(ctx, edit));
+				var second = HintOf(await RunHookAsync(ctx, edit));
+				var fresh  = HintOf(await RunHookAsync(ctx, other));
+				
+				bool Full(string? hint)  => hint is not null && hint.Contains("roslyn_preview_code_fix") && hint.Contains("ToolSearch");
+				bool Short(string? hint) => hint is not null && hint.Contains("roslyn_replace_in_file") && !hint.Contains("roslyn_preview_code_fix") && !hint.Contains("ToolSearch");
+				
+				return Full(first) && Short(second) && Full(fresh)
+					? (true, "PASS")
+					: (false, $"FAIL  (first: {first}; second: {second}; another session: {fresh})");
+			}),
+			
+			// The hint names the tools as Claude Code calls them (#599): mcp__<key>__roslyn_…, with the
+			// key the server is configured under. The user's config, a local one for the project
+			// directory, which comes first, and a project's .mcp.json; an entry is known by its key
+			// or by a command that runs the tool, and another server's entry beside it is not taken.
+			Keyed(ctx, "the user's config names the server", (config, _) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"),
+					"""{"mcpServers":{"other":{"command":"node","args":["server.js"]},"My.Roslyn":{"command":"C:\\tools\\madq-roslynmcp.exe","args":[]}}}"""),
+				expected: "mcp__My_Roslyn__"),
+			
+			Keyed(ctx, "a local entry for the project comes before the user's", (config, session) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"), new JsonObject {
+					["mcpServers"] = new JsonObject { ["MadQ.RoslynMcp"] = new JsonObject { ["command"] = "madq-roslynmcp" } },
+					["projects"]   = new JsonObject { [session.Replace('\\', '/')] = new JsonObject { ["mcpServers"] = new JsonObject { ["local roslyn"] = new JsonObject { ["command"] = "pwsh", ["args"] = new JsonArray("-File", "scripts/Start-RoslynMcp.ps1") } } } },
+				}.ToJsonString()),
+				expected: "mcp__local_roslyn__"),
+			
+			Keyed(ctx, "a project's .mcp.json names the server", (_, session) =>
+				File.WriteAllText(Path.Combine(session, ".mcp.json"),
+					"""{"mcpServers":{"roslyn-dev":{"command":"C:\\Users\\me\\AppData\\Local\\RoslynMcp\\dev\\host\\RoslynMcp.DevHost.exe"}}}"""),
+				expected: "mcp__roslyn-dev__"),
+			
+			// No entry found: the hint says that a load comes first, and names no key it made up.
+			Keyed(ctx, "without an entry the hint says to load the tools", (_, _) => { }, expected: null),
+			
+			// Failing open stays right; the reason goes to stderr, where whoever looks into a silent
+			// hook finds it.
+			new("hook: input that is not JSON is answered {} with the reason on stderr", async () => {
+				
+				var stderr = new StringBuilder();
+				var output = await RunHookAsync(ctx, "{ not json", null, stderr: stderr);
+				
+				return output is JsonObject { Count: 0 } && stderr.ToString().Contains("not JSON")
+					? (true, "PASS")
+					: (false, $"FAIL  (output: {output?.ToJsonString() ?? "unparseable"}; stderr: {stderr})");
+			}),
 		};
 		
 		return new TestGroup($"Hook Hint ({tests.Count} tests)", tests);
@@ -373,6 +462,49 @@ static class HookHintTests
 		})
 	;
 	
+	/// <summary>
+	///     A Claude Code <c>Read</c> of a C# file in a session of its own directory, with a heartbeat
+	///     of a server on that directory and a Claude Code config directory, both of the test's own,
+	///     which <paramref name="arrange"/> fills (it gets the config directory and the session's).
+	///     The hint must carry the line that loads the read tools under <paramref name="expected"/>,
+	///     the prefix of the server's tools, or, when that is null, the line without a key.
+	/// </summary>
+	static TestCase Keyed(TestContext ctx, string name, Action<string, string> arrange, string? expected)
+		=> new($"hook: {name}", async () => {
+			
+			var root       = Path.Combine(TestFixtures.TempRoot, $"hook-key.{Guid.NewGuid():N}");
+			var heartbeats = Path.Combine(root, "heartbeats");
+			var config     = Path.Combine(root, "claude");
+			var session    = Path.Combine(root, "repo");
+			
+			Directory.CreateDirectory(heartbeats);
+			Directory.CreateDirectory(config);
+			Directory.CreateDirectory(session);
+			
+			try {
+				
+				File.WriteAllText(Path.Combine(heartbeats, "heartbeat.4194304"), $"4194304\n{session}");
+				arrange(config, session);
+				
+				var output = await RunHookAsync(ctx,
+					new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Read", tool_input = new { file_path = "src/Foo.cs" } },
+					heartbeats, config);
+				
+				var hint = output?["hookSpecificOutput"]?["additionalContext"]?.GetValue<string>() ?? "";
+				
+				var ok = expected is null
+					? hint.Contains("load them with ToolSearch first") && !hint.Contains("mcp__")
+					: hint.Contains($"ToolSearch(\"select:{expected}roslyn_read_file,") && hint.Contains($"{expected}roslyn_get_member_body");
+				
+				return ok ? (true, "PASS") : (false, $"FAIL  (hint: {hint})");
+			}
+			finally {
+				Directory.Delete(root, recursive: true);
+			}
+		})
+	;
+	
+
 	static TestCase Hint(TestContext ctx, string name, object hookEvent, bool claudeFormat, string[] expected, string[] absent)
 		=> new($"hook: {name}", async () => {
 			
@@ -436,8 +568,15 @@ static class HookHintTests
 	static Task<JsonNode?> RunHookAsync(TestContext ctx, object hookEvent) => RunHookAsync(ctx, hookEvent, null);
 	
 	/// <inheritdoc cref="RunHookAsync(TestContext, object)"/>
+	/// <param name="hookEvent">The event, serialized; a string is written as it is, for input that is no event.</param>
 	/// <param name="heartbeatDirectory">The heartbeat directory the hook reads, or null for the harness's own, where its server's heartbeat is.</param>
-	static async Task<JsonNode?> RunHookAsync(TestContext ctx, object hookEvent, string? heartbeatDirectory)
+	/// <param name="claudeConfigDirectory">
+	///     Where the hook looks for Claude Code's config (<c>CLAUDE_CONFIG_DIR</c>), to find the key the
+	///     server is configured under. By default a directory that does not exist: the developer's own
+	///     config would put the key of their server into the hints, and a test would pass or fail on it.
+	/// </param>
+	/// <param name="stderr">Collects what the hook writes to stderr, when given.</param>
+	static async Task<JsonNode?> RunHookAsync(TestContext ctx, object hookEvent, string? heartbeatDirectory, string? claudeConfigDirectory = null, StringBuilder? stderr = null)
 	{
 		var psi = new ProcessStartInfo("dotnet")
 		{
@@ -454,13 +593,15 @@ static class HookHintTests
 		if(heartbeatDirectory is not null)
 			psi.Environment["ROSLYNMCP_HEARTBEAT_PATH"] = heartbeatDirectory;
 		
+		psi.Environment["CLAUDE_CONFIG_DIR"] = claudeConfigDirectory ?? Path.Combine(TestFixtures.TempRoot, "hook-no-claude-config");
+		
 		using var process = Process.Start(psi)!;
 		
 		// Drained so a chatty stderr can never fill the pipe and stall the hook.
-		process.ErrorDataReceived += (_, _) => { };
+		process.ErrorDataReceived += (_, line) => { if(line.Data is not null) lock(process) stderr?.AppendLine(line.Data); };
 		process.BeginErrorReadLine();
 		
-		await process.StandardInput.WriteAsync(JsonSerializer.Serialize(hookEvent));
+		await process.StandardInput.WriteAsync(hookEvent as string ?? JsonSerializer.Serialize(hookEvent));
 		process.StandardInput.Close();
 		
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

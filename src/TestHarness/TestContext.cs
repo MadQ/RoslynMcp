@@ -21,6 +21,9 @@ class TestContext
 	public string RepoRoot   { get; }
 	public string ServerProj { get; }
 	
+	// The server's answer to initialize, for a test of what it said there (the instructions, #599).
+	internal JsonNode? Initialized { get; set; }
+	
 	// Where a failure to read a response is reported. Stderr unless the owner says otherwise; the
 	// harness run supplies its own, so that quiet mode can hold the message for its report.
 	internal Action<string> Diagnostic { get; init; } = Console.Error.WriteLine;

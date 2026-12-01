@@ -223,7 +223,7 @@ builder.Services
 	.AddSingleton<PaginationCache>()
 	.AddSingleton<CodeActionHost>()
 	.AddSingleton<FileLogger>()
-	.AddMcpServer()
+	.AddMcpServer(options => options.ServerInstructions = ServerInstructions.Text)
 	.WithStdioServerTransport()
 	// UnsafeRelaxedJsonEscaping: emit printable ASCII as-is instead of \uXXXX sequences —
 	// reduces response size significantly for symbol signatures and doc comments (issue #3).

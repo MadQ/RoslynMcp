@@ -34,7 +34,7 @@ static partial class HookCommand
 	static class ShellCommand
 	{
 		[Flags]
-		enum Kinds { None = 0, CSharp = 1, Project = 2 }
+		internal enum Kinds { None = 0, CSharp = 1, Project = 2 }
 		
 		// Ordered by how much a hint for it is worth, which picks the one hint of a pipeline: a
 		// listing piped into a search is a search, a read piped into an edit is an edit.
@@ -82,7 +82,7 @@ static partial class HookCommand
 			public readonly List<string>    Targets = [];
 		}
 		
-		const string ProjectSuggestion = "roslyn_search_files with a filePattern such as '*.csproj' or 'Directory.Build.*', roslyn_read_file, "
+		internal const string ProjectSuggestion = "roslyn_search_files with a filePattern such as '*.csproj' or 'Directory.Build.*', roslyn_read_file, "
 			+ "or roslyn_replace_in_file, which refuses an edit that leaves the XML malformed (projectPath optional); "
 			+ "roslyn_get_project_info with properties answers a property's evaluated value and the lines that set it";
 		
@@ -646,7 +646,7 @@ static partial class HookCommand
 		
 		// ── What an argument names ───────────────────────────────────────────────────────────
 		
-		static Kinds KindOf(string value)
+		internal static Kinds KindOf(string value)
 		{
 			if(value.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
 				

@@ -501,7 +501,7 @@ A value that is not understood (`ROSLYNMCP_WORKSPACE=skd`, `ROSLYNMCP_DISABLE_PA
 
 ### Tool-use hooks
 
-Agents reach for their built-in file tools out of habit, and for the shell. RoslynMcp ships a hook that answers a built-in read, search, listing or edit of a `.cs` file with one line naming the `roslyn_*` tools for that operation. A shell command gets the same when it searches, reads, edits or lists a `.cs` file or a project or props file (`grep`, `cat`, `sed -i`, `find`, `Select-String`, …), and `dotnet build`, `restore` and `clean` get the build tools; where the command is plain, the hint carries the call that does the same. It never blocks a call and never decides a permission: the built-in tool or the command always runs.
+Agents reach for their built-in file tools out of habit, and for the shell. RoslynMcp ships a hook that answers a built-in read, search, listing or edit of a `.cs` file, or of a project or props file, with one line naming the `roslyn_*` tools for that operation. Only what the call works on counts (the file it reads or edits, the glob or file type a search is limited to), never the text being written. A shell command gets the same when it searches, reads, edits or lists a `.cs` file or a project or props file (`grep`, `cat`, `sed -i`, `find`, `Select-String`, …), and `dotnet build`, `restore` and `clean` get the build tools; where the command is plain, the hint carries the call that does the same. It never blocks a call and never decides a permission: the built-in tool or the command always runs.
 
 | Client | Installed by | Where | When the agent sees the hint |
 |---|---|---|---|
@@ -513,6 +513,10 @@ The two differ because the clients do. Claude Code lets a `PreToolUse` hook add 
 **The Copilot CLI hook is experimental.** It is built from Copilot CLI's hook documentation and tested against events in the documented format, but it has not been run under Copilot CLI itself. If it stays silent there, please open an issue with the hook file and the Copilot CLI version.
 
 The hook stays silent unless a RoslynMcp server is running for the directory the session works in: a server started on that directory, on one above it, or on one inside it. A server that belongs to another project does not count, so a session without RoslynMcp is not pointed at tools it does not have.
+
+In Claude Code the first hint of each kind in a session is the full one, and the hints after it are a short line naming the tools. The full hint also says how to load the tools it names, since Claude Code usually defers an MCP server's tools until a `ToolSearch` loads them: with the key the server is configured under (found in `~/.claude.json`, for the project or the user, or in the project's `.mcp.json`), it is the exact call, `ToolSearch("select:mcp__MadQ_RoslynMcp__roslyn_read_file,…")`. The hook remembers which sessions it has hinted in small files under `%LOCALAPPDATA%\RoslynMcp\hook-sessions` (beside the heartbeats, so `ROSLYNMCP_HEARTBEAT_PATH` moves them too), deleted after a day.
+
+Independent of the hook, the server sends its clients instructions when a session starts: which `roslyn_*` tools take the place of reading, searching and editing a C# file. A client puts them in the agent's context even while the tools themselves are deferred.
 
 **Upgrading from a version before this one (Copilot CLI):** run `madq-roslynmcp setup-project` again in the repository and commit the result. Earlier versions wrote the hook to `.github/roslynmcp.json`, which Copilot CLI does not read, and registered it for `preToolUse`. The command writes `.github/hooks/roslynmcp.json` and takes the hook out of the old file, deleting that file when the hook was all it held.
 

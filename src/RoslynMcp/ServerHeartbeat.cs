@@ -18,7 +18,9 @@ namespace RoslynMcp;
 internal static class ServerHeartbeat
 {
 
-    static readonly string HeartbeatDir = Environment.GetEnvironmentVariable("ROSLYNMCP_HEARTBEAT_PATH") is { Length: > 0 } configured
+    // Also where the hook keeps which sessions it has hinted (HookCommand.FirstInSession), so the
+    // one variable that moves the heartbeats for a test run moves that too.
+    internal static readonly string HeartbeatDir = Environment.GetEnvironmentVariable("ROSLYNMCP_HEARTBEAT_PATH") is { Length: > 0 } configured
         ? configured
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RoslynMcp");
 

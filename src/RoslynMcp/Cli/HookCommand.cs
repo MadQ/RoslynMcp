@@ -52,22 +52,142 @@ internal static partial class HookCommand
 		+ "For a structural change Roslyn has a refactoring for (move a type to its own file, extract a method, introduce a local, invert an if) use "
 		+ "roslyn_list_refactorings, roslyn_preview_refactoring and roslyn_apply_refactoring instead of retyping code; for a diagnostic, roslyn_preview_code_fix and roslyn_apply_code_fix";
 
+	// What a hint says after the first of its kind in a session (#599). The edit hint is ninety
+	// words, and given on every edit it was read once and then skipped; the short form names the
+	// tools and leaves the reasons to the first.
+	const string ShortRead    = "roslyn_get_file_outline, roslyn_get_member_body or roslyn_read_file";
+	const string ShortSearch  = "roslyn_search_files, roslyn_semantic_search or roslyn_find_references";
+	const string ShortEdit    = "roslyn_replace_in_file, roslyn_replace_in_code or roslyn_multi_edit, and roslyn_list_refactorings for a structural change";
+	const string ShortProject = "roslyn_read_file, roslyn_replace_in_file or roslyn_get_project_info";
+
 	/// <summary>
-	///     The roslyn_* tools to suggest for an intercepted built-in tool, or <see langword="null"/>
-	///     when the tool is not one the hook redirects.
+	///     A hint about to be given: its kind, which says whether one was given in the session
+	///     before, and its full and short form.
 	/// </summary>
-	static string? SuggestionFor(string toolName)
+	readonly record struct Hint(string Kind, string Full, string Short);
+
+	/// <summary>
+	///     The hint for an intercepted built-in tool, or <see langword="null"/> when the tool is not
+	///     one the hook redirects or its target is neither a C# file nor a project or props file.
+	/// </summary>
+	static Hint? HintForTool(string toolName, JsonObject? toolArgs)
 	{
-		if(readTools.Contains(toolName))
-			return ReadSuggestion;
+		var (category, suggestion, shortForm) = readTools.Contains(toolName) ? ("read", ReadSuggestion, ShortRead)
+			: searchTools.Contains(toolName) ? ("search", SearchSuggestion, ShortSearch)
+			: listTools.Contains(toolName)   ? ("list", ListSuggestion, "roslyn_list_files")
+			: editTools.Contains(toolName)   ? ("edit", EditSuggestion, ShortEdit)
+			: ((string?) null, "", "");
 
-		if(searchTools.Contains(toolName))
-			return SearchSuggestion;
+		if(category is null)
 
-		if(listTools.Contains(toolName))
-			return ListSuggestion;
+			return null;
 
-		return editTools.Contains(toolName) ? EditSuggestion : null;
+		var kinds = TargetKinds(toolName, toolArgs);
+
+		if(kinds.HasFlag(ShellCommand.Kinds.CSharp))
+
+			return new(category,
+				$"ℹ️ RoslynMcp: for .cs files prefer {suggestion}. These use the Roslyn compiler, so results are semantically accurate.",
+				$"ℹ️ RoslynMcp: for .cs files prefer {shortForm}.");
+
+		if(kinds == ShellCommand.Kinds.None)
+
+			return null;
+
+		// A project or props file, which the shell's hint has covered since #553: the listing tool
+		// lists them as it lists anything, every other tool gets the project hint.
+		if(category == "list")
+
+			return new("list-project", $"ℹ️ RoslynMcp: for project and props files prefer {ListSuggestion}.", "ℹ️ RoslynMcp: for project and props files prefer roslyn_list_files.");
+
+		return new("project",
+			$"ℹ️ RoslynMcp: for project and props files prefer {ShellCommand.ProjectSuggestion}.",
+			$"ℹ️ RoslynMcp: for project and props files prefer {ShortProject}.");
+	}
+
+	// The arguments that name what a built-in tool works on (#599). Every string argument used to
+	// count, so an edit of a Markdown file whose new text ended in ".cs" drew the C# edit hint, and
+	// writing about C# drew it on every edit. Claude Code names a file file_path and Copilot CLI
+	// path, and a tool has one of the two, so both are read; the content of an edit never is.
+	static readonly string[] fileFields   = ["file_path", "path"];
+	static readonly string[] globFields   = ["pattern", "path"];
+	static readonly string[] searchFields = ["glob", "path"];
+
+	static ShellCommand.Kinds TargetKinds(string toolName, JsonObject? toolArgs)
+	{
+		var kinds = ShellCommand.Kinds.None;
+
+		if(toolArgs is null)
+
+			return kinds;
+
+		var search = searchTools.Contains(toolName);
+
+		foreach(var field in search ? searchFields : listTools.Contains(toolName) ? globFields : fileFields)
+			if(toolArgs[field] is JsonValue value && value.GetValueKind() == JsonValueKind.String)
+				kinds |= ShellCommand.KindOf(value.GetValue<string>());
+
+		// A search's file type, as rg -t takes it: the usual way to limit Grep to C#.
+		if(search && toolArgs["type"] is JsonValue type && type.GetValueKind() == JsonValueKind.String)
+			kinds |= type.GetValue<string>().ToLowerInvariant() switch {
+
+				"cs" or "csharp" => ShellCommand.Kinds.CSharp,
+				"msbuild"        => ShellCommand.Kinds.Project,
+				_                => ShellCommand.Kinds.None,
+			};
+
+		return kinds;
+	}
+
+	/// <summary>
+	///     Whether this is the first hint of <paramref name="kind"/> in the session (#599), noting
+	///     it when it is. A file per session and kind beside the heartbeats, made with
+	///     <see cref="FileMode.CreateNew"/>: two hook processes of one session can run at once, and
+	///     only one of them creates it. Without a session id, and on any failure, every hint is a first.
+	/// </summary>
+	static bool FirstInSession(string? sessionId, string kind)
+	{
+		if(sessionId is not { Length: > 0 and <= 128 } || !sessionId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+
+			return true;
+
+		try {
+
+			var directory = Path.Combine(ServerHeartbeat.HeartbeatDir, "hook-sessions");
+			var marker    = Path.Combine(directory, $"{sessionId}.{kind}");
+
+			if(File.Exists(marker))
+
+				return false;
+
+			Directory.CreateDirectory(directory);
+
+			try {
+
+				using(new FileStream(marker, FileMode.CreateNew, FileAccess.Write)) { }
+			}
+			catch(IOException) when(File.Exists(marker)) {
+
+				return false;
+			}
+
+			// A session's markers are no use after it ends; a day is longer than a session is.
+			var cutoff = DateTime.UtcNow.AddDays(-1);
+
+			foreach(var file in Directory.EnumerateFiles(directory))
+				try {
+
+					if(File.GetLastWriteTimeUtc(file) < cutoff)
+						File.Delete(file);
+				}
+				catch { }
+
+			return true;
+		}
+		catch {
+
+			return true;
+		}
 	}
 
 	public static int Run(string[] args)
@@ -100,8 +220,11 @@ internal static partial class HookCommand
 			try {
 				node = JsonNode.Parse(input);
 			}
-			catch {
+			catch(JsonException ex) {
 
+				// Failing open is right, but not without a word: the client shows a hook's stderr
+				// to whoever is looking into why the hook said nothing (#599).
+				Console.Error.WriteLine($"{ToolCommand.Name} hook: the event is not JSON ({ex.Message}); answered {{}}.");
 				Console.WriteLine("{}");
 				outcome = "parse-error";
 
@@ -136,17 +259,23 @@ internal static partial class HookCommand
 			// Where the session is working; both clients send it.
 			var workingDirectory = node["cwd"] is JsonValue cwd && cwd.GetValueKind() == JsonValueKind.String ? cwd.GetValue<string>() : null;
 
-			string? hint = null;
+			// Claude Code's session; Copilot CLI's events carry none, and get every hint in full.
+			var sessionId = node["session_id"] is JsonValue session && session.GetValueKind() == JsonValueKind.String ? session.GetValue<string>() : null;
+
+			Hint? candidate = null;
 			
 			if(toolName is not null && shellTools.Contains(toolName)) {
 				
-				if(toolArgs?["command"] is JsonValue command && command.GetValueKind() == JsonValueKind.String)
-					hint = ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase));
+				// A shell hint carries the call for the command at hand, so it has no short form; the
+				// kind only decides whether the line that loads the tools comes with it.
+				if(toolArgs?["command"] is JsonValue command && command.GetValueKind() == JsonValueKind.String
+				   && ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase)) is { } shellHint)
+					candidate = new Hint("shell", shellHint, shellHint);
 			}
-			else if(toolName is not null && SuggestionFor(toolName) is { } suggestion && TargetsCsFile(toolArgs))
-				hint = $"ℹ️ RoslynMcp: for .cs files prefer {suggestion}. These use the Roslyn compiler, so results are semantically accurate.";
+			else if(toolName is not null)
+				candidate = HintForTool(toolName, toolArgs);
 
-			if(hint is null) {
+			if(candidate is null) {
 
 				Console.WriteLine("{}");
 				outcome = toolName is null ? "no-tool" : "pass-through";
@@ -173,6 +302,14 @@ internal static partial class HookCommand
 				
 				return 0;
 			}
+
+			// Asked only now, when the hint is given: a hint that is not given must not use up a
+			// session's first. Only Claude Code gets the line that loads the tools, with the full form.
+			var first = isCopilotFormat || FirstInSession(sessionId, candidate.Value.Kind);
+			var hint  = first ? candidate.Value.Full : candidate.Value.Short;
+
+			if(first && !isCopilotFormat)
+				hint += LoadLine(hint, workingDirectory);
 
 			// The operation always goes ahead; the hook only adds guidance to the agent's context.
 			// Claude Code takes it under hookSpecificOutput, and no permissionDecision is sent to
@@ -237,32 +374,4 @@ internal static partial class HookCommand
 		}
 	}
 
-	static bool TargetsCsFile(JsonObject? toolArgs)
-	{
-		if(toolArgs is null)
-
-			return false;
-
-		// Check if any string argument value looks like a .cs file or *.cs glob pattern.
-		foreach(var (_, value) in toolArgs) {
-
-			if(value?.GetValueKind() != System.Text.Json.JsonValueKind.String)
-				continue;
-
-			var str = value.GetValue<string>();
-
-			if(HasCsExtension(str))
-
-				return true;
-		}
-
-		return false;
-	}
-
-	static bool HasCsExtension(string value) =>
-		value.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
-		|| value.EndsWith("*.cs", StringComparison.OrdinalIgnoreCase)
-		|| value.Contains("/**/*.cs", StringComparison.OrdinalIgnoreCase)
-		|| value.Contains("**/*.cs", StringComparison.OrdinalIgnoreCase)
-	;
 }
