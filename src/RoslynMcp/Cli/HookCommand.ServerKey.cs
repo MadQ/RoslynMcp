@@ -210,7 +210,9 @@ internal static partial class HookCommand
 	static bool LaunchesThisServer(JsonObject server)
 	{
 		var command = server["command"] is JsonValue value && value.GetValueKind() == System.Text.Json.JsonValueKind.String ? value.GetValue<string>() : "";
-		var program = Path.GetFileNameWithoutExtension(command);
+		// ShellCommand's reading of a program name: either separator, whatever the system (a config
+		// can name a Windows path anywhere), and only .exe taken off, so RoslynMcp.DevHost stays whole.
+		var program = ShellCommand.ProgramName(command);
 		
 		if(program.Equals(ToolCommand.Name, StringComparison.OrdinalIgnoreCase) || program.Equals("RoslynMcp.DevHost", StringComparison.OrdinalIgnoreCase))
 			
@@ -226,7 +228,7 @@ internal static partial class HookCommand
 					continue;
 				
 				var word = text.GetValue<string>();
-				var file = Path.GetFileName(word);
+				var file = word[(word.LastIndexOfAny(['/', '\\']) + 1)..];
 				
 				if(file.Equals("Start-RoslynMcp.ps1", StringComparison.OrdinalIgnoreCase)
 				   || file.Equals("RoslynMcp.DevHost.dll", StringComparison.OrdinalIgnoreCase)

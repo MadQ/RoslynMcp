@@ -456,6 +456,14 @@ static class HookHintTests
 					"""{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/work/madq-roslynmcp"]},"roslyn":{"command":"dotnet","args":["tool","run","madq-roslynmcp"]}}}"""),
 				expected: "mcp__roslyn__"),
 			
+			// The development host on Linux and macOS is a file without an extension: a reading of the
+			// name that takes ".DevHost" for one missed it, and a Windows path is read the same on
+			// every system.
+			Keyed(ctx, "the development host without an extension names its server", (config, _) =>
+				File.WriteAllText(Path.Combine(config, ".claude.json"),
+					"""{"mcpServers":{"dev":{"command":"/home/me/.local/share/RoslynMcp/dev/host/RoslynMcp.DevHost"}}}"""),
+				expected: "mcp__dev__"),
+			
 			// Claude Code takes the first scope's entry for a key: a local server under the key the
 			// user's RoslynMcp entry has is what that key's tools are, so the key is not RoslynMcp's.
 			Keyed(ctx, "a key a scope before holds for another server is not taken", (config, session) =>

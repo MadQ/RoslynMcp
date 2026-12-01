@@ -891,7 +891,7 @@ static partial class HookCommand
 		};
 		
 		// The program's name as typed, without its directory and without .exe.
-		static string ProgramName(string token)
+		internal static string ProgramName(string token)
 		{
 			var name = token[(token.LastIndexOfAny(['/', '\\']) + 1)..];
 			
