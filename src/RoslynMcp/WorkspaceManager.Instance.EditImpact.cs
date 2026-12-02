@@ -253,7 +253,12 @@ internal sealed partial class WorkspaceManager
 					compiles  = inProject || outside.SourceDirectories.Contains(directory);
 					evaluates = inProject
 						|| extension.Equals(".props", StringComparison.OrdinalIgnoreCase) || extension.Equals(".targets", StringComparison.OrdinalIgnoreCase) || extension.Equals(".ruleset", StringComparison.OrdinalIgnoreCase)
-						|| directory.Length > 0 && (SecurityBoundary.IsUnderDirectory(rootPath, directory) || outside.Directories.Any(project => SecurityBoundary.IsUnderDirectory(project, directory)));
+						|| directory.Length > 0 && (SecurityBoundary.IsUnderDirectory(rootPath, directory) || outside.Directories.Any(project => SecurityBoundary.IsUnderDirectory(project, directory)))
+						
+						// An analyzer config applies to the source files at and below it: a new one
+						// in a folder a project compiles from, or above that folder, changes their
+						// options. One that exists is a document, and found by the loop below.
+						|| IsAnalyzerConfig(fullPath) && outside.SourceDirectories.Any(source => SecurityBoundary.IsUnderDirectory(source, directory));
 				}
 				
 				if(compiles && extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) {

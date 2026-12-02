@@ -35,7 +35,11 @@ static class RepositoryRootTests
 		
 		fx.Write("repo/.git/HEAD", "ref: refs/heads/main\n");
 		fx.Write("repo/src/RepoApp.slnx", "<Solution>\n  <Project Path=\"App/RepoApp.csproj\" />\n</Solution>\n");
-		fx.Write("repo/src/App/RepoApp.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+		// The project compiles one file from a folder beside the solution's directory.
+		fx.Write("repo/src/App/RepoApp.csproj",
+			"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+			+ "<ItemGroup><Compile Include=\"../../shared/code/Shared.cs\" Link=\"Shared.cs\" /></ItemGroup></Project>\n");
+		fx.Write("repo/shared/code/Shared.cs", "public class SharedThing { }\n");
 		fx.Write("repo/src/App/Thing.cs", "public class RepoThing { }\n");
 		
 		var instructions = fx.Write("repo/CLAUDE.md", "# Instructions\n\nfirst line\n");
@@ -282,6 +286,30 @@ static class RepositoryRootTests
 					: (false, $"FAIL  (the batch was not written: {batch?.ToJsonString()})");
 			}),
 		};
+		
+		// An analyzer config applies to the source files below it, so a new one above a folder the
+		// project compiles from changes that project's options, though the folder is no project's
+		// directory. The reload is then let run, so that the last test starts with none pending.
+		tests.Add(new("repository root: a new analyzer config above a source folder outside the root flags a reload", async () =>
+		{
+			var config  = fx.PathOf("repo/shared/.editorconfig");
+			var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = config, content = "root = true\n", createNew = true, projectPath = solution });
+			
+			if(ErrorOf(written) is { } writeError)
+				
+				return (false, $"FAIL  (the config was not created: {writeError})");
+			
+			var drift   = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
+			var pending = drift?["reload_pending"]?.GetValue<bool>() == true;
+			
+			await ctx.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = solution, take = 0 });
+			
+			var after = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
+			
+			return !pending ? (false, $"FAIL  (no reload is pending after the config was created: {drift?.ToJsonString()})")
+				: after?["reload_pending"]?.GetValue<bool>() == true ? (false, "FAIL  (the reload is still pending after a call that needs the compilation, so the next test would show nothing)")
+				: (true, "PASS  (a reload was pending, and has run)");
+		}));
 		
 		// The same for a workspace without a project: an edited file outside its root was added to
 		// its one compilation as a document, with its types, until the server started again.
