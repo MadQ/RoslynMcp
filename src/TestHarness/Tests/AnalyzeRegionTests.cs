@@ -118,6 +118,9 @@ static class AnalyzeRegionTests
 		exe.Write("Top.cs", TopLevelSource);
 		adhoc.Write("Plain.cs", "class Plain\n{\n\tint Twice(int p)\n\t{\n\t\treturn p * 2;\n\t}\n}\n");
 		
+		// A folder inside the project, for the call that names it as projectPath (#604).
+		fx.Write("Inner/Deep.cs", "class Deep\n{\n\tint Twice(int p)\n\t{\n\t\treturn p * 2;\n\t}\n}\n");
+		
 		Task<(bool pass, string message)> Region(int startLine, int endLine, Func<JsonNode?, bool> validate)
 			=> ctx.RunTestAsync("roslyn_analyze_region", new { filePath = "Flow.cs", startLine, endLine, projectPath = fx.Csproj }, validate)
 		;
@@ -365,6 +368,19 @@ static class AnalyzeRegionTests
 					"roslyn_analyze_region",
 					new { filePath = "Plain.cs", startLine = 5, endLine = 5, projectPath = adhoc.ProjectPath },
 					data => Has(data?["data_flow"]?["data_flows_in"], "int p") && data?["_caution"] is not null)),
+			
+			// A projectPath that names a folder inside a project is answered from an AdhocWorkspace
+			// over that folder (#604). The caution used to say "pass the .csproj path" and leave
+			// finding it to the agent; it must name the project file above the folder, which is the
+			// fixture's own (asked for by its file name: the path's spelling is the server's). The answer itself is still given: source alone settles a parameter's flow.
+			new("roslyn_analyze_region: the caution for a folder inside a project names the project above it",
+				() => ctx.RunTestAsync(
+					"roslyn_analyze_region",
+					new { filePath = "Deep.cs", startLine = 5, endLine = 5, projectPath = Path.Combine(fx.Dir, "Inner") },
+					data => Has(data?["data_flow"]?["data_flows_in"], "int p")
+						&& data?["_caution"]?.GetValue<string>() is { } caution
+						&& caution.Contains(Path.GetFileName(fx.Csproj!), StringComparison.OrdinalIgnoreCase)
+						&& caution.Contains("projectPath"))),
 			
 			// Code under edit often fails to compile, and the region must still read cleanly: a local
 			// of an unresolved type once came back as ' broken', with a blank where the type goes.

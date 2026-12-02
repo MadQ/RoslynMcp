@@ -1305,14 +1305,36 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	
 	/// <summary>
 	///     Returns a caution string when the resolved workspace is AdhocWorkspace (no .csproj).
-	///     Include in success responses so agents know to re-invoke with a .csproj path for full functionality.
+	///     Include in success responses so agents know what to pass instead for full functionality.
 	///     Returns null for MSBuildWorkspace — callers can use null-conditional to omit cleanly.
 	/// </summary>
+	/// <remarks>
+	///     The caution names the next step (#604). A <c>projectPath</c> that named a folder inside a
+	///     project was answered "pass the .csproj path", and which one was left to the agent: the
+	///     project or solution above the directory is named, as <see cref="OutsideWorkspaceError"/>
+	///     names it. Where the workspace mode is adhoc no path changes anything, and the caution
+	///     says that instead of sending the agent to a project file that loads the same way.
+	/// </remarks>
 	protected string? AdhocCaution(string projectPath)
-		=> !workspace.IsSolutionSet(projectPath) && workspace.IsAdhoc(projectPath)
-			? "AdhocWorkspace in use — pass the .csproj path directly for full MSBuild support (complete type info, references, diagnostics)."
-			: null
-	;
+	{
+		if(workspace.IsSolutionSet(projectPath) || !workspace.IsAdhoc(projectPath))
+			
+			return null;
+		
+		const string Lacks = "source only, without the references, complete type info and diagnostics of a project";
+		
+		var root = workspace.GetWorkspaceInfo(projectPath).RootPath;
+		
+		if(MSBuildBootstrap.ResolvedMode == WorkspaceMode.Adhoc || ProjectConfig.EffectiveWorkspaceMode(root, logger) == WorkspaceMode.Adhoc)
+			
+			return $"AdhocWorkspace in use ({Lacks}): the workspace mode is adhoc (--workspace, ROSLYNMCP_WORKSPACE or .madq_roslynmcp.json), so a project file as projectPath loads the same way.";
+		
+		// The walk starts at the directory of the path it is given, so a name inside the root
+		// makes it start at the root itself.
+		return WorkspaceAbove(Path.Combine(root, "_")) is { } above
+			? $"AdhocWorkspace in use ({Lacks}): '{root}' holds no project file. It lies below '{above}': pass that as projectPath instead."
+			: $"AdhocWorkspace in use ({Lacks}): no project or solution file was found in '{root}' or above it. Pass a .csproj or solution path as projectPath where there is one.";
+	}
 	
 	/// <summary>
 	///     Parameter description for <c>string? projectPath = null</c>, the one shape a projectPath has

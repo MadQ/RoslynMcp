@@ -66,13 +66,15 @@ static class HookHintTests
 			Hint(ctx, "Claude Code Read suggests the read tools",
 				new { hook_event_name = "PreToolUse", tool_name = "Read", tool_input = new { file_path = "src/Foo.cs" } },
 				claudeFormat: true,
-				expected: ["roslyn_read_file", "roslyn_get_file_outline", "roslyn_get_member_body"],
+				// The line range is named (#604): the read tool was taken for a semantic one.
+				expected: ["roslyn_read_file", "roslyn_get_file_outline", "roslyn_get_member_body", "line range"],
 				absent:   ["roslyn_replace_in_code", "roslyn_search_files", "roslyn_list_files"]),
 			
 			Hint(ctx, "Claude Code Grep suggests the search tools",
 				new { hook_event_name = "PreToolUse", tool_name = "Grep", tool_input = new { pattern = "TODO", glob = "*.cs" } },
 				claudeFormat: true,
-				expected: ["roslyn_search_files", "roslyn_semantic_search", "roslyn_find_references"],
+				// And so is the regex the search takes.
+				expected: ["roslyn_search_files", "roslyn_semantic_search", "roslyn_find_references", "regex"],
 				absent:   ["roslyn_read_file", "roslyn_replace_in_code", "roslyn_list_files"]),
 			
 			Hint(ctx, "Claude Code Glob suggests only the listing tool",
