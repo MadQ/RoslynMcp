@@ -166,7 +166,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		
 		if(fullPath is null)
 			
-			return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}"));
+			return scope.Failed("file not found", FileNotFoundError(filePath, rootPath));
 		
 		// Before the read, as it always was: a call without a location says so whatever the file is.
 		if(CheckLocation(atLine, insertAfter, insertBefore) is { } noLocation)

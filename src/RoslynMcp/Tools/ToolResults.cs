@@ -1096,6 +1096,13 @@ internal sealed record BuildResult(
 	/// <summary>With changedOnly: the warnings in files the git working tree does not change, counted.</summary>
 	[JsonPropertyName("not_listed")]
 	public string? NotListed { get; init; }
+	
+	/// <summary>
+	///     The configuration a build ran under (#617); absent where none ran. An agent about to start
+	///     what it had built looked at the output's timestamp to learn which build that was.
+	/// </summary>
+	[JsonPropertyName("configuration")]
+	public string? Configuration { get; init; }
 }
 
 internal sealed record ReplaceInCodeResult(

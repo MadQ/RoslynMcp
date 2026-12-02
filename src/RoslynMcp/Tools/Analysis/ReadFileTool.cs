@@ -154,7 +154,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			// and so they are for the root of a solution set, which has no compilation (#501).
 			return ambiguousOnDisk is not null
 				? scope.Error(ambiguousOnDisk)
-				: scope.Failed("file not found", new ErrorResult($"File not found: {filePath}"));
+				: scope.Failed("file not found", FileNotFoundError(filePath, rootPath));
 		}
 		
 		if(streamed is { TooMuch: true })

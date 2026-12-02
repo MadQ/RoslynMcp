@@ -453,6 +453,10 @@ internal sealed class BuildTool : RoslynMcpTool
 			exitCode:     exitCode,
 			errorDetails: errorDetails
 		) with {
+			// What the session set, and else what MSBuild takes when nothing is given: a project
+			// can name another default of its own, which only an evaluation would show.
+			Configuration = settings.Configuration ?? "Debug (MSBuild's default; the session sets none)",
+			
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports
 			// hundreds of errors is otherwise baffling.
 			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration

@@ -142,8 +142,19 @@ static class LoadErrorsTests
 		builtOn.Write("App/App.csproj", Project("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
 		builtOn.Write("App/App.cs", "class App { int value = Lib.Value(); int wrong = \"text\"; }\n");
 		
+		// The same with the project built on in a directory beside the solution's, so outside the
+		// workspace root: its errors are the cause wherever its files are.
+		var beside = TestFixtures.NewAdhocDir("BuiltBeside");
+		
+		beside.Write("In/In.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n  <Project Path=\"../Out/Lib/Lib.csproj\" />\n</Solution>\n");
+		beside.Write("Out/Lib/Lib.csproj", Project(""));
+		beside.Write("Out/Lib/Lib.cs", "public class Lib { int number = \"text\"; public static int Value() => 1; }\n");
+		beside.Write("In/App/App.csproj", Project("<ItemGroup><ProjectReference Include=\"../../Out/Lib/Lib.csproj\" /></ItemGroup>"));
+		beside.Write("In/App/App.cs", "class App { int value = Lib.Value(); int wrong = \"text\"; }\n");
+		
 		var setupProblem = await RestoreAsync(stale.PathOf("Short/Short.csproj"), "-p:Configuration=DebugRefs")
 			?? await RestoreAsync(builtOn.PathOf("App/App.csproj"))
+			?? await RestoreAsync(beside.PathOf("In/App/App.csproj"))
 			?? await RestoreAsync(builtOn.PathOf("Clean/Clean.csproj"))
 			?? await RestoreAsync(stale.PathOf("Beside/Beside.csproj"))
 			?? await RestoreAsync(unsettled.Csproj!)
@@ -172,6 +183,10 @@ static class LoadErrorsTests
 		if(setupProblem is null)
 			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs, builtOn })
 				await fx.WarmAsync(ctx);
+		
+		// By its solution: the fixture's own directory holds none, and would load as loose sources.
+		if(setupProblem is null)
+			await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = beside.PathOf("In/In.slnx") });
 		
 		Task<JsonNode?> Diagnose(object args) => ctx.CallToolJsonAsync("roslyn_get_diagnostics", args);
 		Task<JsonNode?> Build(object args)    => ctx.CallToolJsonAsync("roslyn_build_project", args);
@@ -470,10 +485,36 @@ static class LoadErrorsTests
 				
 				var answer = await Build(new { projectPath = builtOn.PathOf("Clean/Clean.csproj") });
 				
+				// The build that ran says what it ran under (#617): no configuration is set for the
+				// harness's servers, so MSBuild's default, named as that.
 				return answer?["build_skipped"]?.GetValue<bool>() != true && answer?["source"]?.GetValue<string>() != "roslyn"
 					&& Files(answer).Any(file => file.Replace('\\', '/').EndsWith("Lib/Lib.cs", StringComparison.Ordinal))
-					? (true, "PASS  (built; the build's error is in Lib/Lib.cs)")
-					: (false, $"FAIL  (expected a build that fails in Lib/Lib.cs: {answer?.ToJsonString()})");
+					&& Text(answer, "configuration").StartsWith("Debug", StringComparison.Ordinal)
+					? (true, "PASS  (built under Debug; the build's error is in Lib/Lib.cs)")
+					: (false, $"FAIL  (expected a Debug build that fails in Lib/Lib.cs: {answer?.ToJsonString()})");
+			}),
+			
+			// The project built on lies beside the solution's directory. Its error is listed all the
+			// same, and named as the cause: for the project alone, where it is diagnosed as what App
+			// is built on, and for the solution, where it is a project checked itself and the pass
+			// over those leaves out files outside the root. A check that is skipped has no
+			// configuration to name.
+			new("build: the errors of a project built on are listed where its files lie beside the workspace root", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var project  = await Build(new { projectPath = beside.PathOf("In/App/App.csproj") });
+				var solution = await Build(new { projectPath = beside.PathOf("In/In.slnx") });
+				
+				bool Named(JsonNode? answer, string built) => answer?["build_skipped"]?.GetValue<bool>() == true && answer["configuration"] is null
+					&& Files(answer).Length == 2 && Files(answer).Any(file => file.Replace('\\', '/').EndsWith("Out/Lib/Lib.cs", StringComparison.Ordinal))
+					&& Text(answer, "hint").Contains($"1 error is in Lib.csproj, which {built} built on");
+				
+				return Named(project, "the project is") && Named(solution, "the projects checked are")
+					? (true, "PASS  (Lib's error listed and named, for the project and for the solution)")
+					: (false, $"FAIL  (expected Out/Lib/Lib.cs listed and Lib.csproj named in both: {project?.ToJsonString()} / {solution?.ToJsonString()})");
 			}),
 			
 			// A workspace in no repository has no changed files to ask for. Leaving every warning
@@ -495,7 +536,7 @@ static class LoadErrorsTests
 		
 		return new TestGroup($"Load Errors ({tests.Count} tests)", tests, Teardown: () => {
 			
-			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs, builtOn })
+			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs, builtOn, beside })
 				fx.Dispose();
 			
 			return Task.CompletedTask;

@@ -157,7 +157,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				outcomes[index] = pathFailure is not null
 					? Failed(pathFailure.Message ?? pathFailure.Error ?? "path not resolved", pathFailure)
-					: Failed($"File not found: {edit.FilePath}", null);
+					: Failed($"File not found: {edit.FilePath}." + (TakenFrom(edit.FilePath, rootPath) is { } from ? " " + from : ""), null);
 				continue;
 			}
 			

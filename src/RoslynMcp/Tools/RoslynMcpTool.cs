@@ -1250,12 +1250,26 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     (#575). A read is answered with that file; an edit is not, since it would write a file
 	///     the path does not name (<c>nosuchdir/appsettings.json</c> for the one <c>appsettings.json</c>).
 	/// </summary>
-	static PathErrorResult NamedElsewhereError(string filePath, string found)
+	static PathErrorResult NamedElsewhereError(string filePath, string found, string rootPath)
 		=> new($"File not found: {filePath}", ProvidedPath: filePath, FileName: Path.GetFileName(found), FoundIn: [found])
 		{
 			Error = NamedElsewhere,
 			Hint  = $"The only file named '{Path.GetFileName(found)}' is '{found}'. An edit takes a file by its path, or by its name alone; give that path if it is the file meant."
+				+ (TakenFrom(filePath, rootPath) is { } from ? " " + from : "")
 		};
+	
+	/// <summary>
+	///     The answer for a path that names no file, with the directory it was looked for in (#617).
+	///     An agent that took paths to be relative to the project's folder, or carried one over from a
+	///     call with another root, was told "not found" and nothing of the rule; where the hint named
+	///     the one file of that name, it fixed that call and taught nothing for the next.
+	/// </summary>
+	protected static ErrorResult FileNotFoundError(string filePath, string rootPath)
+		=> new($"File not found: {filePath}") { Hint = TakenFrom(filePath, rootPath) };
+	
+	/// <summary>Where a relative path was looked for, as a hint says it; null for a rooted path, which was looked for where it says.</summary>
+	protected static string? TakenFrom(string filePath, string rootPath)
+		=> Path.IsPathRooted(filePath) ? null : $"A relative filePath is taken from the workspace root, '{rootPath}'.";
 	
 	/// <summary>
 	///     What a file path is resolved for (#575). A read takes a file that only shares the path's
@@ -2107,7 +2121,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// directories named are not this file's.
 			if(nameHit is not null && use == PathUse.Edit) {
 				
-				failure = NamedElsewhereError(filePath, Path.GetRelativePath(rootPath, nameHit));
+				failure = NamedElsewhereError(filePath, Path.GetRelativePath(rootPath, nameHit), rootPath);
 				
 				return null;
 			}

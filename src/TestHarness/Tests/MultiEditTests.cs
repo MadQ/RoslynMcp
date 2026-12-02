@@ -377,6 +377,21 @@ static class MultiEditTests
 					&& detail.Contains("roslyn_insert_lines") && Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
 			}),
 			
+			// A path that names no file says where it was looked for (#617). An agent that took paths
+			// to be relative to another folder was told "not found" and nothing of the rule, by the
+			// batch and by each tool it stands for.
+			new("multi edit: a file that is not found names the directory a relative path is taken from", async () => {
+				
+				var root   = Path.GetFileName(Path.GetDirectoryName(fx.Csproj)!);
+				var answer = await Batch(new { op = "roslyn_replace_in_file", filePath = "nowhere/Missing617.cs", pattern = "x", replacement = "y" });
+				var detail = answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "";
+				var single = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = "nowhere/Missing617.cs", text = "x", atLine = 1, projectPath = fx.Csproj });
+				var hint   = single?["hint"]?.GetValue<string>() ?? "";
+				
+				return Verdict(Ok(answer) is [false] && detail.Contains("taken from the workspace root") && detail.Contains(root)
+					&& hint.Contains("taken from the workspace root") && hint.Contains(root), answer, hint);
+			}),
+			
 			// A null in the list is no entry that left its op out: it is told to be empty, so that
 			// nobody adds an op to something that has no fields at all.
 			new("multi edit: a null entry is told that it is empty", async () => {
