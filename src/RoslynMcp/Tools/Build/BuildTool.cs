@@ -187,12 +187,56 @@ internal sealed class BuildTool : RoslynMcpTool
 			var aggregated = new List<DiagnosticPlace>();
 			
 			foreach(var (compilation, _) in targets)
-				aggregated.AddRange(GetRoslynDiagnostics(compilation, rootPath, cancellationToken));
+				aggregated.AddRange(GetRoslynDiagnostics(compilation, rootPath, anywhere: false, cancellationToken));
+			
+			// A project is built with the projects it references, so where the check finds errors it
+			// covers them too (#614): an error in one of them came out as errors in the project named,
+			// in a file where nothing was wrong, and the build that would have shown the cause was
+			// skipped. Their errors only, wherever their files are: the warnings listed are those of the
+			// projects named. Not gated on a single project: a solution checked for one framework leaves
+			// out what it references under another. A project whose only errors are in what it is built
+			// on is left to the build, which names them.
+			var builtOn       = new List<(Compilation Compilation, Project? Project)>();
+			var builtOnErrors = new Dictionary<DiagnosticPlace, string>();
+			
+			if(aggregated.Any(place => place.Severity == "error")) {
+				
+				// A target that another target is built on is asked again, for its files beside the
+				// root: the pass over the targets left those out, and they are the cause all the same.
+				var targetIds  = targets.Select(target => target.Project?.Id).OfType<ProjectId>().ToHashSet();
+				var checkedIds = new HashSet<ProjectId>();
+				
+				foreach(var project in targets.Select(target => target.Project).OfType<Project>())
+					foreach(var id in project.Solution.GetProjectDependencyGraph().GetProjectsThatThisProjectTransitivelyDependsOn(project.Id)) {
+						
+						if(!checkedIds.Add(id) || project.Solution.GetProject(id) is not { } dependency
+							|| await dependency.GetCompilationAsync(cancellationToken) is not { } compilation)
+							continue;
+						
+						if(!targetIds.Contains(id))
+							builtOn.Add((compilation, dependency));
+						
+						// Materialized: the list they are compared with is the one they are added to. Only
+						// the new ones are added, and all are named: the errors of a target that another
+						// target is built on are listed already, and are where to start all the same.
+						var errors = GetRoslynDiagnostics(compilation, rootPath, anywhere: true, cancellationToken).Where(place => place.Severity == "error").ToArray();
+						
+						aggregated.AddRange(errors.Except(aggregated).ToArray());
+						
+						// By project file: a multi-targeted project is one project to whoever fixes it.
+						foreach(var error in errors)
+							builtOnErrors.TryAdd(error, Path.GetFileName(dependency.FilePath) ?? dependency.Name);
+					}
+			}
 			
 			// A file linked into several projects, and every file of a multi-targeted project, is compiled —
 			// and diagnosed — once per target, with identical places where the targets agree (the fast path
 			// carries no per-project or TFM context to tell them apart).
 			// Record equality is exact here: a place holds plain values, and no frameworks on this path.
+			// What the load is asked about: the projects named and the ones diagnosed with them, so that
+			// a restore one of those lacks is the remedy named, and not its errors as code to fix.
+			(Compilation Compilation, Project? Project)[] diagnosed = [..targets, ..builtOn];
+			
 			var roslynDiagnostics = DiagnosticPlace.Sorted(aggregated.Distinct());
 			var roslynHasErrors   = roslynDiagnostics.Any(d => d.Severity == "error");
 			
@@ -203,7 +247,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			if(roslynHasErrors
 			   && TryGetHealth(projectPath) is { } now
 			   && targets.FirstOrDefault(target => target.Project is not null).Project is { } first
-			   && now.Covering(first.Solution, targets.Select(target => target.Project?.FilePath).OfType<string>()) is { IsHealthy: false } narrowed) {
+			   && now.Covering(first.Solution, diagnosed.Select(target => target.Project?.FilePath).OfType<string>()) is { IsHealthy: false } narrowed) {
 				
 				health             = narrowed;
 				unhealthyWorkspace = true;
@@ -226,7 +270,7 @@ internal sealed class BuildTool : RoslynMcpTool
 					var files = ofTheCodes.Select(place => read(place).File).OfType<string>().ToHashSet(SecurityBoundary.PathComparer);
 					
 					stale = LoadErrors.StaleRestores(
-						targets.Where(target => target.Compilation.SyntaxTrees.Any(tree => files.Contains(tree.FilePath))).Select(target => target.Project),
+						diagnosed.Where(target => target.Compilation.SyntaxTrees.Any(tree => files.Contains(tree.FilePath))).Select(target => target.Project),
 						trusted, BuildSettingsOf(projectPath));
 				}
 				
@@ -237,7 +281,7 @@ internal sealed class BuildTool : RoslynMcpTool
 				
 				if(stale.Length > 0 && flood)
 					(listed, fromLoad) = LoadErrors.Count(roslynDiagnostics, read,
-						LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)), andBuiltOn: true));
+						LoadErrors.FilesOf(diagnosed, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)), andBuiltOn: true));
 				
 				var reason = fromLoad is not null
 					? "The Roslyn check's errors follow from a restore without the packages the project files declare. Builds run with "
@@ -255,6 +299,22 @@ internal sealed class BuildTool : RoslynMcpTool
 				
 				if(fromLoad is not null)
 					lead = LoadErrors.Lead(fromLoad, errors.Length) + lead;
+				
+				// The cause first: what the named project is built on fails before it does. Only the
+				// errors still listed: the ones a restore explains are counted above, and where a restore
+				// is short at all, that remedy comes first.
+				var ofBuiltOn = Array.FindAll(listed, builtOnErrors.ContainsKey);
+				
+				if(ofBuiltOn.Length > 0) {
+					
+					var one   = ofBuiltOn.Length == 1;
+					var names = string.Join(", ", ofBuiltOn.Select(place => builtOnErrors[place]).Distinct());
+					var note  = (one ? $"1 error is in {names}" : $"{ofBuiltOn.Length} errors are in {names}")
+						+ (solutionPath is null ? ", which the project is built on" : ", which the projects checked are built on")
+						+ $": fix {(one ? "it" : "those")} first. The other errors may follow from {(one ? "it" : "them")}.";
+					
+					lead = stale.Length > 0 ? $"{lead} {note}" : lead is null ? note : $"{note} {lead}";
+				}
 				
 				// How the findings grouped, and what they took as flat items (#487).
 				scope.Record(DiagnosticPlace.GroupingNote(listed));
@@ -556,10 +616,12 @@ internal sealed class BuildTool : RoslynMcpTool
 		=> await DotnetRunner.RunAsync(args, workingDirectory, scope.Record, cancellationToken);
 	
 	// The errors and warnings of one compilation as places, each with the text of its line and
-	// the declaration it is in; the caller sorts them, once for all targets.
-	private static IEnumerable<DiagnosticPlace> GetRoslynDiagnostics(Compilation compilation, string rootPath, CancellationToken cancellationToken)
+	// the declaration it is in; the caller sorts them, once for all targets. With anywhere, those
+	// of every source file: a project the named one is built on may lie beside the workspace root,
+	// and its errors are the cause wherever its files are.
+	private static IEnumerable<DiagnosticPlace> GetRoslynDiagnostics(Compilation compilation, string rootPath, bool anywhere, CancellationToken cancellationToken)
 		=> compilation.GetDiagnostics(cancellationToken)
-			.Where(d => IsUnderRoot(d, rootPath))
+			.Where(d => anywhere ? d.Location.Kind is LocationKind.None or LocationKind.SourceFile : IsUnderRoot(d, rootPath))
 			.Where(d => d.Severity >= DiagnosticSeverity.Warning)
 			.Where(d => !IgnoredDiagnostics.Contains(d.Id))
 			.Select(d => DiagnosticPlace.Of(d, null, TryMakeRelative(d.Location.GetLineSpan().Path, rootPath), cancellationToken))

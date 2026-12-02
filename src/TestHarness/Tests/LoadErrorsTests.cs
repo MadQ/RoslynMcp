@@ -130,7 +130,21 @@ static class LoadErrorsTests
 		errs.Write("Old.cs", Warns("Old"));
 		errs.Write("Bad.cs", RealError);
 		
+		// Two projects and one they are built on, which has an error (#614). App uses it and has
+		// an error of its own; Clean has none.
+		var builtOn = TestFixtures.NewAdhocDir("BuiltOn");
+		
+		builtOn.Write("BuiltOn.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n  <Project Path=\"Clean/Clean.csproj\" />\n  <Project Path=\"Lib/Lib.csproj\" />\n</Solution>\n");
+		builtOn.Write("Clean/Clean.csproj", Project("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
+		builtOn.Write("Clean/Clean.cs", "class Clean { int value = Lib.Value(); }\n");
+		builtOn.Write("Lib/Lib.csproj", Project(""));
+		builtOn.Write("Lib/Lib.cs", "public class Lib { int number = \"text\"; public static int Value() => 1; }\n");
+		builtOn.Write("App/App.csproj", Project("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
+		builtOn.Write("App/App.cs", "class App { int value = Lib.Value(); int wrong = \"text\"; }\n");
+		
 		var setupProblem = await RestoreAsync(stale.PathOf("Short/Short.csproj"), "-p:Configuration=DebugRefs")
+			?? await RestoreAsync(builtOn.PathOf("App/App.csproj"))
+			?? await RestoreAsync(builtOn.PathOf("Clean/Clean.csproj"))
 			?? await RestoreAsync(stale.PathOf("Beside/Beside.csproj"))
 			?? await RestoreAsync(unsettled.Csproj!)
 			?? await RestoreAsync(unowed.Csproj!, "-p:DropIt=true")
@@ -156,7 +170,7 @@ static class LoadErrorsTests
 		gitProblem ??= Git(repo, "mv", "ab c.cs", "Moved.cs");
 		
 		if(setupProblem is null)
-			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs })
+			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs, builtOn })
 				await fx.WarmAsync(ctx);
 		
 		Task<JsonNode?> Diagnose(object args) => ctx.CallToolJsonAsync("roslyn_get_diagnostics", args);
@@ -405,6 +419,63 @@ static class LoadErrorsTests
 					: (false, $"FAIL  (expected a skipped build with Bad.cs and New.cs listed: {answer?.ToJsonString()})");
 			}),
 			
+			// A project is built with the projects it references, and the check that stands in for
+			// the build must see their errors (#614). App has no error of its own: checked alone it
+			// was clean, and where its code used what the broken project declares, the errors listed
+			// were App's and pointed at a file where nothing was wrong. Lib's one error (a string
+			// given to an int) must be listed, with no build run, and the hint must name Lib as
+			// what App is built on.
+			new("build: the Roslyn check of one project lists the errors of a project it is built on", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Build(new { projectPath = builtOn.PathOf("App/App.csproj") });
+				
+				var files = Files(answer);
+				
+				return answer?["build_skipped"]?.GetValue<bool>() == true && files.Length == 2
+					&& files.Contains("Lib/Lib.cs", PathsAlike) && files.Contains("App/App.cs", PathsAlike)
+					&& Text(answer, "hint").Contains("1 error is in Lib.csproj") && Text(answer, "hint").Contains("built on")
+					? (true, "PASS  (no build; Lib's error listed beside App's and named as the cause)")
+					: (false, $"FAIL  (expected a skipped build with App/App.cs and Lib/Lib.cs listed and Lib.csproj named: {answer?.ToJsonString()})");
+			}),
+			
+			// The solution, where Lib is itself among the projects checked: its error is listed by
+			// the pass over the targets, and is named as where to start all the same. Left out of
+			// the hint because it was listed already, an agent read App's and Lib's errors as equals.
+			new("build: the Roslyn check of a solution names the project its other projects are built on", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Build(new { projectPath = builtOn.PathOf("BuiltOn.slnx") });
+				
+				return answer?["build_skipped"]?.GetValue<bool>() == true && Files(answer).Length == 2
+					&& Text(answer, "hint").Contains("1 error is in Lib.csproj, which the projects checked are built on")
+					? (true, "PASS  (no build; Lib.csproj named as the cause)")
+					: (false, $"FAIL  (expected a skipped build with Lib.csproj named in the hint: {answer?.ToJsonString()})");
+			}),
+			
+			// A project with no error of its own is not held back by the check: what it is built on
+			// is looked at only to explain errors the check found, and here it found none. The build
+			// runs, fails in Lib, and names the file itself.
+			new("build: a project without errors of its own is built, and the build names the project it is built on", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Build(new { projectPath = builtOn.PathOf("Clean/Clean.csproj") });
+				
+				return answer?["build_skipped"]?.GetValue<bool>() != true && answer?["source"]?.GetValue<string>() != "roslyn"
+					&& Files(answer).Any(file => file.Replace('\\', '/').EndsWith("Lib/Lib.cs", StringComparison.Ordinal))
+					? (true, "PASS  (built; the build's error is in Lib/Lib.cs)")
+					: (false, $"FAIL  (expected a build that fails in Lib/Lib.cs: {answer?.ToJsonString()})");
+			}),
+			
 			// A workspace in no repository has no changed files to ask for. Leaving every warning
 			// out would read as a clean project, so everything is listed and the answer says why.
 			new("changed only: outside a git repository everything is listed, with a caution", async () =>
@@ -424,7 +495,7 @@ static class LoadErrorsTests
 		
 		return new TestGroup($"Load Errors ({tests.Count} tests)", tests, Teardown: () => {
 			
-			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs })
+			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs, builtOn })
 				fx.Dispose();
 			
 			return Task.CompletedTask;

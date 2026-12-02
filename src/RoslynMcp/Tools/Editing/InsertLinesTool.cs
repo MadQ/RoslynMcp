@@ -129,7 +129,8 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		"(insertAfter), or by a literal anchor pattern to insert before (insertBefore) — exactly one specifier is required. " +
 		"Lines are inserted exactly as provided; indentation is the caller's responsibility. " +
 		"In a C# file, an insertion that would land between a declaration and its doc comment or attributes is moved above them, " +
-		"and _caution says so: inserted_line_ranges are where the lines went. " +
+		"and _caution says so: inserted_line_ranges are where the lines went. Text that itself ends with an attribute or a doc comment " +
+		"line, for the declaration below it, is not moved. " +
 		"Anchor patterns use case-sensitive, whitespace-exact substring matching against line content — " +
 		"tabs and spaces are NOT interchangeable. If an anchor fails, use roslyn_read_file to verify the exact content " +
 		"(including indentation characters) before retrying. " +

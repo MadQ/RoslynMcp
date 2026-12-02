@@ -122,7 +122,12 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			if(edit is null || op is null) {
 				
-				outcomes[index] = Failed($"Unknown op '{edit?.Op}'. An op is one of: roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code.", null);
+				// A missing op is not a misspelled one (#615): "Unknown op ''" sent an agent looking
+				// for the name it got wrong, where it had left the field out.
+				outcomes[index] = Failed(edit is null ? "This entry of edits is null: an entry is an object with an op, a filePath and the parameters of the tool the op names."
+					: string.IsNullOrWhiteSpace(edit.Op)
+					? "op is required: each entry of edits names the tool it stands for, one of roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code."
+					: $"Unknown op '{edit.Op}'. An op is one of: roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code.", null);
 				continue;
 			}
 			
