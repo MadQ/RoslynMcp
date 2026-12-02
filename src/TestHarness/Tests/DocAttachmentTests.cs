@@ -141,14 +141,16 @@ static class DocAttachmentTests
 			
 			// An attribute over several lines with a comment behind it, which the last line of the
 			// text does not show to be one: read off that line, the insertion was moved above One's
-			// attribute and One had two. The tree says what the text ends with.
-			new("doc comments: an insertion that ends with an attribute over several lines is left where it was asked for", async () => {
+			// attribute and One had two. The tree says what the text ends with. The attribute is
+			// another than the file's on purpose: with the same one nothing is separated, and the
+			// question of moving is never asked. So it is left in place, and named.
+			new("doc comments: an insertion that ends with an attribute over several lines is not moved", async () => {
 				
-				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("HandedWide.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\n\t\t\"t\")] // as before\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("HandedWide.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\n\t\t\"u\")] // another\n", insertBefore = "public void One", projectPath = fx.Csproj });
 				var text   = Text("HandedWide");
 				
-				return Verdict(answer?["error"] is null && CautionOf(answer) is null
-					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\n\t\t\"t\")] // as before\n\tpublic void One() { }"), answer, text);
+				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("an attribute of 'One'")
+					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\n\t\t\"u\")] // another\n\tpublic void One() { }"), answer, text);
 			}),
 			
 			// The same where the member below also has a doc comment. Still written where it was
