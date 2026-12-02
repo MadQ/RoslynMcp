@@ -258,10 +258,16 @@ internal sealed partial class WorkspaceManager
 				// A config is a document of its own kind, and never one of the sources below.
 				// One the workspace has is read again wherever it lies. A new one is taken only
 				// from where the load would have found it, so that the workspace is the same
-				// before and after a restart.
+				// before and after a restart: in the tree it walks, and in a directory above the
+				// root (AnalyzerConfigsAbove), where a write of the server's own can create one
+				// since the repository above the root is inside the boundary (#605).
 				if(IsAnalyzerConfig(path)) {
 					
-					if(!adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty || IsInLoadedTree(path))
+					var above = Path.GetDirectoryName(path) is { Length: > 0 } directory
+						&& SecurityBoundary.IsUnderDirectory(rootPath, directory)
+						&& !SecurityBoundary.IsUnderDirectory(directory, rootPath);
+					
+					if(above || !adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty || IsInLoadedTree(path))
 						AddOrUpdateAnalyzerConfig(adhocWorkspace, projectId, path);
 					
 					return;

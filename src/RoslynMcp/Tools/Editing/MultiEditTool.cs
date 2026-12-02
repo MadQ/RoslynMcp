@@ -196,6 +196,17 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				};
 			}
 			
+			// The file was read and parsed for the first edit that named it. An edit that names it
+			// through another project (#605: an entry's own projectPath) is resolved against that
+			// tree, which is only right when the two projects parse the file alike: with other
+			// preprocessor symbols a member inside #if is a member in one and text in the other.
+			if(file.Tree is not null && !SecurityBoundary.PathComparer.Equals(file.ProjectPath, fileProject)
+				&& !Equals(file.Tree.Options, ParseOptionsOf(fileProject, fullPath, physical))) {
+				
+				outcomes[index] = Failed($"'{edit.FilePath}' is edited in this batch through two projects that parse it differently (preprocessor symbols or language version). Give its edits one projectPath, or send them in two batches.", null);
+				continue;
+			}
+			
 			var plan = op switch {
 				
 				"roslyn_replace_in_file" => PlanTextReplace(edit, file),

@@ -355,6 +355,26 @@ static class RepositoryRootTests
 				: (true, "PASS  (edited, and not a document of the workspace)");
 		}));
 		
+		// What it does take in: an analyzer config created above its root. The load reads the
+		// configs of every directory above the root, so one created there by a write of the
+		// server's own, which the boundary now allows, must be a document at once and not only
+		// after the next start. A tracked document is read from the workspace, which is how it shows.
+		tests.Add(new("repository root: an AdhocWorkspace takes in an analyzer config created above its root", async () =>
+		{
+			var config  = fx.PathOf("wt/.editorconfig");
+			var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = config, content = "root = true\n", createNew = true, projectPath = worktreeRoot });
+			
+			if(ErrorOf(written) is { } writeError)
+				
+				return (false, $"FAIL  (the config was not created: {writeError})");
+			
+			var read = await Read(config, worktreeRoot);
+			
+			return read?["source"]?.GetValue<string>() == "roslyn"
+				? (true, "PASS  (created, and a document of the workspace)")
+				: (false, $"FAIL  (the config is not read from the workspace: {read?.ToJsonString() ?? "no result"})");
+		}));
+		
 		// The other side of the reload rule, and last, since it leaves a reload pending: a props
 		// file is an input wherever it lies in the repository. Which file imports it is MSBuild's
 		// knowledge, and a workspace that missed the change would be wrong without a sign.
