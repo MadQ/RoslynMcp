@@ -292,6 +292,13 @@ internal sealed partial class WorkspaceManager
 					
 					return;
 				
+				// Neither does a file outside the root become a document (#605): the repository above
+				// the root is inside the boundary, so an edit can reach a source file of another part
+				// of it, and the load never walks there. As a document it stayed until the next
+				// start. Asked where a new document would be added, after the documents the file
+				// already is under another name have had their text.
+				var foreign = !SecurityBoundary.IsUnderDirectory(path, rootPath) && adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty;
+				
 				if(path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
 					&& adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty
 					&& links.TargetOf(path) is { } target) {
@@ -314,11 +321,19 @@ internal sealed partial class WorkspaceManager
 						return;
 					}
 					
+					if(foreign)
+						
+						return;
+					
 					AddOrUpdateDocument(adhocWorkspace, projectId, path);
 					ReindexNames([path]);
 					
 					return;
 				}
+				
+				if(foreign)
+					
+					return;
 				
 				AddOrUpdateDocument(adhocWorkspace, projectId, path);
 			}

@@ -76,6 +76,13 @@ static class RepositoryRootTests
 		var looseSource  = fx.Write("repo/samples/Loose.cs", "public class LooseSample { }\n");
 		var looseProject = fx.Write("repo/samples/Sample.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
 		
+		// A props file in a directory beside the solution's: the kind a Directory.Build.props
+		// imports, by a path only MSBuild knows.
+		var imported = fx.Write("repo/eng/Versions.props", "<Project>\n  <PropertyGroup>\n    <SharedVersion>1.0.0</SharedVersion>\n  </PropertyGroup>\n</Project>\n");
+		
+		// A source file of the worktree's checkout that the AdhocWorkspace in wt/src never loaded.
+		var foreign = fx.Write("wt/samples/Foreign.cs", "public class ForeignThing { }\n");
+		
 		// What a link inside the repository must not reach.
 		var secret = fx.Write("outside/secret.txt", "outside the repository\n");
 		
@@ -275,6 +282,38 @@ static class RepositoryRootTests
 					: (false, $"FAIL  (the batch was not written: {batch?.ToJsonString()})");
 			}),
 		};
+		
+		// The same for a workspace without a project: an edited file outside its root was added to
+		// its one compilation as a document, with its types, until the server started again.
+		tests.Add(new("repository root: an AdhocWorkspace does not take in a source file edited outside its root", async () =>
+		{
+			if(ErrorOf(await Replace(foreign, "ForeignThing", "ForeignEdited", worktreeRoot)) is { } editError)
+				
+				return (false, $"FAIL  (the file was not edited: {editError})");
+			
+			var types = (await ctx.CallToolJsonAsync("roslyn_list_types", new { projectPath = worktreeRoot }))?.ToJsonString() ?? "";
+			
+			// The workspace's own type must be there, or the absence of the other shows nothing.
+			return !types.Contains("WorktreeThing") ? (false, $"FAIL  (the workspace's own type is not listed: {types})")
+				: types.Contains("ForeignEdited")   ? (false, "FAIL  (the edited file's type is in the workspace's compilation)")
+				: (true, "PASS  (edited, and not a document of the workspace)");
+		}));
+		
+		// The other side of the reload rule, and last, since it leaves a reload pending: a props
+		// file is an input wherever it lies in the repository. Which file imports it is MSBuild's
+		// knowledge, and a workspace that missed the change would be wrong without a sign.
+		tests.Add(new("repository root: an edit of a props file beside the solution's directory flags a reload", async () =>
+		{
+			if(ErrorOf(await Replace(imported, "1.0.0", "2.0.0", solution)) is { } editError)
+				
+				return (false, $"FAIL  (the props file was not edited: {editError})");
+			
+			var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
+			
+			return drift?["reload_pending"]?.GetValue<bool>() == true
+				? (true, "PASS  (a reload is pending)")
+				: (false, $"FAIL  (no reload is pending after the edit: {drift?.ToJsonString()})");
+		}));
 		
 		return new TestGroup($"Repository Root ({tests.Count} tests)", tests, Teardown: () =>
 		{
