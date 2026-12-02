@@ -372,7 +372,8 @@ static class AnalyzeRegionTests
 			// A projectPath that names a folder inside a project is answered from an AdhocWorkspace
 			// over that folder (#604). The caution used to say "pass the .csproj path" and leave
 			// finding it to the agent; it must name the project file above the folder, which is the
-			// fixture's own (asked for by its file name: the path's spelling is the server's). The answer itself is still given: source alone settles a parameter's flow.
+			// fixture's own (asked for by its file name: the path's spelling is the server's).
+			// The answer itself is still given: source alone settles a parameter's flow.
 			new("roslyn_analyze_region: the caution for a folder inside a project names the project above it",
 				() => ctx.RunTestAsync(
 					"roslyn_analyze_region",
