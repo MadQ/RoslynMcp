@@ -201,7 +201,10 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			if(aggregated.Any(place => place.Severity == "error")) {
 				
-				var checkedIds = targets.Select(target => target.Project?.Id).OfType<ProjectId>().ToHashSet();
+				// A target that another target is built on is asked again, for its files beside the
+				// root: the pass over the targets left those out, and they are the cause all the same.
+				var targetIds  = targets.Select(target => target.Project?.Id).OfType<ProjectId>().ToHashSet();
+				var checkedIds = new HashSet<ProjectId>();
 				
 				foreach(var project in targets.Select(target => target.Project).OfType<Project>())
 					foreach(var id in project.Solution.GetProjectDependencyGraph().GetProjectsThatThisProjectTransitivelyDependsOn(project.Id)) {
@@ -210,7 +213,8 @@ internal sealed class BuildTool : RoslynMcpTool
 							|| await dependency.GetCompilationAsync(cancellationToken) is not { } compilation)
 							continue;
 						
-						builtOn.Add((compilation, dependency));
+						if(!targetIds.Contains(id))
+							builtOn.Add((compilation, dependency));
 						
 						// Materialized: the list they are compared with is the one they are added to.
 						var errors = GetRoslynDiagnostics(compilation, rootPath, anywhere: true, cancellationToken).Where(place => place.Severity == "error").Except(aggregated).ToArray();

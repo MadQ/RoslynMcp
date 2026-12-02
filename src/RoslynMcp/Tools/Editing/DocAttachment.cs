@@ -61,6 +61,9 @@ internal static class DocAttachment
 		var adjusted = sorted.ToArray();
 		var moves    = new List<(int Index, Split Split, int From)>();
 		
+		// The tree of the edit as it was given, parsed once however many insertions ask it.
+		SyntaxNode? given = null;
+		
 		foreach(var split in splits) {
 			
 			if(split.Fault is not (Fault.Taken or Fault.Orphaned) || moves.Any(move => move.Split.BlockStart == split.BlockStart))
@@ -73,7 +76,8 @@ internal static class DocAttachment
 				var change = adjusted[i];
 				
 				if(!movable[order[i]] || change.Span.Length != 0 || change.Span.Start <= lineStart || change.Span.Start > split.Head
-					|| !IsLineStart(original, change.Span.Start) || !change.NewText!.EndsWith('\n') || BringsBlock(before, sorted, i))
+					|| !IsLineStart(original, change.Span.Start) || !change.NewText!.EndsWith('\n')
+					|| BringsBlock(given ??= CSharpSyntaxTree.ParseText(before.GetText().WithChanges(sorted).ToString(), (CSharpParseOptions) before.Options, before.FilePath).GetRoot(), sorted, i))
 					continue;
 				
 				// Not across another edit of the same batch: the text between is that edit's, and two
@@ -131,7 +135,7 @@ internal static class DocAttachment
 	// and itself with none. Asked of the tree of the edit as it was given, not of the text: an
 	// attribute can take several lines or be followed by a comment or a directive, and a collection
 	// expression is no attribute.
-	static bool BringsBlock(SyntaxTree before, TextChange[] sorted, int index)
+	static bool BringsBlock(SyntaxNode root, TextChange[] sorted, int index)
 	{
 		var start = sorted[index].Span.Start;
 		
@@ -139,7 +143,6 @@ internal static class DocAttachment
 			start += (sorted[i].NewText?.Length ?? 0) - sorted[i].Span.Length;
 		
 		var written = new TextSpan(start, sorted[index].NewText!.Length);
-		var root    = CSharpSyntaxTree.ParseText(before.GetText().WithChanges(sorted).ToString(), (CSharpParseOptions) before.Options, before.FilePath).GetRoot();
 		
 		if(written.End >= root.FullSpan.End)
 			
@@ -284,9 +287,10 @@ internal static class DocAttachment
 		return now.Any(one => DocsOf(one).Any(doc => Between(doc.SpanStart) && Bare(doc.ToString()) == comment));
 	}
 	
-	// A doc comment without its white space: the same comment at another indentation, or with other
-	// line endings, is the same comment.
-	static string Bare(string text) => string.Concat(text.Where(character => !char.IsWhiteSpace(character)));
+	// A doc comment without its layout: the same comment at another indentation, or with other line
+	// endings, is the same comment. The white space inside a line stays, since it is what the comment
+	// says: <c>a b</c> is not <c>ab</c>.
+	static string Bare(string text) => string.Join('\n', text.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0));
 	
 	// What a declaration is, as far as a doc comment cares: its kind, the namespaces and types it is
 	// in, an explicitly implemented interface, its name and number of type parameters, and for what can
