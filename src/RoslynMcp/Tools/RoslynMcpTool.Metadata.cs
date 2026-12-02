@@ -67,6 +67,8 @@ internal abstract partial class RoslynMcpTool
 	/// </summary>
 	static INamedTypeSymbol[] MetadataTypesNamed(Compilation compilation, string name)
 	{
+		name = ClrSpelling(name);
+		
 		INamedTypeSymbol[] Direct() => GetTypeByMetadataNameOrBest(compilation, name) is { } direct && !IsInSource(direct) ? [direct] : [];
 		
 		if(name.AsSpan().IndexOfAny('`', '+') >= 0 && Direct() is { Length: > 0 } exact)
@@ -74,16 +76,65 @@ internal abstract partial class RoslynMcpTool
 			return exact;
 		
 		var simple = SimpleNameOf(name);
+		var arity  = ArityOf(name);
 		
 		// The simple name first: the qualified display of every type of every reference is not built for a miss.
 		INamedTypeSymbol[] found = [..
 			ReferencedAssemblies(compilation)
 				.SelectMany(VisibleTypes)
-				.Where(type => type.Name == simple && IsNamed(type, name))
+				.Where(type => type.Name == simple && (arity is null || type.Arity == arity) && IsNamed(type, name))
 				.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
 		];
 		
 		return found.Length > 0 ? ExactFirst(found, name, type => type) : Direct();
+	}
+	
+	/// <summary>
+	///     A name with its type arguments written as C# writes them, in the spelling of metadata:
+	///     <c>Ns.Batch&lt;T&gt;.Run</c> → <c>Ns.Batch`1.Run</c>. The answers print a generic type the
+	///     first way, and a name copied from one must find the type it was printed for.
+	/// </summary>
+	static string ClrSpelling(string name)
+	{
+		// A name that starts with '<' is the compiler's (<Main>$), not a type with arguments.
+		if(name.IndexOf('<') <= 0)
+			
+			return name;
+		
+		var text  = new System.Text.StringBuilder(name.Length);
+		var depth = 0;
+		var count = 0;
+		
+		foreach(var character in name) {
+			
+			if(character == '<') {
+				
+				if(depth++ == 0)
+					count = 1;
+			}
+			else if(character == '>' && depth > 0) {
+				
+				if(--depth == 0)
+					text.Append('`').Append(count);
+			}
+			else if(depth > 0) {
+				
+				if(depth == 1 && character == ',')
+					count++;
+			}
+			else
+				text.Append(character);
+		}
+		
+		return text.ToString();
+	}
+	
+	/// <summary>The arity the last part of a metadata name says (<c>Ns.Batch`1</c> → 1), or <see langword="null"/> when it says none: the name then means every arity.</summary>
+	static int? ArityOf(string name)
+	{
+		var tick = name.LastIndexOf('`');
+		
+		return tick > name.LastIndexOf('.') && int.TryParse(name.AsSpan(tick + 1), out var arity) ? arity : null;
 	}
 	
 	/// <summary>
@@ -151,21 +202,29 @@ internal abstract partial class RoslynMcpTool
 	/// </summary>
 	static ISymbol[] MetadataNamed(Compilation compilation, string name)
 	{
+		name = ClrSpelling(name);
+		
 		if(MetadataTypesNamed(compilation, name) is { Length: > 0 } types)
 			
 			return [..types];
 		
-		var plain = WithoutArity(name);
-		var dot   = plain.LastIndexOf('.');
-		
-		if(dot <= 0 || dot == plain.Length - 1)
+		if(SplitMember(name) is not var (owner, member))
 			
 			return [];
 		
-		var member = plain[(dot + 1)..];
+		return MembersOf(MetadataTypesNamed(compilation, owner), member);
+	}
+
+	/// <summary>
+	///     A name as a type and a member of it, split at its last dot, or <see langword="null"/> when
+	///     it has no such two parts. The type keeps an arity it was written with
+	///     (<c>Batch`1.Run</c> is <c>Batch&lt;T&gt;</c>'s <c>Run</c> alone); the member loses its own.
+	/// </summary>
+	static (string Owner, string Member)? SplitMember(string name)
+	{
+		var dot = name.LastIndexOf('.');
 		
-		// Once each: a member Task<T> inherits is the one Task declares.
-		return [..MetadataTypesNamed(compilation, plain[..dot]).SelectMany(type => MetadataMembersNamed(type, member)).Distinct(SymbolEqualityComparer.Default)];
+		return dot <= 0 || dot == name.Length - 1 ? null : (name[..dot], WithoutArity(name[(dot + 1)..]));
 	}
 	
 	/// <summary>
@@ -217,18 +276,14 @@ internal abstract partial class RoslynMcpTool
 			
 			return SeveralNames(named) ? ([], AmbiguousMetadataError(compilation, named, null, symbolName, "the name")) : ([..named], null);
 		
-		var plain = WithoutArity(symbolName);
-		var dot   = plain.LastIndexOf('.');
-		
-		if(dot <= 0 || dot == plain.Length - 1)
+		if(SplitMember(ClrSpelling(symbolName)) is not var (owner, member))
 			
 			return ([], null);
 		
 		// Ambiguous by the types the name's first part means, never by where a member is declared:
 		// a type's own overload and the one it inherits are one name in one type. Only the types
 		// that have the member count, so that Timer.Elapsed is the one Timer with an Elapsed.
-		var member = plain[(dot + 1)..];
-		var owners = Having(MetadataTypesNamed(compilation, plain[..dot]), member);
+		var owners = Having(MetadataTypesNamed(compilation, owner), member);
 		
 		return SeveralNames(owners)
 			? ([], AmbiguousMetadataError(compilation, owners, member, symbolName, "the name"))

@@ -105,7 +105,8 @@ internal sealed class GetSymbolDefinitionTool : RoslynMcpTool
 				symbol.Kind.ToString().ToLowerInvariant(),
 				"metadata",
 				symbol.ContainingAssembly is { } assembly ? ReferenceOrigin.Of(compilation, assembly)?.Label ?? assembly.Identity.Name : null,
-				SymbolFormatter.FormatSignature(symbol),
+				// A method in full: there is no source to read its type parameters and modifiers from.
+				symbol is IMethodSymbol method ? SymbolFormatter.FormatFullMethodSignature(method) : SymbolFormatter.FormatSignature(symbol),
 				SymbolFormatter.ExtractDocSummary(symbol.GetDocumentationCommentXml(cancellationToken: cancellationToken)))
 			{
 				Hint = OverloadNote(symbol) + "Declared in a referenced assembly: there is no source to read. roslyn_get_type_members lists a type's members, roslyn_get_symbol_documentation has its full documentation, and roslyn_find_references finds where the solution uses it."

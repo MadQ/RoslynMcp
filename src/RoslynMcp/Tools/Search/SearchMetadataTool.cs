@@ -41,7 +41,8 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 		"Source of the solution is not searched: use roslyn_search_files for a declaration in source. " +
 		"For every member of one known type, use roslyn_get_type_members; for where the solution uses a type or member found here, " +
 		"roslyn_find_references with its full name ('Ns.Type', 'Ns.Type.Member'). " +
-		"Results are paged; take counts matches, and a type that matches by its own name is one match (matched: true), listed without its members.")]
+		"Results are paged; take counts matches. A type that matches by its own name is one match (matched: true, with its signature); " +
+		"its members are listed only where their own names match too. A generic type is named as C# writes it ('Ns.Batch<T>'), which roslyn_find_references takes.")]
 	public async Task<object> SearchMetadata(
 		[Description("Pattern matched against the simple NAME of each type and member, e.g. 'Authorize|Capture', '^Try', 'Options$'. Interpretation is controlled by 'mode' (default regex).")] string pattern,
 		CancellationToken cancellationToken,
@@ -199,8 +200,9 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 			var typeName = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 			var typeKind = type.TypeKind.ToString().ToLowerInvariant();
 			
-			// A type that matches is one match and is listed without its members: they are what
-			// roslyn_get_type_members is for, and a type named 'AuthorizeRequest' would bring all of its own.
+			// A type that matches is one match by its own name. Its members are matched by theirs,
+			// like any type's: a type named 'AuthorizeRequest' does not bring all of its own, and one
+			// named 'Client' does not hide its 'ClientId'.
 			if(Wants("type") && regex.IsMatch(type.Name)) {
 				
 				matches.Add(new(label, typeName, typeKind, true, SymbolFormatter.FormatType(type), Summary(type, cancellationToken)));
@@ -218,7 +220,10 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 				if(KindOf(member) is not { } memberKind || !Wants(memberKind) || !IsVisibleOutside(member) || !regex.IsMatch(member.Name))
 					continue;
 				
-				matches.Add(new(label, typeName, typeKind, false, SymbolFormatter.FormatSignature(member), Summary(member, cancellationToken)));
+				// A method in full: its type parameters, ref, out and params, and default values are what tells two overloads apart.
+				var signature = member is IMethodSymbol method ? SymbolFormatter.FormatFullMethodSignature(method) : SymbolFormatter.FormatSignature(member);
+				
+				matches.Add(new(label, typeName, typeKind, false, signature, Summary(member, cancellationToken)));
 				
 				if(matches.Count >= MatchLimit)
 					
@@ -322,8 +327,9 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 				
 				types.Add(new(ofType.Key, ofType.First().TypeKind) {
 					
-					Matched = own is not null ? true : null,
-					Summary = own?.Summary,
+					Matched   = own is not null ? true : null,
+					Signature = own?.Signature,
+					Summary   = own?.Summary,
 					Members = members.Length > 0 ? members : null,
 				});
 			}
@@ -369,6 +375,10 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 	{
 		[JsonPropertyName("matched")]
 		public bool? Matched { get; init; }
+		
+		/// <summary>The type's declaration line (modifiers, kind, base types), for a type that matched.</summary>
+		[JsonPropertyName("signature")]
+		public string? Signature { get; init; }
 		
 		[JsonPropertyName("summary")]
 		public string? Summary { get; init; }

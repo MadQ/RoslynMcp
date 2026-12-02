@@ -2651,9 +2651,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     source, or the first type of that simple name, in source or a referenced assembly.
 	/// </summary>
 	protected static INamedTypeSymbol? FindContainingType(Compilation compilation, string containingType) =>
-		GetTypeByMetadataNameOrBest(compilation, containingType)
-			?? FindQualifiedType(compilation, containingType)
-			?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType));
+	GetTypeByMetadataNameOrBest(compilation, containingType)
+		?? FindQualifiedType(compilation, containingType)
+		?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType))
+		// A generic type of a referenced assembly by its qualified name without an arity, or as an
+		// answer prints it (System.Collections.Generic.List, List<T>): nothing above reads those.
+		?? MetadataTypesNamed(compilation, containingType).FirstOrDefault();
 	
 	/// <summary>
 	///     Resolves a symbol by name from a compilation. When <paramref name="containingType"/> is
@@ -2896,9 +2899,16 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     Callers must pass this to <c>scope.Failed("symbol not found", ...)</c> — the analyzer
 	///     requires the scope terminal to appear directly at the return site.
 	/// </summary>
-	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath)
+	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath) => SymbolNotFoundError(symbolName, projectPath, typesOnly: false);
+
+	/// <summary>
+	///     <see cref="SymbolNotFoundError(string, string)"/> for a lookup that may be after a type alone
+	///     (<paramref name="typesOnly"/>): the names it offers are then types, since a member's name
+	///     sends a tool that takes a type nowhere.
+	/// </summary>
+	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath, bool typesOnly)
 	{
-		var near = NearMatchesIn(projectPath, symbolName, typesOnly: false);
+		var near = NearMatchesIn(projectPath, symbolName, typesOnly);
 		
 		return new(
 			$"Symbol '{symbolName}' not found.",

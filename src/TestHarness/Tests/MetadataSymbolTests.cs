@@ -281,9 +281,20 @@ static class MetadataSymbolTests
 				var members = await References("Batch.Run");
 				var full    = await References("Sample.Shapes.Batch");
 				
-				return ErrorOf(types) is null && TotalOf(types) == 2 && TotalOf(members) == 2 && TotalOf(full) == 2
-					? (true, "PASS  (both arities by the simple name, the full name and a member)")
-					: (false, $"FAIL  (Batch: {types?.ToJsonString()}; Batch.Run: {members?.ToJsonString()}; full name: {full?.ToJsonString()})");
+				if(ErrorOf(types) is not null || TotalOf(types) != 2 || TotalOf(members) != 2 || TotalOf(full) != 2)
+					
+					return (false, $"FAIL  (Batch: {types?.ToJsonString()}; Batch.Run: {members?.ToJsonString()}; full name: {full?.ToJsonString()})");
+				
+				// A name that says its arity means that type alone: in metadata's spelling, as C#
+				// writes it (which is how roslyn_search_metadata prints a generic type), and as a
+				// containing type without an arity, which is every arity again.
+				var ticked    = await References("Sample.Shapes.Batch`1.Run");
+				var written   = await References("Sample.Shapes.Batch<T>");
+				var contained = await References("Run", "Sample.Shapes.Batch");
+				
+				return TotalOf(ticked) == 1 && TotalOf(written) == 1 && TotalOf(contained) == 2
+					? (true, "PASS  (both arities by a name without one; one by a name with it)")
+					: (false, $"FAIL  (Batch`1.Run: {ticked?.ToJsonString()}; Batch<T>: {written?.ToJsonString()}; containingType: {contained?.ToJsonString()})");
 			}),
 			
 			// Redeem(string) is Voucher's own and Redeem(int) its base type's: the name in Voucher is both.
@@ -348,9 +359,12 @@ static class MetadataSymbolTests
 				var answer = await ctx.CallToolJsonAsync("roslyn_get_type_members", new { typeName = "Pay", projectPath = fx.PathOf("app/One/One.csproj") });
 				var near   = Strings(answer?["did_you_mean"]);
 				
-				return ErrorOf(answer) is not null && !near.Any(name => name.EndsWith(".Pay"))
+				// Through the solution the miss is answered by the lookup of the project, which must know the same.
+				var across = await ctx.CallToolJsonAsync("roslyn_get_type_members", new { typeName = "Pay", projectPath = solution });
+				
+				return ErrorOf(answer) is not null && !near.Any(name => name.EndsWith(".Pay")) && ErrorOf(across) is not null && !Strings(across?["did_you_mean"]).Any(name => name.EndsWith(".Pay"))
 					? (true, $"PASS  (did_you_mean: {string.Join(", ", near)})")
-					: (false, $"FAIL  ({answer?.ToJsonString()})");
+					: (false, $"FAIL  (project: {answer?.ToJsonString()}; solution: {across?.ToJsonString()})");
 			}),
 			
 			// The namespace was guessed: the answer has the real one, with the package.
@@ -405,6 +419,7 @@ static class MetadataSymbolTests
 					&& members.Length == 3 && members.Count(member => member.Contains("Authorize(")) == 2
 					&& capture?["summary"]?.GetValue<string>() == "Captures an authorized payment."
 					&& response?["matched"]?.GetValue<bool>() == true && response["summary"]?.GetValue<string>() == "What an authorization answers." && response["members"] is null
+					&& (response["signature"]?.GetValue<string>() ?? "").Contains("class AuthorizeResponse")
 					&& answer?["total_matches"]?.GetValue<int>() == 4
 					? (true, "PASS  (3 members of GatewayClient and the response type, in Fake.Gateway 2.0.1)")
 					: (false, $"FAIL  ({answer?.ToJsonString()})");
