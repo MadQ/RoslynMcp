@@ -46,7 +46,11 @@ internal sealed record ReferenceOrigin(string Assembly, string AssemblyVersion, 
 			
 			return null;
 		
-		var (package, version, isFramework) = byPath.GetOrAdd(path, Classify);
+		// A path that could not be looked at is asked again: the failure may be of the moment.
+		if(!byPath.TryGetValue(path, out var known) && Classify(path) is { } read)
+			byPath.TryAdd(path, known = read);
+		
+		var (package, version, isFramework) = known;
 		
 		// The cache spells a package's folder in lower case; the assembly usually has the id as its author wrote it.
 		if(package is not null && string.Equals(package, assembly.Identity.Name, StringComparison.OrdinalIgnoreCase))
@@ -55,11 +59,18 @@ internal sealed record ReferenceOrigin(string Assembly, string AssemblyVersion, 
 		return new(assembly.Identity.Name, assembly.Identity.Version.ToString(), package, version, isFramework);
 	}
 	
-	static (string? Package, string? Version, bool IsFramework) Classify(string path)
+	static (string? Package, string? Version, bool IsFramework)? Classify(string path)
 	{
 		try {
 			
 			var parts = Path.GetFullPath(path).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+			
+			// A framework package wherever its assemblies lie in it: NETStandard.Library has them
+			// under build/netstandard2.0/ref, the .NET Framework's under build/.NETFramework/v4.8.
+			for(var index = 0; index < parts.Length - 2; index++)
+				if(IsVersion(parts[index + 1]) && IsFrameworkPackage(parts[index]))
+					
+					return (null, null, true);
 			
 			// From the file up: the nearest lib or ref folder with an id and a version above it.
 			for(var index = parts.Length - 2; index >= 2; index--) {
@@ -69,16 +80,18 @@ internal sealed record ReferenceOrigin(string Assembly, string AssemblyVersion, 
 				
 				var (id, version) = (parts[index - 2], parts[index - 1]);
 				
-				if(version.Length == 0 || !char.IsAsciiDigit(version[0]))
+				if(!IsVersion(version))
 					continue;
 				
-				if((index >= 3 && parts[index - 3].Equals("packs", StringComparison.OrdinalIgnoreCase)) || IsFrameworkPackage(id))
+				if(index >= 3 && parts[index - 3].Equals("packs", StringComparison.OrdinalIgnoreCase))
 					
 					return (null, null, true);
 				
 				var folder = string.Join(Path.DirectorySeparatorChar, parts[..index]);
 				
-				if(File.Exists(Path.Combine(folder, ".nupkg.metadata")) || Directory.EnumerateFiles(folder, "*.nuspec").Any())
+				// The nuspec of this package, not any: a folder of work called 2024 may hold one too.
+				if(File.Exists(Path.Combine(folder, ".nupkg.metadata"))
+					|| Directory.EnumerateFiles(folder, "*.nuspec").Any(file => Path.GetFileNameWithoutExtension(file).Equals(id, StringComparison.OrdinalIgnoreCase)))
 					
 					return (id, version, false);
 			}
@@ -92,10 +105,12 @@ internal sealed record ReferenceOrigin(string Assembly, string AssemblyVersion, 
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
 			
-			// A path that cannot be looked at is an assembly of unknown origin, which is still an answer.
-			return (null, null, false);
+			// A path that cannot be looked at is an assembly of unknown origin for this answer, and is not kept.
+			return null;
 		}
 	}
+
+	static bool IsVersion(string part) => part.Length > 0 && char.IsAsciiDigit(part[0]);
 	
 	static bool IsFrameworkPackage(string id)
 	{

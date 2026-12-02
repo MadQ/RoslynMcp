@@ -2894,7 +2894,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// </summary>
 	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath)
 	{
-		var near = NearMatchesIn(projectPath, symbolName);
+		var near = NearMatchesIn(projectPath, symbolName, typesOnly: false);
 		
 		return new(
 			$"Symbol '{symbolName}' not found.",
@@ -2910,7 +2910,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// </summary>
 	protected ErrorResult TypeNotFoundError(string typeName, string projectPath)
 	{
-		var near = NearMatchesIn(projectPath, typeName);
+		var near = NearMatchesIn(projectPath, typeName, typesOnly: true);
 		
 		return new(
 			$"Type '{typeName}' not found in the project.",

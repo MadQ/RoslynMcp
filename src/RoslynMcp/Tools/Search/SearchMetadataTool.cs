@@ -23,6 +23,9 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 	// is fifty matches, and a result of a hundred thousand is kept in memory for nothing.
 	const int MatchLimit = 5000;
 	
+	// No package or assembly name comes near it.
+	const int MaxAssemblyFilter = 256;
+	
 	static readonly string[] Kinds = ["type", "method", "property", "field", "event"];
 	
 	[McpServerTool(Name = "roslyn_search_metadata", ReadOnly = true, Title = "Search Metadata", OpenWorld = false, Idempotent = true)]
@@ -71,16 +74,30 @@ internal sealed class SearchMetadataTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult(modeError));
 		
+		if(assembly is { Length: > MaxAssemblyFilter })
+			
+			return scope.Error(new ErrorResult($"assembly is longer than {MaxAssemblyFilter} characters.", "Pass a package or assembly name, e.g. 'Newtonsoft.Json' or 'Azure.*'."));
+		
 		Regex  regex;
 		Regex? assemblyFilter = null;
 		
 		try {
 			
-			// Names are short, so a pattern that runs away on one is a pattern that is wrong: a second is generous.
-			regex = BuildContentRegex(pattern, matchMode, caseSensitive, TimeSpan.FromSeconds(1), RegexOptions.None);
+			// The pattern is the agent's and is run on every name of every reference, tens of
+			// thousands with the framework: in linear time where the pattern allows it, as the
+			// search of disk files does (#472). A pattern that needs backtracking (a lookaround, a
+			// backreference) gets a second per name, which on a name is a pattern that is wrong.
+			try {
+				regex = BuildContentRegex(pattern, matchMode, caseSensitive, TimeSpan.FromSeconds(1), RegexOptions.NonBacktracking);
+			}
+			catch(NotSupportedException) {
+				
+				regex = BuildContentRegex(pattern, matchMode, caseSensitive, TimeSpan.FromSeconds(1), RegexOptions.None);
+			}
 			
+			// A glob is '.*' for every star: never on the backtracking engine, which has no limit here.
 			if(!string.IsNullOrWhiteSpace(assembly))
-				assemblyFilter = new Regex(BuildSimpleGlobRegex(assembly.Trim()), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+				assemblyFilter = new Regex(BuildSimpleGlobRegex(assembly.Trim()), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 		}
 		catch(ArgumentException ex) {
 			

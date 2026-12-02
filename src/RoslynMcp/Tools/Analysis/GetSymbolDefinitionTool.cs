@@ -108,7 +108,7 @@ internal sealed class GetSymbolDefinitionTool : RoslynMcpTool
 				SymbolFormatter.FormatSignature(symbol),
 				SymbolFormatter.ExtractDocSummary(symbol.GetDocumentationCommentXml(cancellationToken: cancellationToken)))
 			{
-				Hint = "Declared in a referenced assembly: there is no source to read. roslyn_get_type_members lists a type's members, roslyn_get_symbol_documentation has its full documentation, and roslyn_find_references finds where the solution uses it."
+				Hint = OverloadNote(symbol) + "Declared in a referenced assembly: there is no source to read. roslyn_get_type_members lists a type's members, roslyn_get_symbol_documentation has its full documentation, and roslyn_find_references finds where the solution uses it."
 			}, null);
 		
 		// The lines the declaration takes and where its node starts (#487): locating a symbol is

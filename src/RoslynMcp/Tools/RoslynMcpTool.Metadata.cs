@@ -58,16 +58,20 @@ internal abstract partial class RoslynMcpTool
 	}
 	
 	/// <summary>
-	///     The types of referenced assemblies a name means: by its full metadata name, or by its
-	///     simple or partly qualified name as <see cref="IsNamed"/> reads one, an exact qualified
-	///     name before the names it is only the end of. Several when the name is that of types in
-	///     several namespaces (<c>Timer</c>).
+	///     The types of referenced assemblies a name means: by its simple, partly qualified or full
+	///     name as <see cref="IsNamed"/> reads one, an exact qualified name before the names it is only
+	///     the end of, or by its metadata name where that says more (an arity, a nested type's
+	///     <c>+</c>). Several when the name is that of types in several namespaces (<c>Timer</c>), or
+	///     of one name with several arities (<c>Task</c> and <c>Task&lt;T&gt;</c>): a name without an
+	///     arity means all of them.
 	/// </summary>
 	static INamedTypeSymbol[] MetadataTypesNamed(Compilation compilation, string name)
 	{
-		if(GetTypeByMetadataNameOrBest(compilation, name) is { } direct && !IsInSource(direct))
+		INamedTypeSymbol[] Direct() => GetTypeByMetadataNameOrBest(compilation, name) is { } direct && !IsInSource(direct) ? [direct] : [];
+		
+		if(name.AsSpan().IndexOfAny('`', '+') >= 0 && Direct() is { Length: > 0 } exact)
 			
-			return [direct];
+			return exact;
 		
 		var simple = SimpleNameOf(name);
 		
@@ -79,14 +83,15 @@ internal abstract partial class RoslynMcpTool
 				.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
 		];
 		
-		return ExactFirst(found, name, type => type);
+		return found.Length > 0 ? ExactFirst(found, name, type => type) : Direct();
 	}
 	
 	/// <summary>
 	///     The members of a name a type of a referenced assembly has: every overload, and the
-	///     constructors for the type's own name. A member the type inherits is found where it is
+	///     constructors for the type's own name. The members it inherits count, each where it is
 	///     declared (<c>JsonObject.ToJsonString</c> is <c>JsonNode</c>'s), since that is the symbol
-	///     its uses refer to.
+	///     its uses refer to: an overload a derived type adds does not hide the ones of its base. A
+	///     member that is overridden on the way is listed once, as the override.
 	/// </summary>
 	static ISymbol[] MetadataMembersNamed(INamedTypeSymbol type, string name)
 	{
@@ -94,17 +99,49 @@ internal abstract partial class RoslynMcpTool
 			
 			return [..type.InstanceConstructors.Where(IsVisibleOutside)];
 		
+		var found = new List<ISymbol>();
+		
 		for(var current = type; current is not null; current = current.BaseType)
-			if(current.GetMembers(name).Where(IsVisibleOutside).ToArray() is { Length: > 0 } own)
-				
-				return own;
+			found.AddRange(current.GetMembers(name).Where(IsVisibleOutside));
 		
-		foreach(var contract in type.AllInterfaces)
-			if(contract.GetMembers(name).Where(IsVisibleOutside).ToArray() is { Length: > 0 } inherited)
-				
-				return inherited;
+		if(found.Count == 0)
+			foreach(var contract in type.AllInterfaces)
+				found.AddRange(contract.GetMembers(name).Where(IsVisibleOutside));
 		
-		return [];
+		return [..found.Where(member => !found.Exists(other => Overrides(other, member)))];
+	}
+
+	/// <summary>
+	///     What the answer for one method of a referenced assembly says when the name has further
+	///     overloads: a lookup of one symbol takes the first, and nothing in its signature says that
+	///     there are others. Empty for anything else.
+	/// </summary>
+	protected static string OverloadNote(ISymbol symbol)
+	{
+		if(symbol is not IMethodSymbol { ContainingType: { } type } method)
+			
+			return "";
+		
+		var count = method.MethodKind == MethodKind.Constructor
+			? type.InstanceConstructors.Count(IsVisibleOutside)
+			: MetadataMembersNamed(type, method.Name).Length
+		;
+		
+		return count > 1 ? $"One of {count} overloads: roslyn_find_overloads lists them all. " : "";
+	}
+	
+	/// <summary>Whether a member is the override of another.</summary>
+	static bool Overrides(ISymbol member, ISymbol overridden)
+	{
+		ISymbol? target = member switch {
+			
+			IMethodSymbol method     => method.OverriddenMethod,
+			IPropertySymbol property => property.OverriddenProperty,
+			IEventSymbol raised      => raised.OverriddenEvent,
+			_                        => null,
+		};
+		
+		return target is not null && SymbolEqualityComparer.Default.Equals(target.OriginalDefinition, overridden.OriginalDefinition);
 	}
 	
 	/// <summary>
@@ -128,7 +165,8 @@ internal abstract partial class RoslynMcpTool
 		
 		var member = plain[(dot + 1)..];
 		
-		return [..MetadataTypesNamed(compilation, plain[..dot]).SelectMany(type => MetadataMembersNamed(type, member))];
+		// Once each: a member Task<T> inherits is the one Task declares.
+		return [..MetadataTypesNamed(compilation, plain[..dot]).SelectMany(type => MetadataMembersNamed(type, member)).Distinct(SymbolEqualityComparer.Default)];
 	}
 	
 	/// <summary>
@@ -153,9 +191,23 @@ internal abstract partial class RoslynMcpTool
 				
 				return ([], null);
 			
-			ISymbol[] members = IsInSource(type) ? [..type.GetMembers(symbolName)] : MetadataMembersNamed(type, symbolName);
+			if(IsInSource(type))
+				
+				return ([..type.GetMembers(symbolName)], null);
 			
-			return (members, null);
+			// The first type of the name was the answer for any type; for one of referenced
+			// assemblies it is whichever the walk met first, of Newtonsoft's JsonSerializer and the
+			// framework's. The name is read as it is without a containing type.
+			var types = MetadataTypesNamed(compilation, containingType);
+			
+			if(types.Length == 0)
+				types = [type];
+			
+			if(types.Select(OwnerOf).Distinct(StringComparer.Ordinal).Count() > 1)
+				
+				return ([], AmbiguousMetadataError(compilation, [..types], containingType, "containingType"));
+			
+			return ([..types.SelectMany(owner => MetadataMembersNamed(owner, symbolName)).Distinct(SymbolEqualityComparer.Default)], null);
 		}
 		
 		if(FindSymbols(compilation, symbolName, null) is { Length: > 0 } source)
@@ -164,25 +216,28 @@ internal abstract partial class RoslynMcpTool
 		
 		var metadata = MetadataNamed(compilation, symbolName);
 		
-		var owners = metadata
-			.Select(symbol => symbol as INamedTypeSymbol ?? symbol.ContainingType)
-			.Distinct<INamedTypeSymbol?>(SymbolEqualityComparer.Default)
-			.Count()
-		;
-		
-		return owners > 1 ? ([], AmbiguousMetadataError(compilation, metadata, symbolName)) : (metadata, null);
+		return metadata.Select(OwnerOf).Distinct(StringComparer.Ordinal).Count() > 1
+			? ([], AmbiguousMetadataError(compilation, metadata, symbolName, "the name"))
+			: (metadata, null);
 	}
+
+	/// <summary>
+	///     What a symbol of a referenced assembly is a candidate by: the qualified name of the type it
+	///     is, or is a member of, without type arguments. <c>Task</c> and <c>Task&lt;T&gt;</c> are one
+	///     name, and no qualified name an answer could give tells them apart.
+	/// </summary>
+	static string OwnerOf(ISymbol symbol) => (symbol as INamedTypeSymbol ?? symbol.ContainingType)?.ToDisplayString(QualifiedName) ?? "";
 	
 	/// <summary>
 	///     The failure for a name that several types of referenced assemblies answer to: one candidate
 	///     per type (the members of one type are one candidate), each with its qualified name, which
 	///     picks it, and the package or assembly it is from.
 	/// </summary>
-	static AmbiguousSymbolResult AmbiguousMetadataError(Compilation compilation, ISymbol[] symbols, string symbolName)
+	static AmbiguousSymbolResult AmbiguousMetadataError(Compilation compilation, ISymbol[] symbols, string symbolName, string passedAs)
 	{
 		SymbolCandidate[] candidates = [..
 			symbols
-				.DistinctBy(symbol => symbol as INamedTypeSymbol ?? symbol.ContainingType, SymbolEqualityComparer.Default)
+				.DistinctBy(OwnerOf, StringComparer.Ordinal)
 				.Select(symbol => new SymbolCandidate(
 					symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
 					symbol.Kind.ToString().ToLowerInvariant(),
@@ -198,7 +253,7 @@ internal abstract partial class RoslynMcpTool
 		return new AmbiguousSymbolResult(
 			$"'{symbolName}' is the name of {candidates.Length} symbols of referenced assemblies.",
 			candidates,
-			"Re-call with one candidate's qualifiedName as the name. If the user's intent is not clear from the conversation, ask them which candidate they meant.");
+			$"Re-call with one candidate's qualifiedName as {passedAs}. If the user's intent is not clear from the conversation, ask them which candidate they meant.");
 	}
 	
 	/// <summary>
@@ -220,14 +275,15 @@ internal abstract partial class RoslynMcpTool
 	///     when nothing is close: an agent that guessed a namespace, a case or the end of a name gets
 	///     the real one where it used to get "not found" and went to read the package's files.
 	///     <para>
-	///         In source, types and members; in referenced assemblies, types only, since listing the
+	///         In source, types and members (types alone for a tool that takes a type, which a
+	///         member's name would send nowhere); in referenced assemblies, types only, since listing the
 	///         members of every reference for each miss costs more than a miss should. Closest first:
 	///         the same name elsewhere (another namespace, another type), the same name in another
 	///         case, a name that contains it, a name one or two characters off. Within one closeness,
 	///         source before packages before the framework, then the shorter name.
 	///     </para>
 	/// </summary>
-	protected static string[]? NearMatches(IEnumerable<Compilation> compilations, string name)
+	protected static string[]? NearMatches(IEnumerable<Compilation> compilations, string name, bool typesOnly)
 	{
 		var simple = SimpleNameOf(name);
 		
@@ -237,12 +293,11 @@ internal abstract partial class RoslynMcpTool
 		
 		var found = new Dictionary<string, (int Closeness, int Origin)>(StringComparer.Ordinal);
 		
-		void Consider(Compilation compilation, ISymbol symbol, int origin)
+		// The projects of a solution reference much the same: each assembly is walked once.
+		var walked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		
+		void Add(Compilation compilation, ISymbol symbol, int closeness, int origin)
 		{
-			if(Closeness(symbol.Name, simple) is not { } closeness)
-				
-				return;
-			
 			var text = WithOrigin(compilation, symbol, symbol.ToDisplayString(QualifiedName));
 			
 			if(!found.TryGetValue(text, out var known) || (closeness, origin).CompareTo(known) < 0)
@@ -256,16 +311,20 @@ internal abstract partial class RoslynMcpTool
 			finder.Visit(compilation.Assembly.GlobalNamespace);
 			
 			foreach(var symbol in finder.Results)
-				Consider(compilation, symbol, 0);
+				if((!typesOnly || symbol is INamedTypeSymbol) && Closeness(symbol.Name, simple) is { } closeness)
+					Add(compilation, symbol, closeness, 0);
 			
 			foreach(var assembly in ReferencedAssemblies(compilation)) {
+				
+				if(!walked.Add(assembly.Identity.GetDisplayName()))
+					continue;
 				
 				// Asked per assembly, and only for one that has a name close enough: the origin reads the disk once per path.
 				int? origin = null;
 				
 				foreach(var type in VisibleTypes(assembly))
-					if(Closeness(type.Name, simple) is not null)
-						Consider(compilation, type, origin ??= ReferenceOrigin.Of(compilation, assembly) is { IsFramework: true } ? 2 : 1);
+					if(Closeness(type.Name, simple) is { } closeness)
+						Add(compilation, type, closeness, origin ??= ReferenceOrigin.Of(compilation, assembly) is { IsFramework: true } ? 2 : 1);
 			}
 		}
 		
@@ -380,7 +439,7 @@ internal abstract partial class RoslynMcpTool
 	///     already there are asked, so a miss never compiles anything: the lookup that missed has
 	///     compiled what it looked in. Never throws; a workspace that does not resolve has no names.
 	/// </summary>
-	protected string[]? NearMatchesIn(string projectPath, string name)
+	protected string[]? NearMatchesIn(string projectPath, string name, bool typesOnly)
 	{
 		try {
 			
@@ -398,7 +457,7 @@ internal abstract partial class RoslynMcpTool
 					compilations.Add(compilation);
 			}
 			
-			return NearMatches(compilations, name);
+			return NearMatches(compilations, name, typesOnly);
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			

@@ -44,14 +44,33 @@ static class MetadataSymbolTests
 				public string Id { get; set; } = "";
 			}
 			
-			public class Ledger { }
+			public class Ledger { public void Post() { } }
 		}
 		
 		namespace Fake.Gateway.Legacy
 		{
-			public class Ledger { }
+			public class Ledger { public void Post() { } }
 		}
 		""";
+	
+	// A second package, for what the first must not change the counts of: one name with two
+	// arities, and an overload a derived type adds to the ones it inherits.
+	const string Shapes = """
+		namespace Sample.Shapes
+		{
+			public class Batch { public void Run() { } }
+			
+			public class Batch<T> { public void Run() { } }
+			
+			public class VoucherBase { public void Redeem(int points) { } }
+			
+			public class Voucher : VoucherBase { public void Redeem(string code) { } }
+		}
+		""";
+	
+	// An assembly in a folder shaped as the package of the netstandard2.0 reference assemblies is:
+	// no lib or ref folder directly below the version.
+	const string Shim = "namespace Std.Shim { public class ShimThing { } }";
 	
 	/// <param name="ctx">The harness server.</param>
 	internal static async Task<TestGroup> BuildAsync(TestContext ctx)
@@ -59,7 +78,11 @@ static class MetadataSymbolTests
 		var fx = TestFixtures.NewAdhocDir("Metadata");
 		
 		var solution = fx.PathOf("app/MetadataApp.slnx");
-		var built    = BuildLibrary(fx.PathOf("packages/fake.gateway/2.0.1/lib/net10.0"));
+		var built    = BuildLibrary(fx.PathOf("packages/fake.gateway/2.0.1/lib/net10.0"), "Fake.Gateway", Library)
+			?? BuildLibrary(fx.PathOf("packages/sample.shapes/1.0.0/lib/net10.0"), "Sample.Shapes", Shapes)
+			?? BuildLibrary(fx.PathOf("packages/netstandard.library/2.0.3/build/netstandard2.0/ref"), "Std.Shim", Shim);
+		
+		fx.Write("packages/sample.shapes/1.0.0/.nupkg.metadata", "{ \"version\": 2 }\n");
 		
 		// What makes the folder a package's: NuGet writes this file beside lib when it extracts one.
 		fx.Write("packages/fake.gateway/2.0.1/.nupkg.metadata", "{ \"version\": 2 }\n");
@@ -69,7 +92,16 @@ static class MetadataSymbolTests
 		foreach(var name in (string[]) ["One", "Two"])
 			fx.Write($"app/{name}/{name}.csproj",
 				"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
-				+ "<ItemGroup><Reference Include=\"Fake.Gateway\"><HintPath>../../packages/fake.gateway/2.0.1/lib/net10.0/Fake.Gateway.dll</HintPath></Reference></ItemGroup></Project>\n");
+				+ "<ItemGroup><Reference Include=\"Fake.Gateway\"><HintPath>../../packages/fake.gateway/2.0.1/lib/net10.0/Fake.Gateway.dll</HintPath></Reference>"
+				+ (name == "One"
+					? "<Reference Include=\"Sample.Shapes\"><HintPath>../../packages/sample.shapes/1.0.0/lib/net10.0/Sample.Shapes.dll</HintPath></Reference>"
+						+ "<Reference Include=\"Std.Shim\"><HintPath>../../packages/netstandard.library/2.0.3/build/netstandard2.0/ref/Std.Shim.dll</HintPath></Reference>"
+					: "")
+				+ "</ItemGroup></Project>\n");
+		
+		// One use on a line each: two uses on one line are one place.
+		fx.Write("app/One/UseShapes.cs",
+			"using Sample.Shapes;\n\npublic class UseShapes\n{\n\tpublic void Go()\n\t{\n\t\tvar plain = new Batch();\n\t\tvar typed = new Batch<int>();\n\t\t\n\t\tplain.Run();\n\t\ttyped.Run();\n\t\t\n\t\tvar voucher = new Voucher();\n\t\t\n\t\tvoucher.Redeem(1);\n\t\tvoucher.Redeem(\"x\");\n\t}\n}\n");
 		
 		fx.Write("app/One/UseOne.cs",
 			"using Fake.Gateway;\n\npublic class UseOne\n{\n\tpublic void Pay()\n\t{\n\t\tvar client = new GatewayClient();\n\t\t\n\t\tclient.Authorize(1m);\n\t\tclient.Authorize(1m, \"EUR\");\n\t\tclient.Capture(\"x\");\n\t}\n}\n");
@@ -200,6 +232,46 @@ static class MetadataSymbolTests
 					: (false, $"FAIL  (the qualified name was not searched: {picked?.ToJsonString()})");
 			}),
 			
+			// With a containing type the first type of the name used to be taken, whichever the walk
+			// met: the same two types are candidates here, and the hint says where the name goes.
+			new("metadata: a containing type that names two types of a package is a candidate list too", async () =>
+			{
+				if(Unbuilt() is { } skip) return skip;
+				
+				var answer = await References("Post", "Ledger");
+				
+				return ErrorOf(answer) is not null && answer?["candidates"]?.AsArray().Count == 2 && (answer["hint"]?.GetValue<string>() ?? "").Contains("as containingType")
+					? (true, "PASS  (two candidates)")
+					: (false, $"FAIL  ({answer?.ToJsonString()})");
+			}),
+			
+			// Batch and Batch<T> are one name: no qualified name tells them apart, so a candidate
+			// list of the two could not be answered. The name means both, and so does a member of it.
+			new("metadata: a name with two arities is searched as one, and so is a member of it", async () =>
+			{
+				if(Unbuilt() is { } skip) return skip;
+				
+				var types   = await References("Batch");
+				var members = await References("Batch.Run");
+				var full    = await References("Sample.Shapes.Batch");
+				
+				return ErrorOf(types) is null && TotalOf(types) == 2 && TotalOf(members) == 2 && TotalOf(full) == 2
+					? (true, "PASS  (both arities by the simple name, the full name and a member)")
+					: (false, $"FAIL  (Batch: {types?.ToJsonString()}; Batch.Run: {members?.ToJsonString()}; full name: {full?.ToJsonString()})");
+			}),
+			
+			// Redeem(string) is Voucher's own and Redeem(int) its base type's: the name in Voucher is both.
+			new("metadata: an overload a derived type adds does not hide the one it inherits", async () =>
+			{
+				if(Unbuilt() is { } skip) return skip;
+				
+				var answer = await References("Redeem", "Voucher");
+				
+				return TotalOf(answer) == 2
+					? (true, "PASS  (the uses of both)")
+					: (false, $"FAIL  ({answer?.ToJsonString()})");
+			}),
+			
 			// A member's name alone is not looked for in referenced assemblies, and the answer says how to name it.
 			new("metadata: a package's member without its type is not found, and the hint says how to name it", async () =>
 			{
@@ -226,6 +298,29 @@ static class MetadataSymbolTests
 					&& (answer?["signature"]?.GetValue<string>() ?? "").Contains("class GatewayClient")
 					&& answer?["doc_summary"]?.GetValue<string>() == "Talks to the payment gateway."
 					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()})");
+			}),
+			
+			// One symbol is asked for and a method name has several: the answer shows the first and says so.
+			new("metadata: the definition of an overloaded method of a package says how many overloads there are", async () =>
+			{
+				if(Unbuilt() is { } skip) return skip;
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_get_symbol_definition", new { symbolName = "GatewayClient.Authorize", projectPath = solution });
+				
+				return ErrorOf(answer) is null && (answer?["hint"]?.GetValue<string>() ?? "").StartsWith("One of 2 overloads")
+					? (true, "PASS")
+					: (false, $"FAIL  ({answer?.ToJsonString()})");
+			}),
+			
+			// A tool that takes a type is not offered a method: 'Pay' is a method of UseOne and no type.
+			new("metadata: a type that is not found is offered types only", async () =>
+			{
+				var answer = await ctx.CallToolJsonAsync("roslyn_get_type_members", new { typeName = "Pay", projectPath = fx.PathOf("app/One/One.csproj") });
+				var near   = Strings(answer?["did_you_mean"]);
+				
+				return ErrorOf(answer) is not null && !near.Any(name => name.EndsWith(".Pay"))
+					? (true, $"PASS  (did_you_mean: {string.Join(", ", near)})")
 					: (false, $"FAIL  ({answer?.ToJsonString()})");
 			}),
 			
@@ -304,6 +399,20 @@ static class MetadataSymbolTests
 					: (false, $"FAIL  (with the framework: {with?.ToJsonString()})");
 			}),
 			
+			// The netstandard2.0 reference assemblies lie under build/netstandard2.0/ref of their
+			// package, not under a lib folder: an assembly there is the framework's all the same.
+			new("roslyn_search_metadata: an assembly of a framework package is the framework wherever it lies in it", async () =>
+			{
+				if(Unbuilt() is { } skip) return skip;
+				
+				var without = await Search(new { pattern = "^ShimThing$", projectPath = solution });
+				var with    = await Search(new { pattern = "^ShimThing$", includeFramework = true, projectPath = solution });
+				
+				return without?["total_matches"]?.GetValue<int>() == 0 && (with?["assemblies"]?[0]?["assembly"]?.GetValue<string>() ?? "").EndsWith("(framework)")
+					? (true, "PASS")
+					: (false, $"FAIL  (without: {without?.ToJsonString()}; with: {with?.ToJsonString()})");
+			}),
+			
 			// The filters, and the pages: a kind, an assembly by wildcard, a namespace; a second page from the token alone.
 			new("roslyn_search_metadata: kind, assembly and namespace narrow the search, and a token gets the next page", async () =>
 			{
@@ -349,13 +458,13 @@ static class MetadataSymbolTests
 	}
 	
 	/// <summary>
-	///     Compiles <see cref="Library"/> into <paramref name="directory"/> as <c>Fake.Gateway.dll</c>
-	///     with its documentation file, against the reference assemblies of the SDK the harness runs
+	///     Compiles <paramref name="source"/> into <paramref name="directory"/> as the assembly
+	///     <paramref name="name"/> with its documentation file, against the reference assemblies of the SDK the harness runs
 	///     on: a library compiled against the runtime's own assemblies would name types the
 	///     projects that reference it cannot resolve. Returns why it could not, or
 	///     <see langword="null"/>.
 	/// </summary>
-	static string? BuildLibrary(string directory)
+	static string? BuildLibrary(string directory, string name, string source)
 	{
 		// <dotnet>/shared/Microsoft.NETCore.App/<version>/System.Private.CoreLib.dll → <dotnet>/packs/Microsoft.NETCore.App.Ref/<version>/ref/net10.0
 		var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location);
@@ -373,15 +482,15 @@ static class MetadataSymbolTests
 			return $"no net10.0 reference assemblies under {packs ?? "the runtime's directory"}";
 		
 		var compilation = CSharpCompilation.Create(
-			"Fake.Gateway",
-			[CSharpSyntaxTree.ParseText("[assembly: System.Reflection.AssemblyVersion(\"2.0.0.0\")]\n" + Library, new CSharpParseOptions(documentationMode: DocumentationMode.Parse))],
+			name,
+			[CSharpSyntaxTree.ParseText("[assembly: System.Reflection.AssemblyVersion(\"2.0.0.0\")]\n" + source, new CSharpParseOptions(documentationMode: DocumentationMode.Parse))],
 			Directory.EnumerateFiles(reference, "*.dll").Select(file => MetadataReference.CreateFromFile(file)),
 			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 		
 		Directory.CreateDirectory(directory);
 		
-		using var assembly      = File.Create(Path.Combine(directory, "Fake.Gateway.dll"));
-		using var documentation = File.Create(Path.Combine(directory, "Fake.Gateway.xml"));
+		using var assembly      = File.Create(Path.Combine(directory, name + ".dll"));
+		using var documentation = File.Create(Path.Combine(directory, name + ".xml"));
 		
 		var emitted = compilation.Emit(assembly, xmlDocumentationStream: documentation);
 		
