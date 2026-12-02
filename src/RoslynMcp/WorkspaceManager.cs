@@ -588,8 +588,12 @@ internal sealed partial class WorkspaceManager : IDisposable
 	///     project files and its assets file as they are on disk now; empty where nothing can be said. Not part
 	///     of <see cref="WorkspaceHealth"/>: it is asked only by an answer that has errors to explain.
 	/// </summary>
-	internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary)
-		=> WorkspaceInstance.DeclaredNotRestored(project, boundary);
+	internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
+		=> WorkspaceInstance.DeclaredNotRestored(project, boundary, configuration);
+	
+	/// <summary>The configuration and properties the workspace serving this path is evaluated under (#603).</summary>
+	public BuildSettings GetBuildSettings(string resolvedProjectPath)
+		=> GetOrLoadInstance(resolvedProjectPath).Settings;
 	
 	/// <summary>UTC time of the last disk-sync event for the workspace serving this path.</summary>
 	public DateTime GetLastSyncedUtc(string resolvedProjectPath)
@@ -940,14 +944,14 @@ internal sealed partial class WorkspaceManager : IDisposable
 	///     has live, which is how many watcher instances the server takes from the system, and the
 	///     roots that are not watched. Read from the cache without loading anything.
 	/// </summary>
-	public (string Root, WatchStatus? Status, ProjectKey[] NotRestored)[] DescribeWatching()
+	public (string Root, WatchStatus? Status, ProjectKey[] NotRestored, BuildSettings Settings)[] DescribeWatching()
 	{
 		WorkspaceInstance[] held;
 		
 		lock(cacheLock)
 			held = [..cache.Values.Select(entry => entry.Instance)];
 		
-		return [..held.Select(instance => (instance.Watching.Root, instance.Watching.Status, instance.Health.ProjectsNotRestored))];
+		return [..held.Select(instance => (instance.Watching.Root, instance.Watching.Status, instance.Health.ProjectsNotRestored, instance.Settings))];
 	}
 	
 	/// <summary>

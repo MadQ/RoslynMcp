@@ -133,7 +133,7 @@ internal static class LoadErrors
 	///     The projects among <paramref name="projects"/> that declare packages their restore does not
 	///     hold (<see cref="WorkspaceManager.DeclaredNotRestored"/>), each project file once.
 	/// </summary>
-	public static Stale[] StaleRestores(IEnumerable<Project?> projects, SecurityBoundary boundary)
+	public static Stale[] StaleRestores(IEnumerable<Project?> projects, SecurityBoundary boundary, string configuration)
 	{
 		var stale = new List<Stale>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
@@ -146,7 +146,7 @@ internal static class LoadErrors
 			if(seen.Count > ProjectsAsked)
 				break;
 			
-			if(WorkspaceManager.DeclaredNotRestored(project, boundary) is { Length: > 0 } packages)
+			if(WorkspaceManager.DeclaredNotRestored(project, boundary, configuration) is { Length: > 0 } packages)
 				stale.Add(new(Path.GetFileNameWithoutExtension(file), file, packages));
 		}
 		
@@ -181,7 +181,8 @@ internal static class LoadErrors
 		=> (flood ? "These errors are most likely not the code's: " : "The errors for types and namespaces that were not found may not be the code's: ")
 			+ $"the restore lacks packages the project files declare, on {Describe(stale)}. No target of project.assets.json lists them, "
 			+ "as after a restore under another configuration, or before the packages were added. "
-			+ "roslyn_restore_packages restores them and reloads the workspace."
+			+ "roslyn_restore_packages restores them, under the configuration the workspace is loaded in, and reloads the workspace. "
+			+ $"Where the solution is meant to be used under another configuration, that is the configuration setting ('configuration' in {ProjectConfig.FileName}, or --configuration), which takes effect with roslyn_reload."
 	;
 	
 	/// <summary>

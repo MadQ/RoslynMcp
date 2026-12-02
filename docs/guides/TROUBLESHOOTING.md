@@ -200,12 +200,19 @@ restored with `-p:Configuration=LocalRefs`), or before the packages were added. 
 an assets file and every reference it lists, so nothing about the load is wrong; the assets file
 is. The server reads the declared packages off the project files' text and counts only what the
 text settles: a package under no condition, under a plain `==` on a target framework the project
-was restored for, or under a plain comparison of the configuration, which it judges for `Debug`.
+was restored for, or under a plain comparison of the configuration, which it judges for the
+session's configuration (`Debug` when none is set).
 A package under any other condition, in a file behind a conditional import, or removed again by a
 `Remove` is not claimed, and the diagnostics are then listed whole.
 
-**Fix:** `roslyn_restore_packages`, which restores under the default configuration and reloads
-the workspace. To see the counted errors of one file, pass `filePath`. If the claim is wrong for
+**Fix:** decide which configuration the session is to work under. For the default one,
+`roslyn_restore_packages` restores under it and reloads the workspace. For the other one, tell
+the server: `--configuration LocalRefs` on its command line, `ROSLYNMCP_CONFIGURATION`, or
+`"configuration": "LocalRefs"` in `.madq_roslynmcp.json`, and then `roslyn_reload`. Every load,
+restore and build is then made under it, `roslyn_info` names it for each workspace
+(`loaded_under`), and the server judges a package's configuration condition for it. A property
+the projects switch on instead (`-p:UseLocalRefs=true`) is `--property UseLocalRefs=true`, or
+`"properties"` in the config file. To see the counted errors of one file, pass `filePath`. If the claim is wrong for
 your project, `roslyn_build_project` with `forceBuild: true` runs the build all the same.
 
 ### A type from a package is "not found", but the project builds fine

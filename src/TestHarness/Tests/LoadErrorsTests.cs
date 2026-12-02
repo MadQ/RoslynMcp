@@ -442,7 +442,7 @@ static class LoadErrorsTests
 	
 	// Restores a fixture outside the server, before its first load, as Partial References does.
 	// Null when it worked, else why not.
-	static async Task<string?> RestoreAsync(string csproj, params string[] more)
+	internal static async Task<string?> RestoreAsync(string csproj, params string[] more)
 	{
 		try {
 			

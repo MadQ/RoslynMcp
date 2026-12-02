@@ -241,8 +241,8 @@ internal sealed partial class WorkspaceManager
 		///     <see cref="ReferenceCheck.DeclaredNotRestored"/> for the configuration a workspace is loaded in:
 		///     neither load passes MSBuild a configuration, so a project is evaluated under its default, Debug.
 		/// </summary>
-		internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary)
-			=> ReferenceCheck.DeclaredNotRestored(project, boundary, "Debug");
+		internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
+			=> ReferenceCheck.DeclaredNotRestored(project, boundary, configuration);
 		
 		/// <summary>
 		///     The assets file of <paramref name="project"/>, and whether the places it belongs in could be
@@ -567,12 +567,12 @@ internal sealed partial class WorkspaceManager
 		///     load timeout starts once the gate is held, so time spent queued is not held against the load.
 		///     <paramref name="abandon"/> gives up a wait for the gate (see <see cref="EnterMSBuildGate"/>).
 		/// </summary>
-		static Workspace LoadSolution(string solutionPath, FileLogger? log, ConcurrentQueue<string> warnings, CancellationToken abandon)
+		static Workspace LoadSolution(string solutionPath, BuildSettings settings, FileLogger? log, ConcurrentQueue<string> warnings, CancellationToken abandon)
 		{
 			EnterMSBuildGate(solutionPath, log, abandon);
 			
 			try {
-				return LoadSolutionUngated(solutionPath, log, warnings);
+				return LoadSolutionUngated(solutionPath, settings, log, warnings);
 			}
 			finally {
 				MSBuildGate.Release();
@@ -584,12 +584,12 @@ internal sealed partial class WorkspaceManager
 		///     load timeout starts once the gate is held, so time spent queued is not held against the load.
 		///     <paramref name="abandon"/> gives up a wait for the gate (see <see cref="EnterMSBuildGate"/>).
 		/// </summary>
-		static (Workspace workspace, ProjectId projectId) LoadMSBuildWorkspace(string csprojPath, FileLogger? log, ConcurrentQueue<string> warnings, CancellationToken abandon)
+		static (Workspace workspace, ProjectId projectId) LoadMSBuildWorkspace(string csprojPath, BuildSettings settings, FileLogger? log, ConcurrentQueue<string> warnings, CancellationToken abandon)
 		{
 			EnterMSBuildGate(csprojPath, log, abandon);
 			
 			try {
-				return LoadMSBuildWorkspaceUngated(csprojPath, log, warnings);
+				return LoadMSBuildWorkspaceUngated(csprojPath, settings, log, warnings);
 			}
 			finally {
 				MSBuildGate.Release();
@@ -617,11 +617,11 @@ internal sealed partial class WorkspaceManager
 		}
 		
 		/// <summary>The load of <see cref="LoadSolution"/>, without the gate; call that instead.</summary>
-		static Workspace LoadSolutionUngated(string solutionPath, FileLogger? log, ConcurrentQueue<string> warnings)
+		static Workspace LoadSolutionUngated(string solutionPath, BuildSettings settings, FileLogger? log, ConcurrentQueue<string> warnings)
 		{
 			using var loadCts = CreateLoadTimeoutCts();
 			
-			var msbuildWorkspace = MSBuildWorkspace.Create(MefComposition.HostServices);
+			var msbuildWorkspace = MSBuildWorkspace.Create(settings.GlobalProperties(), MefComposition.HostServices);
 			MefComposition.LogOnce(log);
 			msbuildWorkspace.RegisterWorkspaceFailedHandler(e =>
 			{
@@ -699,11 +699,11 @@ internal sealed partial class WorkspaceManager
 		}
 		
 		/// <summary>The load of <see cref="LoadMSBuildWorkspace"/>, without the gate; call that instead.</summary>
-		static (Workspace workspace, ProjectId projectId) LoadMSBuildWorkspaceUngated(string csprojPath, FileLogger? log, ConcurrentQueue<string> warnings)
+		static (Workspace workspace, ProjectId projectId) LoadMSBuildWorkspaceUngated(string csprojPath, BuildSettings settings, FileLogger? log, ConcurrentQueue<string> warnings)
 		{
 			using var loadCts = CreateLoadTimeoutCts();
 			
-			var msbuildWorkspace = MSBuildWorkspace.Create(MefComposition.HostServices);
+			var msbuildWorkspace = MSBuildWorkspace.Create(settings.GlobalProperties(), MefComposition.HostServices);
 			MefComposition.LogOnce(log);
 			
 			msbuildWorkspace.RegisterWorkspaceFailedHandler(e =>

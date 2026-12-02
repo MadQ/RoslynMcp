@@ -285,7 +285,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		if(!unhealthy && ofTheCodes.Length > 0 && TryResolveFileContext(projectPath, out _, out var boundary, out _))
 			stale = LoadErrors.StaleRestores(
 				targets.Where(target => ofTheCodes.Any(d => d.Location.SourceTree is { } tree && target.Compilation.ContainsSyntaxTree(tree))).Select(target => target.Project),
-				boundary);
+				boundary, BuildSettingsOf(projectPath).Configuration ?? "Debug");
 		
 		if(unhealthy) {
 			

@@ -236,6 +236,41 @@ internal class SetupProjectCommand : CliCommand
 				break;
 		}
 		
+		// The configuration the workspace is loaded, restored and built under (#603). Dropped from
+		// an existing file when the server would refuse it.
+		var currentConfiguration = root["configuration"] is JsonValue configurationNode
+			&& configurationNode.TryGetValue<string>(out var existingConfiguration)
+			&& BuildSettings.InvalidConfiguration(existingConfiguration) is null
+			? existingConfiguration
+			: "";
+		
+		var configuration = currentConfiguration;
+		
+		// An AdhocWorkspace evaluates no project, so there is nothing a configuration would apply to.
+		if(workspace != "adhoc") {
+			
+			var currentConfigurationLabel = currentConfiguration.Length > 0 ? currentConfiguration : "none";
+			
+			Console.WriteLine();
+			Console.WriteLine("  The configuration the server loads, restores and builds this repo under. Set it when");
+			Console.WriteLine("  the solution is worked on in another configuration than Debug (one whose package or");
+			Console.WriteLine("  project references differ). Enter keeps the current value; 'none' clears it.");
+			Console.Write($"  Configuration [{currentConfigurationLabel}]: ");
+			
+			var configurationAnswer = Console.ReadLine()?.Trim() ?? "";
+			
+			if(configurationAnswer.Equals("none", StringComparison.OrdinalIgnoreCase))
+				configuration = "";
+			
+			else if(configurationAnswer.Length > 0) {
+				
+				if(BuildSettings.InvalidConfiguration(configurationAnswer) is { } notAName)
+					Console.WriteLine($"    '{configurationAnswer}' is not used ({notAName}) — keeping '{currentConfigurationLabel}'.");
+				else
+					configuration = configurationAnswer;
+			}
+		}
+		
 		// Only offer the Visual Studio version pin where it can matter: VS-mode loads, or a pin
 		// already committed that the user may want to change or clear.
 		var vsVersion = currentVsVersion;
@@ -323,7 +358,7 @@ internal class SetupProjectCommand : CliCommand
 		}
 		
 		var codeActionsDefault = codeActions && projectProviders && packages.Length == 0;
-		var nothingChosen      = !elicit && workspace == "auto" && vsVersion.Length == 0 && codeActionsDefault;
+		var nothingChosen      = !elicit && workspace == "auto" && vsVersion.Length == 0 && configuration.Length == 0 && codeActionsDefault;
 		
 		// Nothing meaningful chosen and nothing to preserve — don't create the file at all.
 		if(!exists && nothingChosen) {
@@ -362,6 +397,12 @@ internal class SetupProjectCommand : CliCommand
 			root.Remove("vsVersion");
 		else
 			root["vsVersion"] = vsVersion;
+		
+		// Left as it is where it was not asked about (an adhoc workspace) and not changed.
+		if(configuration.Length == 0 && currentConfiguration.Length > 0)
+			root.Remove("configuration");
+		else if(configuration.Length > 0)
+			root["configuration"] = configuration;
 		
 		// codeActions: only what differs from the defaults, so a file with none stays small. Path
 		// entries and keys this wizard does not ask about (deny, builtIn) are preserved.

@@ -296,11 +296,24 @@ internal sealed partial class WorkspaceManager
 		public static WorkspaceInstance ForProject(string csprojPath, FileLogger logger)	=> new(csprojPath, LoadMode.Project, logger);
 		public static WorkspaceInstance ForDirectory(string dir, FileLogger logger)			=> new(dir, LoadMode.Adhoc, logger);
 		
+		/// <summary>
+		///     The configuration and properties this workspace is evaluated under (#603), settled
+		///     here and used by every load and reload of the instance: a reload under another
+		///     configuration than the first load's would be weighed against it as a worse or better
+		///     load of the same thing. <see cref="BuildSettings.None"/> for an AdhocWorkspace, which
+		///     evaluates nothing.
+		/// </summary>
+		public BuildSettings Settings { get; }
+		
 		private WorkspaceInstance(string path, LoadMode mode, FileLogger logger)
 		{
 			loadPath    = path;
 			loadMode    = mode;
 			this.logger = logger;
+			Settings    = mode is LoadMode.Adhoc ? BuildSettings.None : BuildSettings.For(path, logger);
+			
+			if(!Settings.IsNone)
+				logger.LogInfo("Load", $"Evaluated under {Settings.Describe()}: {path}");
 			
 			switch(mode) {
 				
@@ -314,7 +327,7 @@ internal sealed partial class WorkspaceManager
 					
 					logger.LogInfo("Load", $"Loading solution: {path}");
 					var slnSw = System.Diagnostics.Stopwatch.StartNew();
-					workspace = LoadSolution(path, logger, loadWarnings, CancellationToken.None);
+					workspace = LoadSolution(path, Settings, logger, loadWarnings, CancellationToken.None);
 					
 					// Contended design-time builds can silently drop a project's references, or fail on a
 					// project file and leave its options at defaults — results would be wrong, not
@@ -327,7 +340,7 @@ internal sealed partial class WorkspaceManager
 						logger.LogInfo("Load", $"Unhealthy load ({UnhealthyReason(workspace, slnFindings)}) — reloading once");
 						workspace.Dispose();
 						loadWarnings.Clear();
-						workspace   = LoadSolution(path, logger, loadWarnings, CancellationToken.None);
+						workspace   = LoadSolution(path, Settings, logger, loadWarnings, CancellationToken.None);
 						slnFindings = FindingsOf(workspace);
 					}
 					
@@ -364,7 +377,7 @@ internal sealed partial class WorkspaceManager
 					logger.LogInfo("Load", $"Loading project: {path}");
 					var projSw = System.Diagnostics.Stopwatch.StartNew();
 					
-					var (msbuildWs, projectId) = LoadMSBuildWorkspace(path, logger, loadWarnings, CancellationToken.None);
+					var (msbuildWs, projectId) = LoadMSBuildWorkspace(path, Settings, logger, loadWarnings, CancellationToken.None);
 					
 					var projFindings = FindingsOf(msbuildWs);
 					
@@ -373,7 +386,7 @@ internal sealed partial class WorkspaceManager
 						logger.LogInfo("Load", $"Unhealthy load ({UnhealthyReason(msbuildWs, projFindings)}) — reloading once");
 						msbuildWs.Dispose();
 						loadWarnings.Clear();
-						(msbuildWs, projectId) = LoadMSBuildWorkspace(path, logger, loadWarnings, CancellationToken.None);
+						(msbuildWs, projectId) = LoadMSBuildWorkspace(path, Settings, logger, loadWarnings, CancellationToken.None);
 						projFindings           = FindingsOf(msbuildWs);
 					}
 					

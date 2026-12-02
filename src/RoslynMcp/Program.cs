@@ -84,6 +84,12 @@ static int PrintHelp()
               --ignore       <name>   Extra directory name to stay out of when listing,
                                       resolving, and watching files (repeatable). Always
                                       skipped: node_modules, .git, .vs, packages.
+              --configuration <name>  The configuration every workspace is loaded, restored and
+                                      built under (Debug, Release, one of the solution's own).
+                                      Default: MSBuild's, which is Debug.
+              --property <Name=Value> An MSBuild global property for every workspace load and
+                                      dotnet command (repeatable). Not Configuration or
+                                      TargetFramework.
           -p, --preload      <path>   Pre-warm workspace on startup (repeatable)
               --log-path     <path>   Log file base path (empty string = disable logging)
               --msbuild-path <path>   Override MSBuild installation path — a dotnet SDK
@@ -115,6 +121,9 @@ static int PrintHelp()
           ROSLYNMCP_ROOT                  Default workspace root (same as --root)
           ROSLYNMCP_WORKSPACE             Workspace mode (same as --workspace)
           ROSLYNMCP_IGNORE                Extra directory names to skip, comma-separated (same as --ignore)
+          ROSLYNMCP_CONFIGURATION         Configuration of every workspace (same as --configuration)
+          ROSLYNMCP_PROPERTIES            MSBuild global properties, Name=Value separated by semicolons
+                                          (same as --property)
           ROSLYNMCP_LOG_PATH              Log file base path (same as --log-path)
           ROSLYNMCP_MSBUILD_PATH          MSBuild installation path (same as --msbuild-path)
           ROSLYNMCP_VS_VERSION            Visual Studio version pin (same as --vs-version)
@@ -138,7 +147,8 @@ static int PrintHelp()
           A committed .madq_roslynmcp.json at the repo root (written by 'setup-project')
           can set elicit, workspace, vsVersion, solution (which of several solutions
           beside it is the default workspace), ignore (directory names and paths
-          to skip, with '!' exceptions), and codeActions per project. Explicit
+          to skip, with '!' exceptions), configuration and properties (what the
+          workspace is loaded, restored and built under), and codeActions per project. Explicit
           settings always win: CLI arg > env var > project file > user file >
           built-in default.
 

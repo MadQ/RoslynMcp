@@ -81,7 +81,7 @@ internal static partial class ProjectEvaluation
 	///     tell from one set to nothing. Takes the MSBuild gate, as every <c>dotnet</c> run does.
 	/// </summary>
 	public static async Task<Evaluated> EvaluateAsync(
-		string projectFile, IReadOnlyCollection<string> names, string? configuration, string? targetFramework,
+		string projectFile, IReadOnlyCollection<string> names, string? configuration, string? targetFramework, BuildSettings settings,
 		Action<string> record, CancellationToken cancellationToken)
 	{
 		// The project's own directory: dotnet picks the SDK by the global.json above where it is
@@ -92,8 +92,9 @@ internal static partial class ProjectEvaluation
 		
 		args.AddRange(names.Select(name => $"-getProperty:{name}"));
 		
-		if(configuration is not null)
-			args.Add($"-p:Configuration={configuration}");
+		// The workspace's own configuration and properties (#603), with the configuration this
+		// call names in place of the workspace's where it names one.
+		args.AddRange(settings.Arguments(configuration ?? settings.Configuration));
 		
 		if(targetFramework is not null)
 			args.Add($"-p:TargetFramework={targetFramework}");
@@ -277,20 +278,25 @@ internal static partial class ProjectEvaluation
 	///     XML is left out.
 	/// </summary>
 	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary)
-		=> AuthoredFiles(projectFile, boundary, _ => true, out _)
+		=> AuthoredFiles(projectFile, boundary, _ => true, out _, out _)
 	;
 	
 	/// <summary>
-	///     <see cref="AuthoredFiles(string, SecurityBoundary)"/> without the files reached only through an
-	///     <c>Import</c> element that <paramref name="follows"/> turns down (#603): a reader that claims
-	///     what the files declare must not take a file a condition on its import keeps out. Such a
-	///     reader must also know when the list is short of a file that is there:
-	///     <paramref name="whole"/> is false when one could not be read or was not XML, or when the
-	///     walk stopped at its limit of files.
+	///     <see cref="AuthoredFiles(string, SecurityBoundary)"/>, saying which of the files are reached
+	///     without an <c>Import</c> element that <paramref name="follows"/> turns down (#603,
+	///     <paramref name="followed"/>): a reader that claims what the files declare must not take a
+	///     file a condition on its import keeps out, while what a file takes away again counts
+	///     wherever it is. One walk for both, since each reads every file. Such a reader must also
+	///     know when the list is short of a file that is there: <paramref name="whole"/> is false
+	///     when one could not be read or was not XML, or when the walk stopped at its limit of files.
 	/// </summary>
-	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows, out bool whole)
+	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows, out HashSet<string> followed, out bool whole)
 	{
 		whole = true;
+		
+		// The imports that were not turned down, from the file that has them to the file they name.
+		var taken = new List<(string From, string To)>();
+		var roots = new List<string> { projectFile };
 		
 		var files = new List<(string Path, XDocument Document)>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
@@ -300,8 +306,11 @@ internal static partial class ProjectEvaluation
 		
 		// Read below only when the boundary allows it: one above the workspace root is a file the
 		// boundary trusts by itself (#568), since the build reads it wherever it is.
-		foreach(var above in DirectoryFilesAbove([projectFile]))
+		foreach(var above in DirectoryFilesAbove([projectFile])) {
+			
 			queue.Enqueue(above);
+			roots.Add(above);
+		}
 		
 		while(queue.Count > 0 && files.Count < MaxFiles) {
 			
@@ -328,7 +337,7 @@ internal static partial class ProjectEvaluation
 			foreach(var import in document.Descendants().Where(element => element.Name.LocalName == "Import")) {
 				
 				// An import from an SDK names a file of the SDK's, not one beside this file.
-				if(import.Attribute("Sdk") is not null || ((string?) import.Attribute("Project"))?.Trim() is not { Length: > 0 } project || !follows(import))
+				if(import.Attribute("Sdk") is not null || ((string?) import.Attribute("Project"))?.Trim() is not { Length: > 0 } project)
 					continue;
 				
 				project = project
@@ -345,8 +354,13 @@ internal static partial class ProjectEvaluation
 					var target = Path.GetFullPath(project.Replace('\\', Path.DirectorySeparatorChar), directory);
 					
 					// The boundary first: a path the text names can be anywhere, a share included.
-					if(boundary.IsPathAllowed(target) && File.Exists(target))
+					if(boundary.IsPathAllowed(target) && File.Exists(target)) {
+						
 						queue.Enqueue(target);
+						
+						if(follows(import))
+							taken.Add((path, target));
+					}
 				}
 				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) { }
 			}
@@ -355,6 +369,17 @@ internal static partial class ProjectEvaluation
 		// Stopped at the limit with files still to read.
 		if(queue.Any(path => !seen.Contains(path)))
 			whole = false;
+		
+		// From the project file and the files taken by their name, along the imports not turned
+		// down: a file two imports name is followed when either of them is.
+		followed = new(SecurityBoundary.PathComparer);
+		
+		var next = new Stack<string>(roots);
+		
+		while(next.TryPop(out var from))
+			if(followed.Add(from))
+				foreach(var (_, to) in taken.Where(import => SecurityBoundary.PathComparer.Equals(import.From, from)))
+					next.Push(to);
 		
 		return files;
 	}

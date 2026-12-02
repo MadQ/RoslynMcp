@@ -227,7 +227,7 @@ internal sealed class BuildTool : RoslynMcpTool
 					
 					stale = LoadErrors.StaleRestores(
 						targets.Where(target => target.Compilation.SyntaxTrees.Any(tree => files.Contains(tree.FilePath))).Select(target => target.Project),
-						trusted);
+						trusted, BuildSettingsOf(projectPath).Configuration ?? "Debug");
 				}
 				
 				// Counted where the stale restore and the shape of the errors agree, as
@@ -292,6 +292,12 @@ internal sealed class BuildTool : RoslynMcpTool
 		if(buildTargets.Length > 1 || buildTargets[0] != buildTarget)
 			scope.Record($"{buildTargets.Length} project(s) target {targetFramework}");
 		
+		// A target outside the workspace has no load to agree with, and asking would load one.
+		var settings = outsideWorkspace ? BuildSettings.None : BuildSettingsOf(projectPath);
+		
+		if(!settings.IsNone)
+			scope.Record(settings.Describe());
+		
 		var output   = "";
 		var elapsed  = TimeSpan.Zero;
 		var exitCode = 0;
@@ -303,7 +309,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			foreach(var target in buildTargets) {
 				
-				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework), rootPath, scope, cancellationToken);
+				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings), rootPath, scope, cancellationToken);
 				
 				output  += text;
 				elapsed += took;
@@ -420,7 +426,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		}
 	}
 	
-	static string[] BuildArgs(string csprojPath, string? tfm)
+	static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings)
 	{
 		// --no-restore: restore is separate; /v:quiet: only errors/warnings + summary line.
 		// -tl:off: disable terminal logger — it activates even with redirected output in some
@@ -433,6 +439,9 @@ internal sealed class BuildTool : RoslynMcpTool
 			args.Add("-f");
 			args.Add(tfm);
 		}
+		
+		// Built as the workspace is loaded (#603).
+		args.AddRange(settings.Arguments(settings.Configuration));
 		
 		return [.. args];
 	}

@@ -291,6 +291,22 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			return null;
 		}
 	}
+	
+	/// <summary>
+	///     The configuration and properties the workspace serving <paramref name="projectPath"/> is
+	///     evaluated under (#603), for a <c>dotnet</c> command that is to see the project as the load
+	///     did. Never throws, as <see cref="TryGetHealth"/> does not: where the workspace cannot be
+	///     had, the command runs as it did before there were settings.
+	/// </summary>
+	protected BuildSettings BuildSettingsOf(string projectPath)
+	{
+		try {
+			return workspace.GetBuildSettings(projectPath);
+		}
+		catch {
+			return BuildSettings.None;
+		}
+	}
 
 	/// <summary>
 	///     Tries to resolve a project path and get the compilation. Returns structured errors on failure.

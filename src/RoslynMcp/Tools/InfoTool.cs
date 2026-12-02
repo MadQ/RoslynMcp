@@ -21,7 +21,8 @@ internal sealed class InfoTool : RoslynMcpTool
 		"Returns server metadata: version (with the build's commit hash), process ID, uptime, and MSBuild discovery method; the default workspace " +
 		"(default_workspace: the solution or project an omitted projectPath stands for, or why there is none, and which setting " +
 		"chose its root; for a root that holds several solutions below it, solutions lists them and which are loaded: a call " +
-		"then lands in the solution above the file it names); and the code-action " +
+		"then lands in the solution above the file it names); the workspaces held (workspaces: file watching, projects never restored, " +
+		"and loaded_under, the configuration and MSBuild properties a workspace was loaded under when the session set any); and the code-action " +
 		"provider sources loaded so far (built-in, bundled, the projects' analyzer references, configured entries) with what " +
 		"each yielded and any load problems — the place to look when a configured refactoring or fix provider does not show up. " +
 		"Analyzer references that loaded without a problem and hold no refactoring or fix are only counted " +
@@ -69,10 +70,11 @@ internal sealed class InfoTool : RoslynMcpTool
 			held.Status?.Live ?? 0,
 			held.Status is { Unwatched: { Length: > 0 } unwatched } ? [..unwatched.Select(root => new WatchRootProblemInfo(root.Path, root.Reason))] : null,
 			held.Status is { Degraded: { Length: > 0 } degraded } ? [..degraded.Select(root => new WatchRootProblemInfo(root.Path, root.Reason))] : null,
-			held.NotRestored is { Length: > 0 } notRestored ? [..notRestored.Select(project => project.Name).Distinct()] : null))];
+			held.NotRestored is { Length: > 0 } notRestored ? [..notRestored.Select(project => project.Name).Distinct()] : null) { LoadedUnder = BuildSettingsInfo.From(held.Settings) })];
 		
 		return scope.Outcome("info", new InfoResult(version, pid, uptime, msbuild, FilePruner.GetPruneErrors(), marker, codeActions, workspace.DescribeDefaultWorkspace()) {
-			Workspaces = watching.Length > 0 ? watching : null
+			Workspaces    = watching.Length > 0 ? watching : null,
+			BuildSettings = BuildSettingsInfo.From(new(ServerArgs.Current.Configuration, ServerArgs.Current.ConfigurationSource, ServerArgs.Current.Properties, ServerArgs.Current.PropertiesSource))
 		});
 	}
 	

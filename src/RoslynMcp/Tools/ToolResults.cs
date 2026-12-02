@@ -638,6 +638,10 @@ internal sealed record ProjectInfoResult(
 	[JsonPropertyName("evaluated_for")]
 	public EvaluatedForInfo? EvaluatedFor { get; init; }
 	
+	/// <summary>The configuration and properties the workspace was loaded under (#603); absent for the defaults.</summary>
+	[JsonPropertyName("loaded_under")]
+	public BuildSettingsInfo? LoadedUnder { get; init; }
+	
 	/// <summary>Why nothing was evaluated, where an evaluation was asked for or belongs to the answer.</summary>
 	[JsonPropertyName("evaluation_unavailable")]
 	public string? EvaluationUnavailable { get; init; }
@@ -1344,6 +1348,14 @@ internal sealed record InfoResult(
 	/// </summary>
 	[JsonPropertyName("workspaces")]
 	public WorkspaceWatchInfo[]? Workspaces { get; init; }
+	
+	/// <summary>
+	///     The configuration and properties the command line or the environment set for every
+	///     workspace (#603); absent when neither set any. What a project's own config file sets is
+	///     said per workspace, in <c>loaded_under</c>.
+	/// </summary>
+	[JsonPropertyName("build_settings")]
+	public BuildSettingsInfo? BuildSettings { get; init; }
 }
 
 /// <summary>
@@ -1356,7 +1368,32 @@ internal sealed record WorkspaceWatchInfo(
 	[property: JsonPropertyName("unwatched_roots")] WatchRootProblemInfo[]? UnwatchedRoots,
 	[property: JsonPropertyName("degraded_roots")]  WatchRootProblemInfo[]? DegradedRoots,
 	[property: JsonPropertyName("projects_not_restored")] string[]? ProjectsNotRestored = null
-);
+)
+{
+	/// <summary>The configuration and properties the workspace was loaded under (#603); absent for the defaults.</summary>
+	[JsonPropertyName("loaded_under")]
+	public BuildSettingsInfo? LoadedUnder { get; init; }
+}
+
+/// <summary>
+///     A configuration and global properties as an answer names them (#603), each with the setting it
+///     came from (<c>--configuration</c>, <c>ROSLYNMCP_PROPERTIES</c>, <c>.madq_roslynmcp.json</c>, …).
+/// </summary>
+internal sealed record BuildSettingsInfo(
+	[property: JsonPropertyName("configuration")]        string?                     Configuration,
+	[property: JsonPropertyName("configuration_source")] string?                     ConfigurationSource,
+	[property: JsonPropertyName("properties")]           Dictionary<string, string>? Properties,
+	[property: JsonPropertyName("properties_source")]    string?                     PropertiesSource
+)
+{
+	/// <summary>The settings as an answer names them, or null where none is set.</summary>
+	public static BuildSettingsInfo? From(BuildSettings settings)
+		=> settings.IsNone ? null : new(
+			settings.Configuration,
+			settings.ConfigurationSource,
+			settings.Properties.IsEmpty ? null : settings.Properties.ToDictionary(property => property.Key, property => property.Value),
+			settings.PropertiesSource);
+}
 
 /// <summary>A directory that is not watched, or only in part, with the watcher's own words, as an answer names it.</summary>
 internal sealed record WatchRootProblemInfo(
