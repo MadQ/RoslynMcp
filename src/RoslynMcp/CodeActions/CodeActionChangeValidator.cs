@@ -31,7 +31,7 @@ internal static class CodeActionChangeValidator
 		if(changes.GetAddedProjects().Any() || changes.GetRemovedProjects().Any())
 			throw new UnsupportedCodeActionChangeException("Code actions cannot add or remove projects.");
 		
-		var canonicalRoot = ResolveCanonicalPath(workspaceRoot);
+		var canonicalRoot = ResolveCanonicalPath(workspaceRoot, workspaceRoot);
 		var changed       = 0;
 		var created       = ImmutableArray.CreateBuilder<string>();
 		var deleted       = ImmutableArray.CreateBuilder<string>();
@@ -80,7 +80,7 @@ internal static class CodeActionChangeValidator
 					throw new UnsupportedCodeActionChangeException(
 						"Code actions require every changed document to have a physical file path.");
 				
-				var canonicalFile = ValidateChangedPhysicalTextDocument(baseSolution, oldDocument, newDocument, canonicalRoot, "source file");
+				var canonicalFile = ValidateChangedPhysicalTextDocument(baseSolution, oldDocument, newDocument, canonicalRoot, workspaceRoot, "source file");
 				var oldText       = await oldDocument.GetTextAsync(cancellationToken);
 				
 				if(IsGeneratedFile(canonicalFile, Path.GetRelativePath(canonicalRoot, canonicalFile), oldText))
@@ -99,7 +99,7 @@ internal static class CodeActionChangeValidator
 					throw new UnsupportedCodeActionChangeException(
 						"Code actions require every changed additional document to have a physical file path.");
 				
-				ValidateChangedPhysicalTextDocument(baseSolution, oldDocument, newDocument, canonicalRoot, "additional document");
+				ValidateChangedPhysicalTextDocument(baseSolution, oldDocument, newDocument, canonicalRoot, workspaceRoot, "additional document");
 				changed++;
 			}
 			
@@ -112,7 +112,7 @@ internal static class CodeActionChangeValidator
 					throw new UnsupportedCodeActionChangeException(
 						"Code actions require every changed analyzer config document to have a physical file path.");
 				
-				ValidateChangedPhysicalTextDocument(baseSolution, oldDocument, newDocument, canonicalRoot, "analyzer config document");
+				ValidateChangedPhysicalTextDocument(baseSolution, oldDocument, newDocument, canonicalRoot, workspaceRoot, "analyzer config document");
 				changed++;
 			}
 			
@@ -135,7 +135,7 @@ internal static class CodeActionChangeValidator
 					continue;
 				}
 				
-				var canonicalFile = ResolveCanonicalPath(path);
+				var canonicalFile = ResolveCanonicalPath(path, workspaceRoot);
 				var relativePath  = Path.GetRelativePath(canonicalRoot, canonicalFile);
 				
 				if(!IsContained(canonicalFile, canonicalRoot, relativePath) || !boundary.IsPathAllowed(path))
@@ -180,7 +180,7 @@ internal static class CodeActionChangeValidator
 					throw new UnsupportedCodeActionChangeException(
 						$"Code actions cannot delete linked source file '{path}'.");
 				
-				var canonicalFile = ResolveCanonicalPath(path);
+				var canonicalFile = ResolveCanonicalPath(path, workspaceRoot);
 				var relativePath  = Path.GetRelativePath(canonicalRoot, canonicalFile);
 				
 				if(!IsContained(canonicalFile, canonicalRoot, relativePath))
@@ -208,6 +208,7 @@ internal static class CodeActionChangeValidator
 		TextDocument oldDocument,
 		TextDocument newDocument,
 		string canonicalRoot,
+		string workspaceRoot,
 		string documentKind)
 	{
 		// A rename changes the document's name, or its path, or both: Move type's "Rename file to
@@ -226,7 +227,7 @@ internal static class CodeActionChangeValidator
 			throw new UnsupportedCodeActionChangeException(
 				$"Code actions cannot modify linked {documentKind} '{oldDocument.FilePath}'.");
 		
-		var canonicalFile = ResolveCanonicalPath(oldDocument.FilePath!);
+		var canonicalFile = ResolveCanonicalPath(oldDocument.FilePath!, workspaceRoot);
 		var relativePath  = Path.GetRelativePath(canonicalRoot, canonicalFile);
 		
 		if(!IsContained(canonicalFile, canonicalRoot, relativePath))
@@ -305,36 +306,20 @@ internal static class CodeActionChangeValidator
 		}
 	}
 	
-	static string ResolveCanonicalPath(string path)
+	// The boundary's own walk (#598). The walk this had took a link's final target and went on from
+	// there as text, so a link above that target was never followed: on macOS, where the temp
+	// directory lies below the link /var, a directory link inside the workspace whose target was
+	// written in full led to /var/…, the root resolved to /private/var/…, and every file below that
+	// link was "external". Below the workspace root a link that cannot be read leads nowhere that
+	// can be judged (#570); above it a link is where the user put the workspace.
+	static string ResolveCanonicalPath(string path, string workspaceRoot)
 	{
 		var fullPath = Path.GetFullPath(path);
-		var pathRoot = Path.GetPathRoot(fullPath)
-			?? throw new UnsupportedCodeActionChangeException($"Path '{path}' has no filesystem root.");
-		var current  = pathRoot;
-		var segments = fullPath[pathRoot.Length..].Split(
-			[Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-			StringSplitOptions.RemoveEmptyEntries);
+		var resolved = SecurityBoundary.ResolveLinks(fullPath, Path.GetFullPath(workspaceRoot))
+			?? throw new UnsupportedCodeActionChangeException(
+				$"Code actions cannot change '{path}': a link on the way to it cannot be followed.");
 		
-		foreach(var segment in segments) {
-			
-			current = Path.Combine(current, segment);
-			
-			// A path that does not exist yet (a file about to be created) has no link to follow, and
-			// asking would throw.
-			if(!Directory.Exists(current) && !File.Exists(current))
-				continue;
-			
-			FileSystemInfo info = Directory.Exists(current)
-				? new DirectoryInfo(current)
-				: new FileInfo(current)
-			;
-			var target = info.ResolveLinkTarget(returnFinalTarget: true);
-			
-			if(target is not null)
-				current = target.FullName;
-		}
-		
-		return Path.TrimEndingDirectorySeparator(Path.GetFullPath(current));
+		return Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
 	}
 }
 
