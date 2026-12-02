@@ -329,9 +329,16 @@ static class RepositoryRootTests
 				
 				var alpha = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = variantSource, pattern = "1", replacement = "3", inMember = "Alpha", projectPath = alphaProject });
 				
-				return ErrorOf(alpha) is null && File.ReadAllText(variantSource) is var text && text.Contains("=> 3") && text.Contains("=> 4")
+				if(ErrorOf(alpha) is not null)
+					
+					return (false, $"FAIL  (the member of the first project was not edited: {alpha?.ToJsonString()})");
+				
+				// The second project named by its directory, as an agent may.
+				alpha = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = variantSource, pattern = "4", replacement = "5", inMember = "Beta", projectPath = Path.GetDirectoryName(betaProject) });
+				
+				return ErrorOf(alpha) is null && File.ReadAllText(variantSource) is var text && text.Contains("=> 3") && text.Contains("=> 5")
 					? (true, "PASS  (each member edited through its own project, one batch through both refused)")
-					: (false, $"FAIL  (the member of the first project was not edited: {alpha?.ToJsonString()})");
+					: (false, $"FAIL  (the member was not edited through its project's directory: {alpha?.ToJsonString()})");
 			}),
 		};
 		

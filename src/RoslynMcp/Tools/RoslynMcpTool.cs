@@ -2403,7 +2403,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     <para>
 	///         A file can be a document of several projects of the solution, each with symbols of
 	///         its own (#605). The document of the project the call settled on is the one asked,
-	///         and only where that project has none (a path that names a solution) the first.
+	///         and only where that project has none (a path that names a solution) the first. The
+	///         project is known by its path as written: one named through a link is not, and gets
+	///         the first document's options.
 	///     </para>
 	/// </summary>
 	protected CSharpParseOptions ParseOptionsOf(string projectPath, string fullPath, string physical)
@@ -2426,7 +2428,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 					if(solution.GetDocument(documentId)?.Project is not { ParseOptions: CSharpParseOptions tracked } project)
 						continue;
 
-					if(named is not null && project.FilePath is { } projectFile && SecurityBoundary.PathComparer.Equals(projectFile, named))
+					// Named by its file, or by the directory the file is in.
+					if(named is not null && project.FilePath is { } projectFile
+						&& (SecurityBoundary.PathComparer.Equals(projectFile, named) || SecurityBoundary.PathComparer.Equals(Path.GetDirectoryName(projectFile), Path.TrimEndingDirectorySeparator(named))))
 						return tracked;
 
 					first ??= tracked;
