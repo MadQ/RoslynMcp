@@ -46,7 +46,7 @@ internal sealed partial class WorkspaceManager
 
 			if(loadMode is LoadMode.Solution) {
 
-				var solutionWorkspace = LoadSolution(loadPath, logger, loadWarnings, disposing.Token)
+				var solutionWorkspace = LoadSolution(loadPath, Settings, logger, loadWarnings, disposing.Token)
 				;
 
 				return (
@@ -55,7 +55,7 @@ internal sealed partial class WorkspaceManager
 				);
 			}
 
-			return LoadMSBuildWorkspace(loadPath, logger, loadWarnings, disposing.Token);
+			return LoadMSBuildWorkspace(loadPath, Settings, logger, loadWarnings, disposing.Token);
 		}
 
 		void ReloadIfNeeded()

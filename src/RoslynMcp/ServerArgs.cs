@@ -204,6 +204,28 @@ internal sealed class ServerArgs
     /// <summary>Whether <see cref="IgnoreNames"/> came from a CLI arg or env var, blocking the project file's list.</summary>
     public bool IgnoreSpecified => IgnoreNames.Length > 0;
 
+    /// <summary>
+    ///     The configuration every workspace is loaded and built under (#603). CLI:
+    ///     <c>--configuration &lt;name&gt;</c>. Env: <c>ROSLYNMCP_CONFIGURATION</c>. <c>null</c> when
+    ///     neither gave a valid name; the project file may then fill it in
+    ///     (see <see cref="BuildSettings.For"/>).
+    /// </summary>
+    public string? Configuration { get; }
+
+    /// <summary>Which of the two set <see cref="Configuration"/>; null when neither did.</summary>
+    public string? ConfigurationSource { get; }
+
+    /// <summary>
+    ///     MSBuild global properties for every workspace load and <c>dotnet</c> command (#603). CLI:
+    ///     <c>--property Name=Value</c> (may repeat). Env: <c>ROSLYNMCP_PROPERTIES</c>,
+    ///     <c>Name=Value</c> pairs separated by semicolons. The command line's list wins as a whole.
+    ///     Empty when neither gave a valid property; the project file may then fill it in.
+    /// </summary>
+    public System.Collections.Immutable.ImmutableArray<KeyValuePair<string, string>> Properties { get; }
+
+    /// <summary>Which of the two set <see cref="Properties"/>; null when neither did.</summary>
+    public string? PropertiesSource { get; }
+
     // ── Env var only ─────────────────────────────────────────────────────────
 
     /// <summary>
@@ -268,6 +290,8 @@ internal sealed class ServerArgs
         var     trustProjectProviders = false;
         var     preload       = new List<string>();
         var     ignore        = new List<string>();
+        string? configurationFlag = null;
+        var     propertyFlags = new List<string>();
 		
 		var length = args.Length;
 		
@@ -279,6 +303,23 @@ internal sealed class ServerArgs
             if(!arg.StartsWith('-')) {
 
                 rootPositional ??= arg;
+                continue;
+            }
+
+            // dotnet's own spelling of a property, one token (-p:Name=Value, /p: starts with no
+            // '-' and is a root above): copied from a build's command line it matched no flag, set
+            // nothing in silence, and took the next token, often the root, for its value.
+            if(arg.IndexOf(':') is > 0 and var colon && arg[..colon].ToLowerInvariant() is "-p" or "-property" or "--property" && arg.IndexOf('=', colon) > 0) {
+
+                // The flag to use instead is named only where it would be taken: for the likeliest
+                // token to be copied, -p:Configuration=Release, --property is refused in its turn.
+                var (name, text) = BuildSettings.Split(arg[(colon + 1)..]);
+
+                var instead = "Configuration".Equals(name, StringComparison.OrdinalIgnoreCase) ? $"the configuration is --configuration {text}"
+                    : BuildSettings.InvalidProperty(name, text) is { } refused               ? $"and --property would not take it either: {refused}"
+                    : $"a property is two arguments — --property {name}={text}";
+
+                warnings.Add($"'{arg}' is not used: -p is --preload here; {instead}");
                 continue;
             }
 
@@ -318,6 +359,16 @@ internal sealed class ServerArgs
                 case "--ignore":
                     if(value is not null)
                         ignore.Add(value);
+
+                    break;
+
+                case "--configuration":
+                    configurationFlag = value;
+                    break;
+
+                case "--property":
+                    if(value is not null)
+                        propertyFlags.Add(value);
 
                     break;
 
@@ -383,6 +434,49 @@ internal sealed class ServerArgs
         IgnoreNames = NormalizeIgnoreNames(ignore) is { Length: > 0 } cliIgnore
             ? cliIgnore
             : NormalizeIgnoreNames((Env("ROSLYNMCP_IGNORE") ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+        // Per-value precedence, as for the workspace mode: a source binds only when its value is a
+        // configuration name, so a mistyped --configuration cannot mask the env var.
+        var envConfiguration = Env("ROSLYNMCP_CONFIGURATION");
+
+        if(!string.IsNullOrWhiteSpace(configurationFlag) && BuildSettings.InvalidConfiguration(configurationFlag) is { } badFlag)
+            warnings.Add($"--configuration '{configurationFlag}' is not used: {badFlag} — ignored");
+
+        if(!string.IsNullOrWhiteSpace(envConfiguration) && BuildSettings.InvalidConfiguration(envConfiguration) is { } badEnv)
+            warnings.Add($"ROSLYNMCP_CONFIGURATION='{envConfiguration}' is not used: {badEnv} — ignored");
+
+        (Configuration, ConfigurationSource) =
+            BuildSettings.InvalidConfiguration(configurationFlag) is null ? (configurationFlag, "--configuration")
+            : BuildSettings.InvalidConfiguration(envConfiguration) is null ? (envConfiguration, "ROSLYNMCP_CONFIGURATION")
+            : ((string?) null, (string?) null);
+
+        // The command line's properties beat the env var's as a whole, like the ignore list, and
+        // only when one of them is valid.
+        var cliProperties = BuildSettings.Accept(propertyFlags.Select(BuildSettings.Split), "--property", warnings);
+        var envProperties = BuildSettings.Accept(
+            (Env("ROSLYNMCP_PROPERTIES") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(BuildSettings.Split),
+            "ROSLYNMCP_PROPERTIES", warnings);
+
+        (Properties, PropertiesSource) =
+            !cliProperties.IsEmpty ? (cliProperties, "--property")
+            : !envProperties.IsEmpty ? (envProperties, "ROSLYNMCP_PROPERTIES")
+            : (cliProperties, (string?) null);
+
+        // -p is --preload here and a property for dotnet: "-p Flavor=blue" preloaded a path of that
+        // name and set nothing, in silence. Said for what names no file or directory. The
+        // configuration reads like one too, is refused as one, and is the likeliest to be typed
+        // this way: it is named with the flag that takes it.
+        foreach(var path in preload) {
+
+            if(BuildSettings.Split(path) is not (var name, { } text) || File.Exists(path) || Directory.Exists(path))
+                continue;
+
+            if("Configuration".Equals(name, StringComparison.OrdinalIgnoreCase))
+                warnings.Add($"--preload '{path}' names no file or directory and reads like a configuration — -p is --preload; the configuration is --configuration {text}");
+
+            else if(BuildSettings.InvalidProperty(name, "x") is null)
+                warnings.Add($"--preload '{path}' names no file or directory and reads like a property — -p is --preload; an MSBuild property is --property {path}");
+        }
 
         // Explicit flag beats the positional alias; either beats the env var. Empty means absent —
         // an empty root carries no meaning, same reasoning as MsBuildPath below.

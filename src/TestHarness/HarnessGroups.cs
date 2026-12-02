@@ -68,6 +68,7 @@ static class HarnessGroups
 		AsyncGroup("Metadata Symbols",                     g => MetadataSymbolTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Partial References",                    g => PartialReferenceTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		AsyncGroup("Load Errors",                          g => LoadErrorsTests.BuildAsync(g.Ctx)),
+		AsyncGroup("Build Settings",                       g => BuildSettingsTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Project Evaluation",                    g => ProjectEvaluationTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Pagination Cursor",                         g => PaginationTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Log Fields",                                g => LogFieldTests.Build(g.Ctx, g.LogDir, g.LogGlob)),

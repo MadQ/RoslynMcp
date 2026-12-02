@@ -36,12 +36,19 @@ internal sealed class RestorePackagesTool : RoslynMcpTool
 		// A solution target restores every project in it, not just the first one the workspace lists.
 		var target = ResolvedTargetPath(projectPath, csprojPath);
 		
+		// Restored as the workspace is loaded (#603): a restore under another configuration than the
+		// load's writes an assets file without the packages the load then looks for.
+		var settings = BuildSettingsOf(projectPath);
+		
+		if(!settings.IsNone)
+			scope.Record(settings.Describe());
+		
 		string output;
 		int    exitCode;
 		
 		try {
 			// -tl:off: disable terminal logger for predictable plain-text output.
-			(output, _, exitCode) = await DotnetRunner.RunAsync(["restore", target, "/nologo", "-tl:off"], rootPath, scope.Record, cancellationToken)
+			(output, _, exitCode) = await DotnetRunner.RunAsync(["restore", target, "/nologo", "-tl:off", ..settings.Arguments(settings.Configuration)], rootPath, scope.Record, cancellationToken)
 			;
 		}
 		catch(OperationCanceledException) {
@@ -55,8 +62,8 @@ internal sealed class RestorePackagesTool : RoslynMcpTool
 		
 		var success = exitCode == 0;
 		var message = success
-			? "Packages restored successfully."
-			: $"Restore failed with exit code {exitCode}."
+			? settings.IsNone ? "Packages restored successfully." : $"Packages restored successfully ({settings.Describe()})."
+			: $"Restore failed with exit code {exitCode}." + (settings.SolutionConfigurationHint(output) is { } noSuch ? " " + noSuch : "")
 		;
 		
 		// A project loaded before its restore has no references until it reloads, and nothing else would

@@ -38,7 +38,7 @@ internal sealed class WorkspaceResolver
 		=> manager.DescribeDefaultWorkspace();
 	
 	/// <summary>The file watching of every workspace the server holds (#495), and its projects never restored (#549), without loading one.</summary>
-	public (string Root, WatchStatus? Status, ProjectKey[] NotRestored)[] DescribeWatching()
+	public (string Root, WatchStatus? Status, ProjectKey[] NotRestored, BuildSettings Settings)[] DescribeWatching()
 		=> manager.DescribeWatching();
 	
 	/// <summary>
@@ -108,6 +108,14 @@ internal sealed class WorkspaceResolver
 		var (resolved, _) = ResolveWithKind(projectPath);
 
 		return manager.GetHealth(resolved);
+	}
+	
+	/// <summary>The configuration and properties the workspace of <paramref name="projectPath"/> is evaluated under (#603).</summary>
+	public BuildSettings GetBuildSettings(string projectPath)
+	{
+		var (resolved, _) = ResolveWithKind(projectPath);
+		
+		return manager.GetBuildSettings(resolved);
 	}
 	
 	public DateTime GetLastSyncedUtc(string projectPath)
@@ -295,6 +303,12 @@ internal sealed class WorkspaceResolver
 	/// </summary>
 	public string[] UnloadAll()
 	{
+		// A reload is how a changed configuration or property of the project's file comes to
+		// apply (#603), and a workspace keeps what it is loaded under for good. The cached file
+		// is compared with the disk only once a second, so an edit followed at once by the
+		// reload would give the next load the settings from before the edit.
+		ProjectConfig.Forget();
+		
 		var unloaded = manager.UnloadAll();
 		
 		paginationCache.InvalidateAll();

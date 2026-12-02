@@ -149,7 +149,7 @@ internal sealed partial class WorkspaceManager
 			/// </summary>
 			public static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
 			{
-				if(project.FilePath is not { } projectFile || FindAssetsFile(project).Path is not { } path || AssetsFile.TryRead(path) is not { } assets)
+				if(project.FilePath is not { } projectFile || FindAssetsFile(project).Path is not { } path || AssetsFile.TryReadKept(path) is not { } assets)
 					
 					return [];
 				
@@ -168,24 +168,28 @@ internal sealed partial class WorkspaceManager
 					
 					IEnumerable<System.Xml.Linq.XDocument> own = legacy && boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : [];
 					
-					var (declaredWhole, removedWhole) = (true, true);
+					var whole    = true;
+					var followed = new HashSet<string>(SecurityBoundary.PathComparer);
+					
+					// Every file once, with which of them the text settles are read.
+					List<(string Path, System.Xml.Linq.XDocument Document)> files = legacy ? []
+						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets), out followed, out whole);
+					
+					// A file that is there and was not read (held by an editor mid-save, malformed, past
+					// the walk's limit) may hold the Remove or the condition that says otherwise.
+					if(!whole)
+						
+						return [];
 					
 					// What is declared: only in the files the text settles are read.
-					var references = References(legacy ? own
-						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets), out declaredWhole).Select(file => file.Document));
+					var references = References(legacy ? own : files.Where(file => followed.Contains(file.Path)).Select(file => file.Document));
 					
 					// What is taken out again: in every file, one behind a conditional import included,
 					// and whatever condition the Remove is under. Whether it applies is MSBuild's to
 					// say, and a package it may have removed is not claimed.
 					var removes = Array.FindAll(
-						References(legacy ? own : Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out removedWhole).Select(file => file.Document)),
+						References(legacy ? own : files.Select(file => file.Document)),
 						element => element.Attribute("Remove") is not null);
-					
-					// A file that is there and was not read (held by an editor mid-save, malformed, past
-					// the walk's limit) may hold the Remove or the condition that says otherwise.
-					if(!declaredWhole || !removedWhole)
-						
-						return [];
 					
 					// A Remove that needs evaluating (@(PackageReference), a property, a wildcard) may
 					// take out any of them, so nothing is claimed.
@@ -304,6 +308,52 @@ internal sealed partial class WorkspaceManager
 				
 				/// <summary>The project file the restore that wrote the file was for, where the file says.</summary>
 				public string? ProjectPath { get; private set; }
+				
+				// The files last read for an answer, with what each was when it was read. An answer
+				// that explains errors asks for the same few files call after call, and an assets
+				// file is megabytes of JSON. Not the load's reads: those are every project of a
+				// solution, once.
+				static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Written, long Length, AssetsFile File)> kept = new(SecurityBoundary.PathComparer);
+				
+				const int MaxKept = 32;
+				
+				/// <summary>
+				///     <see cref="TryRead"/>, with the answer kept while the file has the write time and
+				///     the length it had: a restore writes it anew.
+				/// </summary>
+				public static AssetsFile? TryReadKept(string path)
+				{
+					DateTime written;
+					long     length;
+					
+					try {
+						
+						var info = new FileInfo(path);
+						
+						(written, length) = (info.LastWriteTimeUtc, info.Length);
+					}
+					catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+						
+						return null;
+					}
+					
+					if(kept.TryGetValue(path, out var held) && held.Written == written && held.Length == length)
+						
+						return held.File;
+					
+					if(TryRead(path) is not { } file)
+						
+						return null;
+					
+					// Emptied whole at the limit: which entry was asked for last is not worth tracking
+					// for a cache that a solution's few short projects fill.
+					if(kept.Count >= MaxKept)
+						kept.Clear();
+					
+					kept[path] = (written, length, file);
+					
+					return file;
+				}
 				
 				/// <summary>
 				///     The file, or null when it cannot be read or is not what an assets file looks

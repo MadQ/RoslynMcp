@@ -181,6 +181,12 @@ sealed class HarnessRun(string[] args, HarnessSelection selection)
 		// their environment from and FileRewriteTests reads the location from.
 		Environment.SetEnvironmentVariable("ROSLYNMCP_BACKUP_PATH", Path.Combine(TestFixtures.TempRoot, $"backups.{Guid.NewGuid():N}"));
 		
+		// A configuration or properties of the developer's own shell (#603) would be those of every
+		// server of the run: fixtures would load under them, and the Build Settings group's control
+		// would fail on a session it did not set up. The servers that test them set their own.
+		Environment.SetEnvironmentVariable("ROSLYNMCP_CONFIGURATION", null);
+		Environment.SetEnvironmentVariable("ROSLYNMCP_PROPERTIES", null);
+		
 		// And a heartbeat directory of its own (#310): a harness server's heartbeat among the
 		// developer's would make every session on the machine look served while a run lasts.
 		var heartbeats = Path.Combine(TestFixtures.TempRoot, $"heartbeat.{Guid.NewGuid():N}");

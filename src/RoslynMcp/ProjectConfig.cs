@@ -24,7 +24,9 @@ namespace RoslynMcp;
 ///         Security: this is a committed, potentially untrusted repo file. Only the
 ///         commit-worthy keys <c>elicit</c>, <c>workspace</c>, <c>vsVersion</c>, <c>solution</c>
 ///         (a bare file name beside the config file), <c>ignore</c> (bare directory names, paths below the file's
-///         directory and <c>!</c> exceptions, #543) and
+///         directory and <c>!</c> exceptions, #543), <c>configuration</c> and <c>properties</c>
+///         (#603; checked by <see cref="BuildSettings"/>, and no more than a project file of
+///         the same repository could set itself) and
 ///         <c>codeActions</c> (#389; the assembly paths it may name load only behind a per-user trust
 ///         opt-in) are honored.
 ///         Machine-specific settings (log, MSBuild, and backup paths) and <c>preload</c> are never
@@ -122,6 +124,20 @@ internal sealed class ProjectConfig
 	///     <see cref="CodeActionConfig.Empty"/> when absent.
 	/// </summary>
 	public CodeActionConfig CodeActions { get; }
+	
+	/// <summary>
+	///     The file's <c>configuration</c> (#603): the configuration a workspace below the file is
+	///     loaded and built under, where neither the command line nor the environment names one.
+	///     A name, never a path, so a committed file can carry it. <c>null</c> when absent or invalid.
+	/// </summary>
+	public string? Configuration { get; private init; }
+	
+	/// <summary>
+	///     The file's <c>properties</c> (#603): MSBuild global properties for the loads and
+	///     <c>dotnet</c> commands of a workspace below the file, each checked by
+	///     <see cref="BuildSettings.InvalidProperty"/>. Empty when absent.
+	/// </summary>
+	public System.Collections.Immutable.ImmutableArray<KeyValuePair<string, string>> Properties { get; private init; } = [];
 	
 	/// <summary>Full path of the file this config was loaded from; empty for <see cref="Empty"/>.</summary>
 	public string SourcePath { get; }
@@ -450,6 +466,8 @@ internal sealed class ProjectConfig
 			var ignore             = (string[]) [];
 			var ignorePaths        = (string[]) [];
 			var codeActions        = CodeActionConfig.Empty;
+			var configuration      = (string?) null;
+			var properties         = System.Collections.Immutable.ImmutableArray<KeyValuePair<string, string>>.Empty;
 			
 			foreach(var property in doc.RootElement.EnumerateObject()) {
 				
@@ -565,6 +583,45 @@ internal sealed class ProjectConfig
 						
 						break;
 					
+					case "configuration":
+						
+						var configurationText = property.Value.ValueKind == JsonValueKind.String
+							? property.Value.GetString()
+							: null;
+						
+						if(BuildSettings.InvalidConfiguration(configurationText) is { } badConfiguration)
+							logger.LogInfo("ProjectConfig", $"WARN: 'configuration' in '{filePath}' is not used: {badConfiguration} — ignored");
+						else
+							configuration = configurationText;
+						
+						break;
+					
+					case "properties":
+						
+						// An object of names and values. A number or a boolean is taken as it is
+						// written, which is how a version or a switch is naturally spelled in JSON.
+						if(property.Value.ValueKind == JsonValueKind.Object) {
+							
+							var problems = new List<string>();
+							
+							properties = BuildSettings.Accept(
+								property.Value.EnumerateObject().Select(entry => ((string?) entry.Name, entry.Value.ValueKind switch {
+									
+									JsonValueKind.String                      => entry.Value.GetString(),
+									JsonValueKind.Number                      => entry.Value.GetRawText(),
+									JsonValueKind.True or JsonValueKind.False => entry.Value.GetRawText(),
+									_                                         => null,
+								})),
+								$"'properties' in '{filePath}'", problems);
+							
+							foreach(var problem in problems)
+								logger.LogInfo("ProjectConfig", $"WARN: {problem} — ignored");
+						}
+						else
+							logger.LogInfo("ProjectConfig", $"WARN: 'properties' in '{filePath}' must be an object of property names and values — ignored");
+						
+						break;
+					
 					case CodeActionConfig.SectionName:
 						
 						// Providers, by package id or path, and switches. A path from a committed file is
@@ -591,13 +648,15 @@ internal sealed class ProjectConfig
 				}
 			}
 			
-			var config = new ProjectConfig(elicitSpecified, elicit, workspaceSpecified, workspace, vsVersion, solution, ignore, codeActions, filePath) { IgnorePaths = ignorePaths };
+			var config = new ProjectConfig(elicitSpecified, elicit, workspaceSpecified, workspace, vsVersion, solution, ignore, codeActions, filePath) { IgnorePaths = ignorePaths, Configuration = configuration, Properties = properties };
 			
 			logger.LogInfo("ProjectConfig",
 				$"loaded '{filePath}': elicit={(elicitSpecified ? elicit.ToString() : "unset")}, " +
 				$"workspace={(workspaceSpecified ? workspace.ToString() : "unset")}, " +
 				$"vsVersion={vsVersion ?? "unset"}, " +
 				$"solution={(solution is null ? "unset" : Path.GetFileName(solution))}, " +
+				$"configuration={configuration ?? "unset"}, " +
+				$"properties={(properties.IsEmpty ? "unset" : string.Join(",", properties.Select(set => $"{set.Key}={set.Value}")))}, " +
 				$"ignore={(ignore.Length + ignorePaths.Length == 0 ? "unset" : string.Join(",", [..ignore, ..ignorePaths]))}, " +
 				$"codeActions={(ReferenceEquals(codeActions, CodeActionConfig.Empty) ? "unset" : $"enabled={codeActions.Enabled?.ToString() ?? "unset"}, {codeActions.Providers.Length} provider(s), {codeActions.Deny.Length} denied")}");
 			

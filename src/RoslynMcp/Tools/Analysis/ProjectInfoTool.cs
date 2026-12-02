@@ -29,7 +29,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			"allow_unsafe_blocks and warnings_as_errors are what the loaded project has; for a project MSBuild failed to load cleanly (see load_warnings) the options may be defaults, so the last two are absent and nullable, language_version and output_kind answer 'Unknown'. " +
 			"For one project (not a solution), version is the evaluated Version, and properties: ['RuntimeIdentifiers', 'OutputPath', ...] " +
 			"returns the evaluated value of each property named, as a build would see it: MSBuild evaluates the project (dotnet msbuild, no target runs, about a second). " +
-			"configuration and targetFramework say what to evaluate for, since a value can depend on both; without them the project's defaults apply. " +
+			"configuration and targetFramework say what to evaluate for, since a value can depend on both; without them the evaluation is made as the workspace is loaded (loaded_under names a configuration or properties the session set; else the project's defaults). " +
 			"A property that is not set has an empty value. A value that is an environment variable of the server process and that no project file sets is not given: the property says withheld. Each property comes with set_in: the elements that set it in the project file, in the " +
 			"Directory.Build.props / Directory.Build.targets / Directory.Packages.props above it and in the files those import, with file, line, " +
 			"condition and text, so the place to read or edit is known; is_value marks the element whose text is the evaluated value, and is absent " +
@@ -114,6 +114,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			// Said once, and for a project without a version too: that is the very case of a
 			// version set in Directory.Build.props, which reads as "none" without a word.
 			return scope.Outcome($"{projects.Length} project(s)", new SolutionInfoResult(Path.GetRelativePath(rootPath, solutionPath), projects, LoadWarnings()) {
+				LoadedUnder = BuildSettingsInfo.From(BuildSettingsOf(projectPath)),
 				Caution = "Each project's version is what its project file writes, and absent where the file writes none: Directory.Build.props, conditions and the SDK are not taken into account for a solution. Name one project with projectPath for its evaluated version."
 			});
 		}
@@ -122,7 +123,11 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			
 			return scope.Error(error);
 		
-		var described = Describe(project, rootPath, isMSBuild, directOnly, AdhocCaution(projectPath), LoadWarnings(), LoadFailed());
+		// What the workspace is loaded under is what an evaluation is made under too, where the
+		// call names no configuration of its own (#603): the answer is then about the project the
+		// other tools see.
+		var settings  = BuildSettingsOf(projectPath);
+		var described = Describe(project, rootPath, isMSBuild, directOnly, AdhocCaution(projectPath), LoadWarnings(), LoadFailed()) with { LoadedUnder = BuildSettingsInfo.From(settings) };
 		
 		if(!isMSBuild || project.FilePath is not { } projectFile)
 			
@@ -156,7 +161,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		
 		try {
 			// Version with whatever was asked for: the one fixed field the loaded project does not have.
-			evaluated = await ProjectEvaluation.EvaluateAsync(projectFile, [..asked.Append("Version").Distinct(StringComparer.OrdinalIgnoreCase)], configuration, targetFramework, scope.Record, cancellationToken);
+			evaluated = await ProjectEvaluation.EvaluateAsync(projectFile, [..asked.Append("Version").Distinct(StringComparer.OrdinalIgnoreCase)], configuration, targetFramework, settings, scope.Record, cancellationToken);
 		}
 		catch(OperationCanceledException) {
 			// Logged as a cancellation rather than an unhandled exception; the SDK answers the client.
@@ -192,11 +197,15 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		// MSBuild hands out every environment variable of the process as a property, and the
 		// server's environment is not the project's to read: a token, a key. A value that is the
 		// variable's, with no element in the files that could have set it, is not given. Not the
-		// configuration or the target framework this call itself passed: that value is the caller's.
+		// configuration or the target framework this call itself passed, nor what the session set
+		// (#603): that value is the caller's. Where a property of the session decides which files
+		// are imported, the files read here are not the ones evaluated, and an element in one
+		// MSBuild left out vouches for nothing.
 		bool Withheld(string name, string value, PropertySourceInfo[] sources) =>
 			ProjectEvaluation.IsEnvironmentValue(name, value)
-			&& !sources.Any(source => source.IsValue != false)
-			&& !(configuration is not null && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase))
+			&& (settings.ChangesImports || !sources.Any(source => source.IsValue != false))
+			&& !((configuration ?? settings.Configuration) is not null && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase))
+			&& !settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
 			&& !(targetFramework is not null && name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase));
 		
 		const string WithheldReason = "The value is an environment variable of the server process, which no project file sets: it is not given.";

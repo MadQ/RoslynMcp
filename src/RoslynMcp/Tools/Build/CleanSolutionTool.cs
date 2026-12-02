@@ -38,12 +38,18 @@ return scope.Error(new ErrorResult("No .csproj found - clean requires a project 
 // A solution target cleans every project in it, not just the first one the workspace lists.
 var target = ResolvedTargetPath(projectPath, csprojPath);
 
+// The outputs of the configuration the workspace is loaded and built under (#603).
+var settings = BuildSettingsOf(projectPath);
+
+if(!settings.IsNone)
+	scope.Record(settings.Describe());
+
 string output;
 int exitCode;
 
 try {
 // -tl:off: disable terminal logger for predictable plain-text output.
-		(output, _, exitCode) = await DotnetRunner.RunAsync(["clean", target, "/nologo", "/v:quiet", "-tl:off"], rootPath, scope.Record, cancellationToken)
+		(output, _, exitCode) = await DotnetRunner.RunAsync(["clean", target, "/nologo", "/v:quiet", "-tl:off", ..settings.Arguments(settings.Configuration)], rootPath, scope.Record, cancellationToken)
 		;
 }
 catch(OperationCanceledException) {
@@ -58,7 +64,7 @@ return scope.Failed(ex.Message, new CleanResult(false, ex.Message, ex.InnerExcep
 var success = exitCode == 0;
 var message = success
 ? "Solution cleaned successfully. The outputs the build recorded were removed."
-: $"Clean failed with exit code {exitCode}."
+: $"Clean failed with exit code {exitCode}." + (settings.SolutionConfigurationHint(output) is { } noSuch ? " " + noSuch : "")
 ;
 
 return scope.Outcome(message, new CleanResult(success, message, output));
