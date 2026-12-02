@@ -198,10 +198,12 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		// server's environment is not the project's to read: a token, a key. A value that is the
 		// variable's, with no element in the files that could have set it, is not given. Not the
 		// configuration or the target framework this call itself passed, nor what the session set
-		// (#603): that value is the caller's.
+		// (#603): that value is the caller's. Where a property of the session decides which files
+		// are imported, the files read here are not the ones evaluated, and an element in one
+		// MSBuild left out vouches for nothing.
 		bool Withheld(string name, string value, PropertySourceInfo[] sources) =>
 			ProjectEvaluation.IsEnvironmentValue(name, value)
-			&& !sources.Any(source => source.IsValue != false)
+			&& (settings.ChangesImports || !sources.Any(source => source.IsValue != false))
 			&& !((configuration ?? settings.Configuration) is not null && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase))
 			&& !settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
 			&& !(targetFramework is not null && name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase));

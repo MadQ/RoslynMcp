@@ -256,6 +256,10 @@ internal sealed partial class WorkspaceManager : IDisposable
 	// one solution race on its obj\ files, and one of them can drop references. The entry is
 	// removed once the instance is in the cache, or once the load has failed — every caller
 	// waiting on it then gets the failure, and the next call tries again.
+	// How often every workspace was unloaded on request; under cacheLock. A load notes it when
+	// it begins and is not kept when it has moved by the time the load is done.
+	int unloads;
+	
 	readonly Dictionary<string, Lazy<WorkspaceInstance>> pendingLoads = new(SecurityBoundary.PathComparer);
 	
 	readonly int        maxCachedWorkspaces;
@@ -339,7 +343,9 @@ internal sealed partial class WorkspaceManager : IDisposable
 				// a retired instance back — and the sweep would dispose it while it was cached.
 				Lazy<WorkspaceInstance>? created = null;
 				
-				created = new(() => Publish(load(), cacheKey, normalizedPath, created!), LazyThreadSafetyMode.ExecutionAndPublication);
+				var began = unloads;
+				
+				created = new(() => Publish(load(), cacheKey, normalizedPath, created!, began), LazyThreadSafetyMode.ExecutionAndPublication);
 				pending = created;
 				pendingLoads[cacheKey] = created;
 			}
@@ -419,8 +425,13 @@ internal sealed partial class WorkspaceManager : IDisposable
 	///     the one loaded, or one already cached for the same workspace under another path, in which
 	///     case the one loaded is torn down.
 	/// </summary>
-	WorkspaceInstance Publish(WorkspaceInstance instance, string cacheKey, string normalizedPath, Lazy<WorkspaceInstance> pending)
+	WorkspaceInstance Publish(WorkspaceInstance instance, string cacheKey, string normalizedPath, Lazy<WorkspaceInstance> pending, int began)
 	{
+		// A load that began before an unload on request (#603): it is the workspace the request
+		// was to be rid of, loaded under the settings from before it. The calls that waited on
+		// it use it, as calls in flight use an unloaded one, and it is not kept.
+		var outlived = false;
+		
 		// Instances this insert must tear down: the one just loaded when another thread won the
 		// race, or retired instances whose grace period has expired. Collected under cacheLock,
 		// disposed after it (#277): WorkspaceInstance.Dispose waits on timer callbacks and
@@ -437,6 +448,15 @@ internal sealed partial class WorkspaceManager : IDisposable
 				
 				if(pendingLoads.TryGetValue(cacheKey, out var current) && ReferenceEquals(current, pending))
 					pendingLoads.Remove(cacheKey);
+				
+				if(began != unloads) {
+					
+					outlived = true;
+					
+					retired.Add((instance, DateTime.UtcNow));
+					
+					return instance;
+				}
 				
 				if(TryMapped(normalizedPath, out var raceKey)
 					&& cache.TryGetValue(raceKey, out var raceEntry)) {
@@ -509,6 +529,20 @@ internal sealed partial class WorkspaceManager : IDisposable
 			
 			if(doomed is { Count: > 0 })
 				DisposeDetached(doomed);
+			
+			if(outlived) {
+				
+				logger.LogInfo("Load", $"A load of {cacheKey} that began before an unload on request is not kept. It loads again at its next use.");
+				
+				try {
+					instance.Retire();
+				}
+				catch(Exception ex) {
+					logger.LogError("Dispose", $"A workspace loaded across an unload was not retired cleanly: {ex.GetType().Name}: {ex.Message}");
+				}
+				
+				SweepRetiredLater();
+			}
 		}
 	}
 	
@@ -955,6 +989,24 @@ internal sealed partial class WorkspaceManager : IDisposable
 	}
 	
 	/// <summary>
+	///     Disposes what was retired once its grace period is over. Nothing else sweeps the retired
+	///     list until the next eviction, which may never come.
+	/// </summary>
+	void SweepRetiredLater()
+		=> _ = Task.Run(async () => {
+			
+			await Task.Delay(TimeSpan.FromSeconds(RetiredGraceSeconds + 1));
+			
+			List<WorkspaceInstance> expired;
+			
+			lock(cacheLock)
+				expired = SweepRetired();
+			
+			if(expired.Count > 0)
+				DisposeDetached(expired);
+		});
+	
+	/// <summary>
 	///     Unloads every workspace the server holds, so that the next call for each loads it from disk
 	///     as a server that has just started would (#554): a first load, where a reload weighs its
 	///     result against the live workspace and may keep the old one. This is what ending the
@@ -967,7 +1019,9 @@ internal sealed partial class WorkspaceManager : IDisposable
 	///         the MSBuild gate with them for the grace period, and a server short of watchers or
 	///         stuck in a reload is what this is the remedy for. Nothing else sweeps
 	///         the retired list until the next eviction, which may never come, so the sweep is
-	///         scheduled here. A load in progress is left alone and stores a fresh instance itself.
+	///         scheduled here. A load in progress is not waited for by any later call and does
+	///         not store its result (#603): it would be the workspace from before the request,
+	///         under the settings from before it.
 	///     </para>
 	/// </summary>
 	public string[] UnloadAll()
@@ -983,6 +1037,11 @@ internal sealed partial class WorkspaceManager : IDisposable
 			
 			cache.Clear();
 			projectToCacheKey.Clear();
+			
+			// A load in progress began before this request: no call from here on waits for it,
+			// and it does not store what it loads (Publish).
+			pendingLoads.Clear();
+			unloads++;
 			
 			var now = DateTime.UtcNow;
 			
@@ -1011,18 +1070,7 @@ internal sealed partial class WorkspaceManager : IDisposable
 			DisposeDetached(doomed);
 		
 		if(unloaded.Length > 0)
-			_ = Task.Run(async () => {
-				
-				await Task.Delay(TimeSpan.FromSeconds(RetiredGraceSeconds + 1));
-				
-				List<WorkspaceInstance> expired;
-				
-				lock(cacheLock)
-					expired = SweepRetired();
-				
-				if(expired.Count > 0)
-					DisposeDetached(expired);
-			});
+			SweepRetiredLater();
 		
 		ForgetDefaultWorkspace();
 		
