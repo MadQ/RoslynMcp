@@ -332,12 +332,18 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		ErrorsFromLoad? fromLoad = null;
 		
 		// Only in the projects the load left short, and those built on them: an unknown name in a
-		// project beside them is the code's.
+		// project beside them is the code's. A project with no references at all has nothing but
+		// such errors, and they are counted whatever their number. One that lacks some of its
+		// assemblies, and one built on a short project, compiles most of its names: a handful of
+		// unknown ones there is as likely a missing using directive, so those count only where
+		// the errors have the shape of a short load too.
 		if(filePath is null && (unhealthy || (stale.Length > 0 && flood))) {
 			
-			var explained = unhealthy
-				? LoadErrors.FilesOf(targets, project => health!.LacksReferences(ProjectKey.Of(project)))
-				: LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)))
+			var explained = !unhealthy
+				? LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)), andBuiltOn: true)
+				: flood
+					? LoadErrors.FilesOf(targets, project => health!.LacksReferences(ProjectKey.Of(project)), andBuiltOn: true)
+					: LoadErrors.FilesOf(targets, project => health!.HasNoReferences(ProjectKey.Of(project)), andBuiltOn: false)
 			;
 			
 			(filtered, fromLoad) = LoadErrors.Count(filtered, Read, explained);

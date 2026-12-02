@@ -135,12 +135,14 @@ internal sealed partial class WorkspaceManager
 			///         Read off the text, as <see cref="DeclaresPackages"/> reads it, so a condition is
 			///         not evaluated by MSBuild. A wrong "not restored" here would explain real errors
 			///         away, so only what the text settles counts: an element under no condition, under
-			///         one on the target framework alone (the assets file's libraries are those of every
-			///         target), or under a plain comparison of the configuration, judged for
+			///         a plain comparison of the target framework with one the assets file has a target
+			///         for (a shared props file's package for net48 is none of a net10.0 project's), or
+			///         under a plain comparison of the configuration, judged for
 			///         <paramref name="configuration"/>. A package under any other condition (a property
-			///         of a shared props file, say, that only test projects set) is left out. Empty
-			///         where nothing can be said: no assets file, one that names another project, a
-			///         file that cannot be read.
+			///         of a shared props file, say, that only test projects set) is left out, and so is
+			///         a file reached only through an import under such a condition, and a package any
+			///         <c>Remove</c> names, whatever that is under. Empty where nothing can be said: no
+			///         assets file, one that names another project, a file that cannot be read.
 			///     </para>
 			/// </summary>
 			public static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
@@ -158,16 +160,22 @@ internal sealed partial class WorkspaceManager
 					// A legacy project by its own file only, for the reason DeclaresPackages gives.
 					IEnumerable<System.Xml.Linq.XDocument> documents = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs
 						? boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : []
-						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary).Select(file => file.Document)
+						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets)).Select(file => file.Document)
 					;
 					
-					return [..documents
+					System.Xml.Linq.XElement[] references = [..documents
 						.SelectMany(document => document.Descendants())
-						.Where(element => element.Name.LocalName == "PackageReference" && Applies(element, configuration))
-						.SelectMany(element => ((string?) element.Attribute("Include") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-						.Where(id => id.IndexOfAny(['$', '@', '%', '*']) < 0)
+						.Where(element => element.Name.LocalName == "PackageReference")];
+					
+					// A package some element takes out again is not claimed, whatever condition the
+					// Remove is under: whether it applies is MSBuild's to say.
+					var removed = references.SelectMany(element => Ids(element, "Remove")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+					
+					return [..references
+						.Where(element => Applies(element, configuration, assets))
+						.SelectMany(element => Ids(element, "Include"))
 						.Distinct(StringComparer.OrdinalIgnoreCase)
-						.Where(id => !assets.Libraries.Contains(id))
+						.Where(id => !removed.Contains(id) && !assets.Libraries.Contains(id))
 						.Order(StringComparer.OrdinalIgnoreCase)];
 				}
 				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or System.Xml.XmlException) {
@@ -176,20 +184,31 @@ internal sealed partial class WorkspaceManager
 				}
 			}
 			
+			// The ids an attribute of a PackageReference names outright: nothing that needs evaluating.
+			static IEnumerable<string> Ids(System.Xml.Linq.XElement element, string attribute)
+				=> ((string?) element.Attribute(attribute) ?? "")
+					.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+					.Where(id => id.IndexOfAny(['$', '@', '%', '*']) < 0)
+			;
+			
 			// '$(Configuration)' == 'Debug', with either operator and either side first.
-			static readonly System.Text.RegularExpressions.Regex ConfigurationCondition = new(
+			static readonly System.Text.RegularExpressions.Regex PlainComparison = new(
 				@"^\s*'(?<left>[^']*)'\s*(?<operator>==|!=)\s*'(?<right>[^']*)'\s*$",
 				System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 			
-			static readonly System.Text.RegularExpressions.Regex PropertyUse = new(@"\$\(\s*(?<name>[\w.]+)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-			
 			/// <summary>
 			///     Whether the text settles that an element takes part under <paramref name="configuration"/>:
-			///     every condition on it and above it is one on the target framework alone, which is
-			///     taken as met, or a plain comparison of the configuration that holds. Anything else,
-			///     an <c>Otherwise</c> branch included, is not settled and counts as no.
+			///     every condition on it and above it is a plain comparison of one property with a value,
+			///     <c>'$(Configuration)' == 'Debug'</c> with either operator and either side first, that holds.
+			///     The configuration is judged as given. A target framework is settled only by <c>==</c> with a
+			///     framework <paramref name="assets"/> has a target for: the libraries compared with are those
+			///     of every target, so that the package is one of them is all that is asked, and a framework
+			///     the project does not target (a shared props file's package for net48) would be claimed
+			///     for a restore that never owed it. Anything else is not settled and counts as no: an
+			///     <c>Otherwise</c> branch, a function call, and a property side that is more than the property
+			///     (<c>'$(Configuration)|$(Platform)'</c>, <c>'$(Configuration)|AnyCPU'</c>).
 			/// </summary>
-			static bool Applies(System.Xml.Linq.XElement element, string configuration)
+			static bool Applies(System.Xml.Linq.XElement element, string configuration, AssetsFile assets)
 			{
 				foreach(var at in element.AncestorsAndSelf()) {
 					
@@ -200,25 +219,28 @@ internal sealed partial class WorkspaceManager
 					if(((string?) at.Attribute("Condition"))?.Trim() is not { Length: > 0 } condition)
 						continue;
 					
-					string[] properties = [..PropertyUse.Matches(condition).Select(use => use.Groups["name"].Value).Distinct(StringComparer.OrdinalIgnoreCase)];
-					
-					if(properties is [var only] && only.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase))
-						continue;
-					
-					if(properties is not [var one] || !one.Equals("Configuration", StringComparison.OrdinalIgnoreCase) || ConfigurationCondition.Match(condition) is not { Success: true } comparison)
+					if(PlainComparison.Match(condition) is not { Success: true } comparison)
 						
 						return false;
 					
 					var (left, right) = (comparison.Groups["left"].Value.Trim(), comparison.Groups["right"].Value.Trim());
 					
 					// The side that is not the property is the value compared with.
-					var value = left.StartsWith("$(", StringComparison.Ordinal) ? right : left;
+					var (property, value) = left.StartsWith("$(", StringComparison.Ordinal) ? (left, right) : (right, left);
 					
 					if(value.Contains("$(", StringComparison.Ordinal))
 						
 						return false;
 					
-					if(value.Equals(configuration, StringComparison.OrdinalIgnoreCase) != (comparison.Groups["operator"].Value == "=="))
+					var equal = comparison.Groups["operator"].Value == "==";
+					
+					if(property.Equals("$(Configuration)", StringComparison.OrdinalIgnoreCase)) {
+						
+						if(value.Equals(configuration, StringComparison.OrdinalIgnoreCase) != equal)
+							
+							return false;
+					}
+					else if(!property.Equals("$(TargetFramework)", StringComparison.OrdinalIgnoreCase) || !equal || !assets.Targets(value))
 						
 						return false;
 				}
@@ -243,6 +265,9 @@ internal sealed partial class WorkspaceManager
 				
 				/// <summary>The ids of the libraries the restore resolved, packages and projects, over every target.</summary>
 				public HashSet<string> Libraries { get; } = new(StringComparer.OrdinalIgnoreCase);
+				
+				/// <summary>Whether the restore has a target for a framework, by the target's name in the file or the name the project gives it.</summary>
+				public bool Targets(string framework) => targets.ContainsKey(framework) || aliases.ContainsKey(framework);
 				
 				/// <summary>The project file the restore that wrote the file was for, where the file says.</summary>
 				public string? ProjectPath { get; private set; }

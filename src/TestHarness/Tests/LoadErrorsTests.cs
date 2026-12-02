@@ -19,13 +19,19 @@ using System.Text.Json.Nodes;
 ///         A restore that lacks a declared package is read off the project file's text, and a
 ///         wrong reading would explain real errors away. Fixture <c>unsettled</c> is the control:
 ///         the same errors under a condition the text does not settle, which must be listed whole.
-///         Fixture <c>never</c> is the case the workspace itself reports, a project never restored.
+///         Fixture <c>unowed</c> is the control for the readings that looked settled and were
+///         not: a package for a framework the project does not target, one in a file behind a
+///         conditional import, one that is removed again, and one under a comparison of more
+///         than the configuration. Fixture <c>never</c> is the case the workspace itself
+///         reports, a project never restored.
 ///     </para>
 ///     <para>
 ///         <c>changedOnly</c> asks git, so its fixtures are repositories made here: a committed
 ///         file, a renamed one and an untracked one, each with one warning. A rename is the
-///         entry of a status listing that takes two names, and reading it wrong would lose the
-///         file after it.
+///         entry of a status listing that takes two names, the second where the file came
+///         from. The renamed file was <c>ab c.cs</c>: read as an entry of its own, that name
+///         is a status <c>ab</c> of a file <c>c.cs</c>, and a committed <c>c.cs</c> with a
+///         warning is there to be listed by a reader that makes the mistake.
 ///     </para>
 ///     Every fixture is written, restored and committed before the server first sees it.
 /// </summary>
@@ -48,7 +54,9 @@ static class LoadErrorsTests
 	
 	internal static async Task<TestGroup> BuildAsync(TestContext ctx)
 	{
-		const string conditional = """<ItemGroup Condition="'$(Configuration)' != 'DebugRefs'"><PackageReference Include="Fake.Gateway" Version="2.0.1" /></ItemGroup>""";
+		// Under two conditions the text settles, one above the other: the framework the project
+		// targets, and the configuration.
+		const string conditional = """<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'"><PackageReference Include="Fake.Gateway" Version="2.0.1" Condition="'$(Configuration)' != 'DebugRefs'" /></ItemGroup>""";
 		
 		// A solution: the project whose restore is short, and one beside it that is whole and has
 		// unknown names of its own. Those are the code's, and must stay listed.
@@ -66,11 +74,23 @@ static class LoadErrorsTests
 		var unsettled = TestFixtures.NewMsBuildProject("UnsettledRestore", extraProjectXml:
 			"""<ItemGroup Condition="'$(UseGateway)' == 'true'"><PackageReference Include="Fake.Gateway" Version="2.0.1" /></ItemGroup>""");
 		
+		// Four packages the restore lacks and never owed. Each has a name of its own, so that a
+		// failure says which reading went wrong.
+		var unowed = TestFixtures.NewMsBuildProject("UnowedPackages", extraProjectXml:
+			"""
+			<ItemGroup Condition="'$(TargetFramework)' == 'net48'"><PackageReference Include="Fake.OtherFramework" Version="1.0.0" /></ItemGroup>
+			<Import Project="Sometimes.props" Condition="'$(UseGateway)' == 'true'" />
+			<ItemGroup><PackageReference Include="Fake.Removed" Version="1.0.0" /><PackageReference Remove="Fake.Removed" /></ItemGroup>
+			<ItemGroup Condition="'$(Configuration)|AnyCPU' != 'Debug|AnyCPU'"><PackageReference Include="Fake.Platform" Version="1.0.0" /></ItemGroup>
+			""");
+		
+		unowed.Write("Sometimes.props", "<Project><ItemGroup><PackageReference Include=\"Fake.Imported\" Version=\"1.0.0\" /></ItemGroup></Project>\n");
+		
 		// Never restored, with a package: the workspace reports this one itself (#549).
 		var never = TestFixtures.NewMsBuildProject("NeverRestored", extraProjectXml:
 			"""<ItemGroup><PackageReference Include="Fake.Gateway" Version="2.0.1" /></ItemGroup>""");
 		
-		foreach(var (fx, directory) in new[] { (stale, "Short/"), (unsettled, ""), (never, "") }) {
+		foreach(var (fx, directory) in new[] { (stale, "Short/"), (unsettled, ""), (unowed, ""), (never, "") }) {
 			
 			for(var file = 1; file <= UseFiles; file++)
 				fx.Write($"{directory}Use{file}.cs", $"class Use{file} {Uses}\n");
@@ -82,7 +102,8 @@ static class LoadErrorsTests
 		var repo = TestFixtures.NewMsBuildProject("ChangedOnly");
 		
 		repo.Write("Old.cs", Warns("Old"));
-		repo.Write("Was.cs", Warns("Moved"));
+		repo.Write("ab c.cs", Warns("Moved"));
+		repo.Write("c.cs", Warns("C"));
 		
 		// The same with an error in a committed file: errors are listed wherever they are.
 		var errs = TestFixtures.NewMsBuildProject("ChangedOnlyErrors");
@@ -93,6 +114,7 @@ static class LoadErrorsTests
 		var setupProblem = await RestoreAsync(stale.PathOf("Short/Short.csproj"), "-p:Configuration=DebugRefs")
 			?? await RestoreAsync(stale.PathOf("Beside/Beside.csproj"))
 			?? await RestoreAsync(unsettled.Csproj!)
+			?? await RestoreAsync(unowed.Csproj!)
 			?? await RestoreAsync(repo.Csproj!)
 			?? await RestoreAsync(errs.Csproj!);
 		
@@ -111,10 +133,10 @@ static class LoadErrorsTests
 		}
 		
 		// A rename, staged: the one entry of a status listing that takes two names.
-		gitProblem ??= Git(repo, "mv", "Was.cs", "Moved.cs");
+		gitProblem ??= Git(repo, "mv", "ab c.cs", "Moved.cs");
 		
 		if(setupProblem is null)
-			foreach(var fx in new[] { stale, unsettled, never, repo, errs })
+			foreach(var fx in new[] { stale, unsettled, unowed, never, repo, errs })
 				await fx.WarmAsync(ctx);
 		
 		Task<JsonNode?> Diagnose(object args) => ctx.CallToolJsonAsync("roslyn_get_diagnostics", args);
@@ -222,6 +244,25 @@ static class LoadErrorsTests
 					: (false, $"FAIL  (expected all {uses + 1} errors listed and no claim about the restore: {answer?.ToJsonString()})");
 			}),
 			
+			// The readings that looked settled. A package for net48 in a net10.0 project, one in a
+			// props file whose import is under a condition, one included and removed again, and one
+			// under a comparison of the configuration and a platform, which is false in Debug: the
+			// restore owes none of them, and claiming one would count twenty real errors as the
+			// load's and send the caller to a restore that changes nothing.
+			new("load errors: a package of another framework, a conditional import, a removed one or a compound comparison is not claimed", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Diagnose(new { projectPath = unowed.Csproj });
+				var hint   = Text(answer, "hint");
+				
+				return answer?["errors_from_load"] is null && answer?["total"]?.GetValue<int>() == uses + 1 && !hint.Contains("Fake.") && hint.Contains("High volume")
+					? (true, "PASS  (every error listed, none of the four packages named)")
+					: (false, $"FAIL  (expected all {uses + 1} errors listed and no package claimed, hint '{hint}': {answer?.ToJsonString()})");
+			}),
+			
 			// What the workspace reports itself: a project never restored. Its errors are counted too.
 			new("load errors: the errors of a project that was never restored are counted", async () =>
 			{
@@ -254,13 +295,14 @@ static class LoadErrorsTests
 				
 				var answer = await Diagnose(new { projectPath = repo.Csproj });
 				
-				return Files(answer).SequenceEqual(["Moved.cs", "New.cs", "Old.cs"]) && answer?["not_listed"] is null
-					? (true, "PASS  (three files, one warning each)")
-					: (false, $"FAIL  (expected a warning in each of the three files: {answer?.ToJsonString()})");
+				return Files(answer).SequenceEqual(["Moved.cs", "New.cs", "Old.cs", "c.cs"]) && answer?["not_listed"] is null
+					? (true, "PASS  (four files, one warning each)")
+					: (false, $"FAIL  (expected a warning in each of the four files: {answer?.ToJsonString()})");
 			}),
 			
-			// The renamed file and the untracked one are changed; the committed one is counted. The
-			// counts of the answer still cover everything.
+			// The renamed file and the untracked one are changed; the committed ones are counted,
+			// c.cs among them, which the name the rename came from must not make a changed file.
+			// The counts of the answer still cover everything.
 			new("changed only: a warning is listed for a renamed and an untracked file, and counted for a committed one", async () =>
 			{
 				if((setupProblem ?? gitProblem) is { } problem)
@@ -270,12 +312,12 @@ static class LoadErrorsTests
 				var answer = await Diagnose(new { projectPath = repo.Csproj, changedOnly = true });
 				
 				return Files(answer).SequenceEqual(["Moved.cs", "New.cs"])
-					&& Text(answer, "not_listed") == "1 warning(s) in 1 unchanged file(s)"
-					&& answer?["warning_count"]?.GetValue<int>() == 3
+					&& Text(answer, "not_listed") == "2 warning(s) in 2 unchanged file(s)"
+					&& answer?["warning_count"]?.GetValue<int>() == 4
 					&& answer["total"]?.GetValue<int>() == 2
-					&& Text(answer, "summary").Contains("not listed: 1 warning(s)")
-					? (true, "PASS  (two files listed, one warning counted, three in warning_count)")
-					: (false, $"FAIL  (expected Moved.cs and New.cs listed and Old.cs counted: {answer?.ToJsonString()})");
+					&& Text(answer, "summary").Contains("not listed: 2 warning(s)")
+					? (true, "PASS  (two files listed, two warnings counted, four in warning_count)")
+					: (false, $"FAIL  (expected Moved.cs and New.cs listed and Old.cs and c.cs counted: {answer?.ToJsonString()})");
 			}),
 			
 			// The case of the report: a build that succeeds, with the warnings of files nobody touched.
@@ -291,9 +333,9 @@ static class LoadErrorsTests
 					
 					return (false, $"FAIL  (the fixture did not build: {answer?.ToJsonString()})");
 				
-				return Files(answer).SequenceEqual(["Moved.cs", "New.cs"]) && Text(answer, "not_listed") == "1 warning(s) in 1 unchanged file(s)" && answer["warning_count"]?.GetValue<int>() == 3
-					? (true, "PASS  (built; two files listed, one warning counted, three in warning_count)")
-					: (false, $"FAIL  (expected Moved.cs and New.cs listed and Old.cs counted: {answer.ToJsonString()})");
+				return Files(answer).SequenceEqual(["Moved.cs", "New.cs"]) && Text(answer, "not_listed") == "2 warning(s) in 2 unchanged file(s)" && answer["warning_count"]?.GetValue<int>() == 4
+					? (true, "PASS  (built; two files listed, two warnings counted, four in warning_count)")
+					: (false, $"FAIL  (expected Moved.cs and New.cs listed and Old.cs and c.cs counted: {answer.ToJsonString()})");
 			}),
 			
 			// An error is never left out: Bad.cs is committed and unchanged, and is listed.
@@ -343,7 +385,7 @@ static class LoadErrorsTests
 		
 		return new TestGroup($"Load Errors ({tests.Count} tests)", tests, Teardown: () => {
 			
-			foreach(var fx in new[] { stale, unsettled, never, repo, errs })
+			foreach(var fx in new[] { stale, unsettled, unowed, never, repo, errs })
 				fx.Dispose();
 			
 			return Task.CompletedTask;

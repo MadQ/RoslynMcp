@@ -237,11 +237,12 @@ internal sealed class BuildTool : RoslynMcpTool
 				
 				if(stale.Length > 0 && flood)
 					(listed, fromLoad) = LoadErrors.Count(roslynDiagnostics, read,
-						LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath))));
+						LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)), andBuiltOn: true));
 				
 				var reason = fromLoad is not null
 					? "The Roslyn check's errors follow from a restore without the packages the project files declare. Builds run with "
-						+ "--no-restore, so this one could only fail the same way: call roslyn_restore_packages first, then roslyn_build_project again."
+						+ "--no-restore, so this one could only fail the same way: call roslyn_restore_packages first, then roslyn_build_project again. "
+						+ "The packages are read off the project files' text; where that reading is wrong, forceBuild: true runs the build all the same."
 					: "Roslyn reported errors — fix these first, then call roslyn_build_project again."
 				;
 				

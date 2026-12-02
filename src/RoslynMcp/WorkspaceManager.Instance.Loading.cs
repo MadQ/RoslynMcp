@@ -238,13 +238,13 @@ internal sealed partial class WorkspaceManager
 		static bool HasAssetsFile(Project project) => FindAssetsFile(project) is not (null, true);
 		
 		/// <summary>
-		/// <summary>
 		///     <see cref="ReferenceCheck.DeclaredNotRestored"/> for the configuration a workspace is loaded in:
 		///     neither load passes MSBuild a configuration, so a project is evaluated under its default, Debug.
 		/// </summary>
 		internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary)
 			=> ReferenceCheck.DeclaredNotRestored(project, boundary, "Debug");
 		
+		/// <summary>
 		///     The assets file of <paramref name="project"/>, and whether the places it belongs in could be
 		///     looked at: no path with <c>Looked</c> set is a project that was not restored, no path without
 		///     it one nothing can be said about. The search is the one <see cref="HasAssetsFile"/> describes.

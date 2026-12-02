@@ -199,12 +199,14 @@ the one the workspace loads in (a `PackageReference` under `'$(Configuration)' !
 restored with `-p:Configuration=LocalRefs`), or before the packages were added. Each project has
 an assets file and every reference it lists, so nothing about the load is wrong; the assets file
 is. The server reads the declared packages off the project files' text and counts only what the
-text settles: a package under no condition, under one on the target framework, or under a plain
-comparison of the configuration, which it judges for `Debug`. A package under any other condition
-is not claimed, and the diagnostics are then listed whole.
+text settles: a package under no condition, under a plain `==` on a target framework the project
+was restored for, or under a plain comparison of the configuration, which it judges for `Debug`.
+A package under any other condition, in a file behind a conditional import, or removed again by a
+`Remove` is not claimed, and the diagnostics are then listed whole.
 
 **Fix:** `roslyn_restore_packages`, which restores under the default configuration and reloads
-the workspace. To see the counted errors of one file, pass `filePath`.
+the workspace. To see the counted errors of one file, pass `filePath`. If the claim is wrong for
+your project, `roslyn_build_project` with `forceBuild: true` runs the build all the same.
 
 ### A type from a package is "not found", but the project builds fine
 

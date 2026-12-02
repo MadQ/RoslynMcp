@@ -277,6 +277,15 @@ internal static partial class ProjectEvaluation
 	///     XML is left out.
 	/// </summary>
 	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary)
+		=> AuthoredFiles(projectFile, boundary, _ => true)
+	;
+	
+	/// <summary>
+	///     <see cref="AuthoredFiles(string, SecurityBoundary)"/> without the files reached only through an
+	///     <c>Import</c> element that <paramref name="follows"/> turns down (#603): a reader that claims
+	///     what the files declare must not take a file a condition on its import keeps out.
+	/// </summary>
+	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows)
 	{
 		var files = new List<(string Path, XDocument Document)>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
@@ -312,7 +321,7 @@ internal static partial class ProjectEvaluation
 			foreach(var import in document.Descendants().Where(element => element.Name.LocalName == "Import")) {
 				
 				// An import from an SDK names a file of the SDK's, not one beside this file.
-				if(import.Attribute("Sdk") is not null || ((string?) import.Attribute("Project"))?.Trim() is not { Length: > 0 } project)
+				if(import.Attribute("Sdk") is not null || ((string?) import.Attribute("Project"))?.Trim() is not { Length: > 0 } project || !follows(import))
 					continue;
 				
 				project = project

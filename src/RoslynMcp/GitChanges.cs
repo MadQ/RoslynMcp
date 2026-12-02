@@ -27,42 +27,86 @@ internal static class GitChanges
 	static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
 	/// <summary>
-	///     The changed files of the repository <paramref name="directory"/> is in, by full path, or
-	///     why they could not be read: no repository there, no <c>git</c> on the machine, a failure
-	///     of the command. Never throws but for cancellation.
+	///     What <c>git status</c> said of one repository: its root, and the changed files and
+	///     directories below it by full path.
 	/// </summary>
-	public static async Task<(HashSet<string>? Files, string? Problem)> ReadAsync(string directory, CancellationToken cancellationToken)
+	internal sealed record Tree(string Root, HashSet<string> Files)
+	{
+		/// <summary>
+		///     Whether a file is one of this repository's that the working tree does not change. A file
+		///     outside the root is not: another repository's (a project loaded from beside the
+		///     workspace) was not asked about, and "unchanged" would be a claim nobody checked. Neither
+		///     is a file below a changed directory: a submodule with changes is one entry of the
+		///     status, its directory.
+		/// </summary>
+		public bool HasUnchanged(string file)
+		{
+			for(var at = file; at is { Length: > 0 }; at = Path.GetDirectoryName(at)) {
+				
+				if(Files.Contains(at))
+					
+					return false;
+				
+				if(SecurityBoundary.PathComparer.Equals(at, Root))
+					
+					return true;
+			}
+			
+			return false;
+		}
+	}
+
+	/// <summary>
+	///     The changes of the repository <paramref name="directory"/> is in, or why they could not be
+	///     read: no repository there, no <c>git</c> on the machine, a failure of the command, a
+	///     directory that is not where git says it is. Never throws but for cancellation.
+	/// </summary>
+	public static async Task<(Tree? Changes, string? Problem)> ReadAsync(string directory, CancellationToken cancellationToken)
 	{
 		try {
-
-			// The way up to the repository's root from the directory ("../../", or nothing), not the
+			
+			// Where the directory is below the repository's root ("src/App/", or nothing), not the
 			// root's own path: git names that by its real path, and a workspace reached through a
 			// link (the temporary directory on macOS is one) names its files by the link. No file
 			// of the listing would then be one of the workspace's.
-			var (up, upError) = await RunAsync(directory, ["rev-parse", "--show-cdup"], cancellationToken);
+			var (prefix, prefixError) = await RunAsync(directory, ["rev-parse", "--show-prefix"], cancellationToken);
 			
-			if(up is null)
+			if(prefix is null)
 				
-				return (null, upError!.Contains("not a git repository", StringComparison.OrdinalIgnoreCase)
+				return (null, prefixError!.Contains("not a git repository", StringComparison.OrdinalIgnoreCase)
 					? "the workspace is in no git repository"
-					: $"git could not be asked: {upError}");
+					: $"git could not be asked: {prefixError}");
 			
-			var root = Path.GetFullPath(Path.Combine(directory, up.Trim('\0', '\r', '\n', ' ')));
-
+			var here = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+			var root = here;
+			
+			string[] below = prefix.Trim('\0', '\r', '\n', ' ').Split('/', StringSplitOptions.RemoveEmptyEntries);
+			
+			foreach(var _ in below)
+				root = Path.GetDirectoryName(root) ?? "";
+			
+			// A directory that is a link into the middle of a repository does not end in the way
+			// git came down to it, and the root as the workspace would spell it is then unknown.
+			// Said, since a root guessed wrong makes every file an unchanged one.
+			if(root.Length == 0 || !SecurityBoundary.PathComparer.Equals(Path.Combine([root, ..below]), here))
+				
+				return (null, "the workspace root is a link into a git repository, whose root cannot be named from it");
+			
 			var (status, statusError) = await RunAsync(directory, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], cancellationToken);
-
+			
 			if(status is null)
-
+				
 				return (null, $"git status failed: {statusError}");
-
-			return (Parse(status, root), null);
+			
+			return (new(root, Parse(status, root)), null);
 		}
-		catch(Win32Exception) {
-
-			return (null, "git was not found on the server's PATH");
+		catch(Win32Exception ex) {
+			
+			// 2 and 3 are "file not found" and "path not found", on Windows and as errno alike.
+			return (null, ex.NativeErrorCode is 2 or 3 ? "git was not found on the server's PATH" : $"git could not be started: {ex.Message}");
 		}
 		catch(Exception ex) when(ex is IOException or InvalidOperationException or TimeoutException) {
-
+			
 			return (null, $"git could not be asked: {ex.Message}");
 		}
 	}
@@ -71,6 +115,7 @@ internal static class GitChanges
 	///     The paths of a <c>status --porcelain=v1 -z</c> listing: entries of <c>XY path</c> ended by a
 	///     NUL, and after a rename or a copy one more entry, the path it came from, which is not a
 	///     changed file of the tree. A deleted file is no file findings can be in, and is left out.
+	///     An entry can be a directory: a submodule with changes.
 	/// </summary>
 	internal static HashSet<string> Parse(string status, string repositoryRoot)
 	{
@@ -94,7 +139,7 @@ internal static class GitChanges
 				continue;
 
 			try {
-				files.Add(Path.GetFullPath(Path.Combine(repositoryRoot, entry[3..])));
+				files.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(repositoryRoot, entry[3..]))));
 			}
 			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
 				// A name the file system cannot hold is no file of the workspace.
@@ -122,6 +167,11 @@ internal static class GitChanges
 
 		// Never a prompt: nothing reads it, and the call would wait for its timeout.
 		start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+
+		// A server started from a hook or a wrapper of git's inherits the repository that one was
+		// working on; the question is about the directory's.
+		foreach(var inherited in (string[]) ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE"])
+			start.Environment.Remove(inherited);
 
 		using var process = Process.Start(start) ?? throw new InvalidOperationException("git did not start");
 

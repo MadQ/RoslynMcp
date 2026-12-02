@@ -56,11 +56,12 @@ internal static class LoadErrors
 	
 	/// <summary>
 	///     The source files of the targets a short load explains errors in: those of a project that is
-	///     <paramref name="isShort"/>, and of every project built on one, since a type it does not find
-	///     can be one its dependency was to hand on. A project beside them is not among them: an
-	///     unknown name there is the code's, and counting it would hide it.
+	///     <paramref name="isShort"/>, and with <paramref name="andBuiltOn"/> of every project built on
+	///     one, since a type it does not find can be one its dependency was to hand on. A project
+	///     beside them is not among them: an unknown name there is the code's, and counting it would
+	///     hide it.
 	/// </summary>
-	public static HashSet<string> FilesOf((Compilation Compilation, Project? Project)[] targets, Func<Project, bool> isShort)
+	public static HashSet<string> FilesOf((Compilation Compilation, Project? Project)[] targets, Func<Project, bool> isShort, bool andBuiltOn)
 	{
 		var files = new HashSet<string>(SecurityBoundary.PathComparer);
 		
@@ -69,7 +70,7 @@ internal static class LoadErrors
 			if(project is null)
 				continue;
 			
-			var explained = isShort(project) || project.Solution.GetProjectDependencyGraph()
+			var explained = isShort(project) || andBuiltOn && project.Solution.GetProjectDependencyGraph()
 				.GetProjectsThatThisProjectTransitivelyDependsOn(project.Id)
 				.Any(id => project.Solution.GetProject(id) is { } dependency && isShort(dependency))
 			;
@@ -185,10 +186,11 @@ internal static class LoadErrors
 	
 	/// <summary>
 	///     The findings a call with <c>changedOnly</c> lists: every error, every finding with no
-	///     place in a file, and the others only for a file in <paramref name="changed"/>. What is
-	///     left out comes back as a count: <c>25 warning(s) in 14 unchanged file(s)</c>.
+	///     place in a file, and the others only for a file <paramref name="changed"/> does not have
+	///     as unchanged, which one outside its repository is not either. What is left out comes
+	///     back as a count: <c>25 warning(s) in 14 unchanged file(s)</c>.
 	/// </summary>
-	public static (T[] Listed, string? Unchanged) ChangedOnly<T>(T[] findings, Func<T, Finding> read, HashSet<string> changed)
+	public static (T[] Listed, string? Unchanged) ChangedOnly<T>(T[] findings, Func<T, Finding> read, GitChanges.Tree changed)
 	{
 		var listed  = new List<T>(findings.Length);
 		var left    = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -198,7 +200,7 @@ internal static class LoadErrors
 			
 			var one = read(finding);
 			
-			if(one.IsError || one.File is null || changed.Contains(one.File)) {
+			if(one.IsError || one.File is null || !changed.HasUnchanged(one.File)) {
 				
 				listed.Add(finding);
 				continue;
@@ -226,7 +228,7 @@ internal static class LoadErrors
 	///     The files the git working tree changes, for a call with <c>changedOnly</c>, or the caution
 	///     an answer carries when they cannot be read: the findings are then all listed.
 	/// </summary>
-	public static async Task<(HashSet<string>? Changed, string? Caution)> ChangedFilesAsync(string rootPath, CancellationToken cancellationToken)
+	public static async Task<(GitChanges.Tree? Changed, string? Caution)> ChangedFilesAsync(string rootPath, CancellationToken cancellationToken)
 	{
 		var (changed, problem) = await GitChanges.ReadAsync(rootPath, cancellationToken);
 		

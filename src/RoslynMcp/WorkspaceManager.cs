@@ -82,13 +82,16 @@ internal sealed record WorkspaceHealth(
 	public bool IsHealthy =>
 		ProjectsWithoutReferences.Length == 0 && ProjectsNotRestored.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0;
 	
+	/// <summary>Whether a project loaded with no references at all, or was never restored: every name of a package is unknown there.</summary>
+	public bool HasNoReferences(ProjectKey project) => ProjectsWithoutReferences.Contains(project) || ProjectsNotRestored.Contains(project);
+	
 	/// <summary>
 	///     Whether <paramref name="project"/> itself loaded short of references: with none, never restored, or
 	///     with only part of its packages'. A failure of its project file alone is not that: its options may be
 	///     defaults, and its references are all there, so an unknown type in it is the code's (#603).
 	/// </summary>
 	public bool LacksReferences(ProjectKey project) =>
-		ProjectsWithoutReferences.Contains(project) || ProjectsNotRestored.Contains(project) || ProjectsWithMissingReferences.Any(partial => partial.Project == project);
+		HasNoReferences(project) || ProjectsWithMissingReferences.Any(partial => partial.Project == project);
 	
 	/// <summary>
 	///     Unhealthy only for want of a restore: every project without references is one that was never
