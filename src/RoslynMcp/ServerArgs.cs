@@ -311,7 +311,15 @@ internal sealed class ServerArgs
             // nothing in silence, and took the next token, often the root, for its value.
             if(arg.IndexOf(':') is > 0 and var colon && arg[..colon].ToLowerInvariant() is "-p" or "-property" or "--property" && arg.IndexOf('=', colon) > 0) {
 
-                warnings.Add($"'{arg}' is not used: -p is --preload here, and a property is two arguments — --property {arg[(colon + 1)..]}");
+                // The flag to use instead is named only where it would be taken: for the likeliest
+                // token to be copied, -p:Configuration=Release, --property is refused in its turn.
+                var (name, text) = BuildSettings.Split(arg[(colon + 1)..]);
+
+                var instead = "Configuration".Equals(name, StringComparison.OrdinalIgnoreCase) ? $"the configuration is --configuration {text}"
+                    : BuildSettings.InvalidProperty(name, text) is { } refused               ? $"and --property would not take it either: {refused}"
+                    : $"a property is two arguments — --property {name}={text}";
+
+                warnings.Add($"'{arg}' is not used: -p is --preload here; {instead}");
                 continue;
             }
 
