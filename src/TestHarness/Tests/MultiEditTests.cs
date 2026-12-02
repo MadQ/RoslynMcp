@@ -365,6 +365,17 @@ static class MultiEditTests
 					&& (answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "").Contains("roslyn_replace_in_code")
 					&& Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
 			}),
+			
+			// An entry without op is told that op is required (#615). "Unknown op ''" read like a
+			// misspelled name, and an agent went looking for the spelling of a field it had left out.
+			new("multi edit: an edit without op is told that op is required", async () => {
+				
+				var answer = await Batch(new { filePath = "op_A.cs", pattern = "x", replacement = "y" });
+				var detail = answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "";
+				
+				return Verdict(Ok(answer) is [false] && detail.Contains("op is required") && !detail.Contains("Unknown op")
+					&& detail.Contains("roslyn_insert_lines") && Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
+			}),
 		};
 		
 		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); return Task.CompletedTask; });

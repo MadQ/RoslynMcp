@@ -73,7 +73,7 @@ internal static class DocAttachment
 				var change = adjusted[i];
 				
 				if(!movable[order[i]] || change.Span.Length != 0 || change.Span.Start <= lineStart || change.Span.Start > split.Head
-					|| !IsLineStart(original, change.Span.Start) || !change.NewText!.EndsWith('\n'))
+					|| !IsLineStart(original, change.Span.Start) || !change.NewText!.EndsWith('\n') || EndsWithBlock(change.NewText))
 					continue;
 				
 				// Not across another edit of the same batch: the text between is that edit's, and two
@@ -125,6 +125,21 @@ internal static class DocAttachment
 		return (result, notes.Count == 0 ? null : string.Join(" ", notes));
 	}
 	
+	// Whether inserted text ends with an attribute or a doc comment line of its own (#613): what
+	// stands below such text is handed that block, so the text was written for the place it names.
+	// Moved above the declaration's own attribute, a new test method that ended with the [Fact] for
+	// the next one left that one with two and itself with none. Read off the last line with text,
+	// which is enough to leave the insertion where it was asked for; what the result is, the two
+	// trees say.
+	static bool EndsWithBlock(string text)
+	{
+		var last = text.AsSpan().TrimEnd();
+		
+		last = last[(last.LastIndexOf('\n') + 1)..].Trim();
+		
+		return last.StartsWith("///") || last.StartsWith("[") && last.EndsWith("]");
+	}
+	
 	static string Describe(Split split)
 	{
 		var what = split.Attribute ? "an attribute" : "the doc comment";
@@ -155,7 +170,22 @@ internal static class DocAttachment
 		var splits   = new List<Split>();
 		
 		var keysBefore = Declarations(before.GetRoot()).Select(Key).ToHashSet(StringComparer.Ordinal);
-		var keysAfter  = Declarations(newRoot).Select(Key).ToHashSet(StringComparer.Ordinal);
+		var keysAfter  = new Dictionary<string, MemberDeclarationSyntax>(StringComparer.Ordinal);
+		
+		foreach(var declaration in Declarations(newRoot))
+			keysAfter.TryAdd(Key(declaration), declaration);
+		
+		// Where the text the changes wrote lies after them, for what a declaration was handed.
+		var written = new List<TextSpan>();
+		var shift   = 0;
+		
+		foreach(var change in sorted) {
+			
+			if(change.NewText is { Length: > 0 } text)
+				written.Add(new TextSpan(change.Span.Start + shift, text.Length));
+			
+			shift += (change.NewText?.Length ?? 0) - change.Span.Length;
+		}
 		
 		foreach(var declaration in Declarations(before.GetRoot())) {
 			
@@ -172,7 +202,7 @@ internal static class DocAttachment
 				continue;
 			
 			var key        = Key(declaration);
-			var survives   = keysAfter.Contains(key);
+			var survives   = keysAfter.TryGetValue(key, out var now);
 			var head       = Head(declaration).SpanStart;
 			var blockStart = items.Min(item => item.Span.Start);
 			
@@ -193,7 +223,10 @@ internal static class DocAttachment
 					if(owner is null)
 						split = new(Fault.Orphaned, attribute, line, NameOf(declaration), null, blockStart, head);
 					
-					else if(Key(owner) != key)
+					// Not when the edit wrote the declaration a block of the same kind (#613): text that
+					// ends with [Fact] and is put below a [Fact] gives the old one to its own member and
+					// the new one to the member below, and each has what it had.
+					else if(Key(owner) != key && !Handed(now!, attribute, written))
 						split = Named(Fault.Taken, attribute, line, declaration, owner, blockStart, head);
 				}
 				
@@ -218,6 +251,17 @@ internal static class DocAttachment
 		return splits;
 	}
 
+	// Whether a declaration has, after the edit, an attribute list or a doc comment that begins in
+	// text the edit wrote.
+	static bool Handed(MemberDeclarationSyntax now, bool attribute, List<TextSpan> written)
+	{
+		bool Written(int position) => written.Any(span => span.Contains(position));
+		
+		return attribute
+			? now.AttributeLists.Any(list => Written(list.SpanStart))
+			: now.GetFirstToken().LeadingTrivia.Any(trivia => (trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia)) && Written(trivia.SpanStart));
+	}
+	
 	// What a declaration is, as far as a doc comment cares: its kind, the namespaces and types it is
 	// in, an explicitly implemented interface, its name and number of type parameters, and for what can
 	// be overloaded its parameters with their modifiers (M(int) and M(ref int) are two members).

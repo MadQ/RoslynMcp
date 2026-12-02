@@ -25,7 +25,11 @@ static class DocAttachmentTests
 	{
 		var fx = TestFixtures.NewMsBuildProject("DocSplits");
 		
-		string[] names = ["InsertMoved", "InsertAttributed", "AttributeAdded", "Deleted", "Renamed", "Batched", "Wedged"];
+		string[] names = ["InsertMoved", "InsertAttributed", "AttributeAdded", "Deleted", "Renamed", "Batched", "Wedged", "HandedOther"];
+		
+		// A member with an attribute and no doc comment, for text that brings the attribute of the
+		// member below it (#613).
+		fx.Write("Handed.cs", "namespace DocSplits;\n\nclass Handed\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		
 		foreach(var name in names)
 			fx.Write($"{name}.cs", Source(name));
@@ -102,6 +106,34 @@ static class DocAttachmentTests
 				return Verdict(CautionOf(answer)?.Contains("moved up") == true
 					&& Attached("InsertAttributed", "Alpha", "Alpha", "[System.Obsolete(\"x\")]")
 					&& text.IndexOf("Inserted", StringComparison.Ordinal) < text.IndexOf("Documents Alpha", StringComparison.Ordinal), answer, text);
+			}),
+			
+			// Text that ends with an attribute of its own, put between an attribute and its member
+			// (#613): the attribute that was there is the new member's and the text's last line is
+			// One's, so each has one. Moved above One's attribute, as any insertion there was, the
+			// new member had none and One had two. Written where it was asked for, and nothing said,
+			// since nothing lost what it had. The text's attribute differs from the one in the file,
+			// so that no other placing of the insertion gives the same text.
+			new("doc comments: an insertion that ends with the attribute for the member below is left where it was asked for", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Handed.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var text   = Text("Handed");
+				
+				return Verdict(answer?["error"] is null && CautionOf(answer) is null
+					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// The same where the member below also has a doc comment. Still written where it was
+			// asked for, with each member under one attribute. The doc comment is another matter: it
+			// documented Alpha and now stands above Inserted, and the text gave Alpha none, so that
+			// is said.
+			new("doc comments: an insertion that ends with another attribute is not moved, and the doc comment it takes is named", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("HandedOther.cs"), text = "\tpublic void Inserted() { }\n\t\n\t[System.Obsolete(\"other\")]\n", insertBefore = "public void Alpha", projectPath = fx.Csproj });
+				var text   = Text("HandedOther");
+				
+				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("doc comment") && caution.Contains("'Inserted'")
+					&& text.Contains("\t[System.Obsolete(\"x\")]\n\tpublic void Inserted() { }\n\t\n\t[System.Obsolete(\"other\")]\n\tpublic void Alpha() { }"), answer, text);
 			}),
 			
 			// An attribute added between a doc comment and its member belongs there: nothing is

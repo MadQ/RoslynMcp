@@ -189,6 +189,37 @@ internal sealed class BuildTool : RoslynMcpTool
 			foreach(var (compilation, _) in targets)
 				aggregated.AddRange(GetRoslynDiagnostics(compilation, rootPath, cancellationToken));
 			
+			// A project is built with the projects it references, so the check covers them too (#614):
+			// an error in one of them came out as errors in the project named, in a file where nothing
+			// was wrong, and the build that would have shown the cause was skipped. Their errors only:
+			// the warnings listed are the named project's. A solution's targets are all its projects.
+			var builtOn       = new List<string>();
+			var builtOnErrors = 0;
+			
+			if(solutionPath is null) {
+				
+				var checkedIds = targets.Select(target => target.Project?.Id).OfType<ProjectId>().ToHashSet();
+				
+				foreach(var project in targets.Select(target => target.Project).OfType<Project>())
+					foreach(var id in project.Solution.GetProjectDependencyGraph().GetProjectsThatThisProjectTransitivelyDependsOn(project.Id)) {
+						
+						if(!checkedIds.Add(id) || project.Solution.GetProject(id) is not { } dependency
+							|| await dependency.GetCompilationAsync(cancellationToken) is not { } compilation)
+							continue;
+						
+						var errors = GetRoslynDiagnostics(compilation, rootPath, cancellationToken).Where(place => place.Severity == "error").Except(aggregated).ToArray();
+						
+						if(errors.Length == 0)
+							continue;
+						
+						aggregated.AddRange(errors);
+						builtOnErrors += errors.Length;
+						
+						if(!builtOn.Contains(dependency.Name))
+							builtOn.Add(dependency.Name);
+					}
+			}
+			
 			// A file linked into several projects, and every file of a multi-targeted project, is compiled —
 			// and diagnosed — once per target, with identical places where the targets agree (the fast path
 			// carries no per-project or TFM context to tell them apart).
@@ -255,6 +286,11 @@ internal sealed class BuildTool : RoslynMcpTool
 				
 				if(fromLoad is not null)
 					lead = LoadErrors.Lead(fromLoad, errors.Length) + lead;
+				
+				// The cause first: what the named project is built on fails before it does.
+				if(builtOnErrors > 0)
+					lead = $"{builtOnErrors} of the errors are in {string.Join(", ", builtOn)}, which the project is built on: fix those first. "
+						+ "Errors in the project itself may follow from them." + (lead is null ? "" : " " + lead);
 				
 				// How the findings grouped, and what they took as flat items (#487).
 				scope.Record(DiagnosticPlace.GroupingNote(listed));
