@@ -64,12 +64,13 @@ internal sealed partial record BuildSettings(
 	];
 	
 	// The properties MSBuild sets itself and refuses to have set, and the names of its elements.
-	// Not every name that starts with MSBuild: MSBuildTreatWarningsAsErrors is one to set.
+	// Not every name that starts with MSBuild: MSBuildTreatWarningsAsErrors is one to set, and
+	// MSBuildExtensionsPath and its kin are well-known, not reserved: a repository overrides
+	// them to say where its own targets are.
 	static readonly string[] Reserved = [
 		"MSBuildProjectDirectory", "MSBuildProjectDirectoryNoRoot", "MSBuildProjectFile", "MSBuildProjectExtension",
 		"MSBuildProjectFullPath", "MSBuildProjectName", "MSBuildProjectDefaultTargets", "MSBuildBinPath",
-		"MSBuildToolsPath", "MSBuildToolsVersion", "MSBuildExtensionsPath", "MSBuildExtensionsPath32",
-		"MSBuildExtensionsPath64", "MSBuildUserExtensionsPath", "MSBuildStartupDirectory", "MSBuildNodeCount",
+		"MSBuildToolsPath", "MSBuildToolsVersion", "MSBuildStartupDirectory", "MSBuildNodeCount",
 		"MSBuildLastTaskResult", "MSBuildProgramFiles32", "MSBuildRuntimeType", "MSBuildVersion",
 		"MSBuildAssemblyVersion", "MSBuildSemanticVersion", "MSBuildFileVersion", "MSBuildInteractive",
 		"Project", "PropertyGroup", "ItemGroup", "ItemDefinitionGroup", "ImportGroup", "Import", "Target",
