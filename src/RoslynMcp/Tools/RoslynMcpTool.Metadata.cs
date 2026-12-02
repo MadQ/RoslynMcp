@@ -118,14 +118,13 @@ internal abstract partial class RoslynMcpTool
 	/// </summary>
 	protected static string OverloadNote(ISymbol symbol)
 	{
-		if(symbol is not IMethodSymbol { ContainingType: { } type } method)
+		// Counted as roslyn_find_overloads lists them, the tool the note names: the ordinary methods
+		// of the name the type itself declares, so no constructor and nothing inherited.
+		if(symbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary, ContainingType: { } type } method)
 			
 			return "";
 		
-		var count = method.MethodKind == MethodKind.Constructor
-			? type.InstanceConstructors.Count(IsVisibleOutside)
-			: MetadataMembersNamed(type, method.Name).Length
-		;
+		var count = type.GetMembers(method.Name).Count(member => member is IMethodSymbol { MethodKind: MethodKind.Ordinary });
 		
 		return count > 1 ? $"One of {count} overloads: roslyn_find_overloads lists them all. " : "";
 	}
@@ -203,23 +202,42 @@ internal abstract partial class RoslynMcpTool
 			if(types.Length == 0)
 				types = [type];
 			
-			if(types.Select(OwnerOf).Distinct(StringComparer.Ordinal).Count() > 1)
-				
-				return ([], AmbiguousMetadataError(compilation, [..types], containingType, "containingType"));
-			
-			return ([..types.SelectMany(owner => MetadataMembersNamed(owner, symbolName)).Distinct(SymbolEqualityComparer.Default)], null);
+			return SeveralNames(types)
+				? ([], AmbiguousMetadataError(compilation, types, null, containingType, "containingType"))
+				: (MembersOf(types, symbolName), null);
 		}
 		
 		if(FindSymbols(compilation, symbolName, null) is { Length: > 0 } source)
 			
 			return (source, null);
 		
-		var metadata = MetadataNamed(compilation, symbolName);
+		if(MetadataTypesNamed(compilation, symbolName) is { Length: > 0 } named)
+			
+			return SeveralNames(named) ? ([], AmbiguousMetadataError(compilation, named, null, symbolName, "the name")) : ([..named], null);
 		
-		return metadata.Select(OwnerOf).Distinct(StringComparer.Ordinal).Count() > 1
-			? ([], AmbiguousMetadataError(compilation, metadata, symbolName, "the name"))
-			: (metadata, null);
+		var plain = WithoutArity(symbolName);
+		var dot   = plain.LastIndexOf('.');
+		
+		if(dot <= 0 || dot == plain.Length - 1)
+			
+			return ([], null);
+		
+		// Ambiguous by the types the name's first part means, never by where a member is declared:
+		// a type's own overload and the one it inherits are one name in one type.
+		var owners = MetadataTypesNamed(compilation, plain[..dot]);
+		var member = plain[(dot + 1)..];
+		
+		return SeveralNames(owners)
+			? ([], AmbiguousMetadataError(compilation, owners, member, symbolName, "the name"))
+			: (MembersOf(owners, member), null);
 	}
+
+	/// <summary>Whether types are of more than one qualified name; the arities of one name are one.</summary>
+	static bool SeveralNames(INamedTypeSymbol[] types) => types.Select(OwnerOf).Distinct(StringComparer.Ordinal).Count() > 1;
+
+	/// <summary>The members of a name in types of one name, each once: a member <c>Task&lt;T&gt;</c> inherits is the one <c>Task</c> declares.</summary>
+	static ISymbol[] MembersOf(INamedTypeSymbol[] types, string member) =>
+		[..types.SelectMany(type => MetadataMembersNamed(type, member)).Distinct(SymbolEqualityComparer.Default)];
 
 	/// <summary>
 	///     What a symbol of a referenced assembly is a candidate by: the qualified name of the type it
@@ -229,29 +247,35 @@ internal abstract partial class RoslynMcpTool
 	static string OwnerOf(ISymbol symbol) => (symbol as INamedTypeSymbol ?? symbol.ContainingType)?.ToDisplayString(QualifiedName) ?? "";
 	
 	/// <summary>
-	///     The failure for a name that several types of referenced assemblies answer to: one candidate
-	///     per type (the members of one type are one candidate), each with its qualified name, which
-	///     picks it, and the package or assembly it is from.
+	///     The failure for a name that types of several qualified names in referenced assemblies answer
+	///     to: one candidate per name, with the package or assembly it is from and the qualified name
+	///     that picks it, which is the type's, or the type's with <paramref name="member"/> where a
+	///     member of it was asked for.
 	/// </summary>
-	static AmbiguousSymbolResult AmbiguousMetadataError(Compilation compilation, ISymbol[] symbols, string symbolName, string passedAs)
+	static AmbiguousSymbolResult AmbiguousMetadataError(Compilation compilation, INamedTypeSymbol[] types, string? member, string asked, string passedAs)
 	{
 		SymbolCandidate[] candidates = [..
-			symbols
+			types
 				.DistinctBy(OwnerOf, StringComparer.Ordinal)
-				.Select(symbol => new SymbolCandidate(
-					symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-					symbol.Kind.ToString().ToLowerInvariant(),
-					symbol.ContainingType?.ToDisplayString(QualifiedName),
-					null,
-					0) {
+				.Select(type => {
 					
-					QualifiedName = symbol.ToDisplayString(QualifiedName),
-					Assembly      = ReferenceOrigin.Of(compilation, symbol.ContainingAssembly)?.Label,
+					var qualified = type.ToDisplayString(QualifiedName);
+					
+					return new SymbolCandidate(
+						member is null ? type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) : $"{type.Name}.{member}",
+						member is null ? "namedtype" : "member",
+						member is null ? type.ContainingType?.ToDisplayString(QualifiedName) : qualified,
+						null,
+						0) {
+						
+						QualifiedName = member is null ? qualified : $"{qualified}.{member}",
+						Assembly      = ReferenceOrigin.Of(compilation, type.ContainingAssembly)?.Label,
+					};
 				})
 		];
 		
 		return new AmbiguousSymbolResult(
-			$"'{symbolName}' is the name of {candidates.Length} symbols of referenced assemblies.",
+			$"'{asked}' is the name of {candidates.Length} symbols of referenced assemblies.",
 			candidates,
 			$"Re-call with one candidate's qualifiedName as {passedAs}. If the user's intent is not clear from the conversation, ask them which candidate they meant.");
 	}

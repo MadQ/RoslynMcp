@@ -240,9 +240,19 @@ static class MetadataSymbolTests
 				
 				var answer = await References("Post", "Ledger");
 				
-				return ErrorOf(answer) is not null && answer?["candidates"]?.AsArray().Count == 2 && (answer["hint"]?.GetValue<string>() ?? "").Contains("as containingType")
-					? (true, "PASS  (two candidates)")
-					: (false, $"FAIL  ({answer?.ToJsonString()})");
+				if(ErrorOf(answer) is null || answer?["candidates"]?.AsArray().Count != 2 || !(answer["hint"]?.GetValue<string>() ?? "").Contains("as containingType"))
+					
+					return (false, $"FAIL  ({answer?.ToJsonString()})");
+				
+				// As 'Type.Member' the candidates name the member with its type, and one of them is searched.
+				var named  = await References("Ledger.Post");
+				var picked = await References("Fake.Gateway.Legacy.Ledger.Post");
+				
+				string[] names = [..(named?["candidates"]?.AsArray() ?? []).Select(candidate => candidate?["qualifiedName"]?.GetValue<string>() ?? "").Order()];
+				
+				return names is ["Fake.Gateway.Ledger.Post", "Fake.Gateway.Legacy.Ledger.Post"] && ErrorOf(picked) is null
+					? (true, "PASS  (two candidates by either form, and a candidate's name is searched)")
+					: (false, $"FAIL  (Type.Member: {named?.ToJsonString()}; picked: {picked?.ToJsonString()})");
 			}),
 			
 			// Batch and Batch<T> are one name: no qualified name tells them apart, so a candidate
@@ -265,11 +275,14 @@ static class MetadataSymbolTests
 			{
 				if(Unbuilt() is { } skip) return skip;
 				
-				var answer = await References("Redeem", "Voucher");
+				// Both forms: the overloads are declared in two types and are one name in one type,
+				// which 'Type.Member' once took for an ambiguity between the two.
+				var contained = await References("Redeem", "Voucher");
+				var qualified = await References("Voucher.Redeem");
 				
-				return TotalOf(answer) == 2
-					? (true, "PASS  (the uses of both)")
-					: (false, $"FAIL  ({answer?.ToJsonString()})");
+				return TotalOf(contained) == 2 && ErrorOf(qualified) is null && TotalOf(qualified) == 2
+					? (true, "PASS  (the uses of both, by either form)")
+					: (false, $"FAIL  (containingType: {contained?.ToJsonString()}; Type.Member: {qualified?.ToJsonString()})");
 			}),
 			
 			// A member's name alone is not looked for in referenced assemblies, and the answer says how to name it.
