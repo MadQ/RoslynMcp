@@ -177,6 +177,8 @@ cannot mistype a line.
   invokes MSBuild if clean. Use INSTEAD OF running `dotnet build` in a terminal.
   NEVER run `dotnet build` directly.
 - `roslyn_get_diagnostics` — Get compiler errors and warnings without building.
+  `changedOnly: true` (here and on `roslyn_build_project`) lists warnings only for
+  the files the git working tree changes and counts the rest.
   Use `severity: "errors"` for fast error-only checks during editing. With
   `includeAnalyzers: true` it also runs the project's analyzers and Roslyn's IDE
   analyzers (IDE0xxx: unnecessary usings, unused values, code style); their

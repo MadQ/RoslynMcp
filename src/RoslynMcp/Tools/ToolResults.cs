@@ -872,7 +872,27 @@ internal sealed record DiagnosticsResult(
 	/// <summary>With includeAnalyzers: how many analyzers ran. Absent when none did.</summary>
 	[JsonPropertyName("analyzers_run")]
 	public AnalyzersRun? AnalyzersRun { get; init; }
+	
+	/// <summary>The errors that follow from the load, counted instead of listed (#603). Absent when every error is listed.</summary>
+	[JsonPropertyName("errors_from_load")]
+	public ErrorsFromLoad? ErrorsFromLoad { get; init; }
+	
+	/// <summary>With changedOnly: what was found in files the git working tree does not change, counted (<c>25 warning(s) in 14 unchanged file(s)</c>).</summary>
+	[JsonPropertyName("not_listed")]
+	public string? NotListed { get; init; }
 }
+
+/// <summary>
+///     The errors a load that came up short of references leaves in the code, counted (#603): how
+///     many, by code, in how many files, and the messages that come most often, which name the
+///     namespaces that were not found.
+/// </summary>
+internal sealed record ErrorsFromLoad(
+	[property: JsonPropertyName("count")]    int                     Count,
+	[property: JsonPropertyName("codes")]    Dictionary<string, int> Codes,
+	[property: JsonPropertyName("files")]    int                     Files,
+	[property: JsonPropertyName("examples")] string[]                Examples
+);
 
 /// <summary>
 ///     The analyzers a diagnostics call ran: Roslyn's IDE analyzers, and the ones the project's
@@ -1054,7 +1074,16 @@ internal sealed record BuildResult(
 	[property: JsonPropertyName("duration_ms")]   long             DurationMs,
 	[property: JsonPropertyName("exit_code")]     int?             ExitCode,      // null when build_skipped is true (no build ran)
 	[property: JsonPropertyName("error_details")] string?          ErrorDetails = null // the failed build's output tail, when its output parsed into no error finding (files[] and general hold none)
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>The errors of the Roslyn check that follow from the load, counted instead of listed (#603).</summary>
+	[JsonPropertyName("errors_from_load")]
+	public ErrorsFromLoad? ErrorsFromLoad { get; init; }
+	
+	/// <summary>With changedOnly: the warnings in files the git working tree does not change, counted.</summary>
+	[JsonPropertyName("not_listed")]
+	public string? NotListed { get; init; }
+}
 
 internal sealed record ReplaceInCodeResult(
 	[property: JsonPropertyName("applied")]       bool     Applied,

@@ -124,6 +124,108 @@ internal sealed partial class WorkspaceManager
 				return [..found];
 			}
 			
+			/// <summary>
+			///     The packages <paramref name="project"/> declares that its restore does not hold (#603): a
+			///     <c>PackageReference</c> in the files a person edits whose id is in no target of the
+			///     project's assets file. A solution whose projects reference packages under one
+			///     configuration and projects under another was restored under the second and loaded
+			///     under the first: every project had an assets file and every reference it listed, so
+			///     the load was healthy, and the first sign was 485 errors for the packages' namespaces.
+			///     <para>
+			///         Read off the text, as <see cref="DeclaresPackages"/> reads it, so a condition is
+			///         not evaluated by MSBuild. A wrong "not restored" here would explain real errors
+			///         away, so only what the text settles counts: an element under no condition, under
+			///         one on the target framework alone (the assets file's libraries are those of every
+			///         target), or under a plain comparison of the configuration, judged for
+			///         <paramref name="configuration"/>. A package under any other condition (a property
+			///         of a shared props file, say, that only test projects set) is left out. Empty
+			///         where nothing can be said: no assets file, one that names another project, a
+			///         file that cannot be read.
+			///     </para>
+			/// </summary>
+			public static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
+			{
+				if(project.FilePath is not { } projectFile || FindAssetsFile(project).Path is not { } path || AssetsFile.TryRead(path) is not { } assets)
+					
+					return [];
+				
+				if(assets.ProjectPath is { } owner && !SecurityBoundary.PathComparer.Equals(owner, projectFile))
+					
+					return [];
+				
+				try {
+					
+					// A legacy project by its own file only, for the reason DeclaresPackages gives.
+					IEnumerable<System.Xml.Linq.XDocument> documents = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs
+						? boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : []
+						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary).Select(file => file.Document)
+					;
+					
+					return [..documents
+						.SelectMany(document => document.Descendants())
+						.Where(element => element.Name.LocalName == "PackageReference" && Applies(element, configuration))
+						.SelectMany(element => ((string?) element.Attribute("Include") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+						.Where(id => id.IndexOfAny(['$', '@', '%', '*']) < 0)
+						.Distinct(StringComparer.OrdinalIgnoreCase)
+						.Where(id => !assets.Libraries.Contains(id))
+						.Order(StringComparer.OrdinalIgnoreCase)];
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or System.Xml.XmlException) {
+					
+					return [];
+				}
+			}
+			
+			// '$(Configuration)' == 'Debug', with either operator and either side first.
+			static readonly System.Text.RegularExpressions.Regex ConfigurationCondition = new(
+				@"^\s*'(?<left>[^']*)'\s*(?<operator>==|!=)\s*'(?<right>[^']*)'\s*$",
+				System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+			
+			static readonly System.Text.RegularExpressions.Regex PropertyUse = new(@"\$\(\s*(?<name>[\w.]+)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+			
+			/// <summary>
+			///     Whether the text settles that an element takes part under <paramref name="configuration"/>:
+			///     every condition on it and above it is one on the target framework alone, which is
+			///     taken as met, or a plain comparison of the configuration that holds. Anything else,
+			///     an <c>Otherwise</c> branch included, is not settled and counts as no.
+			/// </summary>
+			static bool Applies(System.Xml.Linq.XElement element, string configuration)
+			{
+				foreach(var at in element.AncestorsAndSelf()) {
+					
+					if(at.Name.LocalName == "Otherwise")
+						
+						return false;
+					
+					if(((string?) at.Attribute("Condition"))?.Trim() is not { Length: > 0 } condition)
+						continue;
+					
+					string[] properties = [..PropertyUse.Matches(condition).Select(use => use.Groups["name"].Value).Distinct(StringComparer.OrdinalIgnoreCase)];
+					
+					if(properties is [var only] && only.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase))
+						continue;
+					
+					if(properties is not [var one] || !one.Equals("Configuration", StringComparison.OrdinalIgnoreCase) || ConfigurationCondition.Match(condition) is not { Success: true } comparison)
+						
+						return false;
+					
+					var (left, right) = (comparison.Groups["left"].Value.Trim(), comparison.Groups["right"].Value.Trim());
+					
+					// The side that is not the property is the value compared with.
+					var value = left.StartsWith("$(", StringComparison.Ordinal) ? right : left;
+					
+					if(value.Contains("$(", StringComparison.Ordinal))
+						
+						return false;
+					
+					if(value.Equals(configuration, StringComparison.OrdinalIgnoreCase) != (comparison.Groups["operator"].Value == "=="))
+						
+						return false;
+				}
+				
+				return true;
+			}
+			
 			/// <summary>A compile-time assembly of a package: its file name, and where the package has it.</summary>
 			readonly record struct Assembly(string FileName, string PackagePath, string Asset);
 			
@@ -138,6 +240,9 @@ internal sealed partial class WorkspaceManager
 				readonly Dictionary<string, string> aliases = new(StringComparer.OrdinalIgnoreCase);
 				
 				readonly List<string> packageFolders = [];
+				
+				/// <summary>The ids of the libraries the restore resolved, packages and projects, over every target.</summary>
+				public HashSet<string> Libraries { get; } = new(StringComparer.OrdinalIgnoreCase);
 				
 				/// <summary>The project file the restore that wrote the file was for, where the file says.</summary>
 				public string? ProjectPath { get; private set; }
@@ -159,6 +264,10 @@ internal sealed partial class WorkspaceManager
 							return null;
 						
 						var file = new AssetsFile();
+						
+						// "Humanizer.Core/2.14.1": the id is what a project file names.
+						foreach(var library in libraries.EnumerateObject())
+							file.Libraries.Add(library.Name.IndexOf('/') is > 0 and var slash ? library.Name[..slash] : library.Name);
 						
 						foreach(var target in targetList.EnumerateObject()) {
 							

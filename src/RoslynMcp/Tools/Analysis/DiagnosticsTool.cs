@@ -10,14 +10,6 @@ namespace RoslynMcp.Tools;
 [McpServerToolType]
 internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHost codeActionHost, FileLogger logger, PaginationCache paginationCache) : RoslynMcpTool(workspace, logger, paginationCache)
 {
-	// Heuristic for detecting transient workspace-load noise — a flood of type-resolution errors
-	// across many files, from a load that came up short; it stays until a reload, since the
-	// workspace's state is latched (#235).
-	const int    workspaceLoadMinErrors         = 20;
-	const double workspaceLoadNamespaceFraction = 0.60;
-	const int    workspaceLoadMinDistinctFiles  = 5;
-	static readonly HashSet<string> workspaceLoadCodes = ["CS0246", "CS0103", "CS0234", "CS0012"];
-
 	[McpServerTool(Name = "roslyn_get_diagnostics", ReadOnly = true, Title = "Get Diagnostics", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Check your code for compiler errors and warnings — fast, in-process, no build needed. " +
@@ -38,6 +30,9 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		"their diagnostics — slower; analyzer assemblies are shadow-copied before loading, so the originals are never locked. " +
 		"IDE diagnostics are mostly info or hidden, so pass severity 'info, hidden' (or 'all') to list them; " +
 		"roslyn_preview_code_fix then fixes them by id. " +
+		"When the projects loaded without the references of their packages (never restored, or restored without packages the project files declare), " +
+		"the answer leads with that and its remedy, and the errors that follow from it (types and namespaces not found) are counted in errors_from_load " +
+		"instead of listed; with filePath they are listed. " +
 		"For NuGet restore failures, MSBuild target errors, or " +
 		"source generator issues, use roslyn_build_project instead.")]
 	public async Task<object> GetDiagnostics(
@@ -48,13 +43,14 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		[Description("Number of items to skip. Default: 0.")] int skip = 0,
 		[Description("Maximum items to return (default 50, max 200). Pass 0 to return only the summary counts — a fast way to check if there are any errors without retrieving the findings. When take: 0, files is absent from the response (not an empty array).")] int take = 50,
 		[Description(PageTokenDescription)] string? page_token = null,
-		[Description("When true, also runs the project's analyzer references (NuGet + project analyzers) and Roslyn's IDE analyzers via CompilationWithAnalyzers and includes their diagnostics. Slower than compiler-only; assemblies are shadow-copied so the originals are never locked. IDE findings are mostly info or hidden: see severity. The answer's analyzers_run counts the analyzers that ran: Roslyn's own (built_in) and the ones the project's analyzer references gave (from_project). Default: false.")] bool includeAnalyzers = false)
+		[Description("When true, also runs the project's analyzer references (NuGet + project analyzers) and Roslyn's IDE analyzers via CompilationWithAnalyzers and includes their diagnostics. Slower than compiler-only; assemblies are shadow-copied so the originals are never locked. IDE findings are mostly info or hidden: see severity. The answer's analyzers_run counts the analyzers that ran: Roslyn's own (built_in) and the ones the project's analyzer references gave (from_project). Default: false.")] bool includeAnalyzers = false,
+		[Description("When true, warnings and lesser findings are listed only for the files the git working tree changes (modified, added or untracked, staged or not); the ones in other files are counted in not_listed ('25 warning(s) in 14 unchanged file(s)'). Errors are always listed, wherever they are. For checking an edit without the project's standing warnings. Default: false.")] bool changedOnly = false)
 	{
 		// Every argument that decides the result is in here, the project among them: together with
 		// the tool's name and the file they are what a cached result set is found again by.
 		// The severity as one spelling of its levels, so that 'warning, error' and 'errors,warnings'
 		// are one query to the cache.
-		using var scope = BeginTool("roslyn_get_diagnostics", filePath, new { projectPath, severity = SeverityKey(severity), skip, take, includeAnalyzers });
+		using var scope = BeginTool("roslyn_get_diagnostics", filePath, new { projectPath, severity = SeverityKey(severity), skip, take, includeAnalyzers, changedOnly });
 		
 		if(!TryParseSeverities(severity, out var levels, out var severityError))
 			
@@ -243,18 +239,9 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			.ToArray()
 		;
 		
-		var errorCount   = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Error).Length;
+		var errorsOnly   = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Error);
+		var errorCount   = errorsOnly.Length;
 		var warningCount = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Warning).Length;
-		var total        = filtered.Length;
-		
-		var summary = errorCount == 0 && warningCount == 0
-			? "0 errors, 0 warnings"
-			: $"{errorCount} error(s), {warningCount} warning(s)"
-		;
-		
-		// What is listed, where it is not the default: the counts above are not what the list holds.
-		if(!levels.SetEquals(DefaultLevels))
-			summary += $"; listing {Describe(levels)}: {total}";
 		
 		// The analyzers' findings at the levels the list leaves out, counted over what the list is
 		// drawn from (the files diagnosed, each finding once): a list that is
@@ -264,21 +251,16 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// compiler's own info and hidden findings are few, and a default call stays as it was.
 		if(includeAnalyzers && LeftOut(found, levels) is { } leftOut)
 			analyzerNote = analyzerNote is null ? leftOut : $"{analyzerNote} {leftOut}";
-
-		// Detect transient workspace-load noise: flood of type-resolution failures across many files.
-		// Full-project queries only — a file-scoped query hitting the same pattern is plausibly real
-		// breakage in one file, not workspace load state.
-		var    possibleLoadIssue = false;
 		
-		string? hint              = null;
-
-		string[]? loadWarnings = null;
-
-		// Ask the workspace directly before falling back to the error-shape heuristic. A workspace
+		var       possibleLoadIssue = false;
+		string?   hint              = null;
+		string[]? loadWarnings      = null;
+		
+		// Ask the workspace directly before falling back to the shape of the errors. A workspace
 		// that loaded without metadata references, or with an MSBuild failure on a project file
 		// (#300), is an authoritative answer, and it does not
-		// depend on error volume — a small project produces only a handful of phantom errors, far
-		// below the thresholds below, and would otherwise be reported as ordinary broken code.
+		// depend on error volume: a small project produces only a handful of phantom errors, far
+		// below what counts as a flood, and would otherwise be reported as ordinary broken code.
 		var health = TryGetHealth(projectPath)
 		;
 		
@@ -286,12 +268,30 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// make this one's diagnostics phantom.
 		if(health is not null && targets.FirstOrDefault(target => target.Project is not null).Project is { } first)
 			health = health.Covering(first.Solution, targets.Select(target => target.Project?.FilePath).OfType<string>());
-
-		if(health is { IsHealthy: false }) {
-
+		
+		var unhealthy = health is { IsHealthy: false };
+		
+		// The shape of a load that came up short, over every error, whatever is listed: the guess is
+		// about the workspace, not the page. Full-project queries only: one file full of unknown
+		// names is plausibly that file's own breakage.
+		var ofTheCodes = Array.FindAll(errorsOnly, d => LoadErrors.IsOne(d.Id));
+		var flood      = filePath is null && LoadErrors.IsFlood(errorCount, ofTheCodes.Length, errorsOnly.Select(d => d.Location.SourceTree?.FilePath).Distinct().Count());
+		
+		// A load can be healthy and still lack packages (#603): restored under another configuration,
+		// each project has an assets file and every reference it lists. Asked only when there are
+		// such errors to explain, and only of the projects that have them: it reads files.
+		LoadErrors.Stale[] stale = [];
+		
+		if(!unhealthy && ofTheCodes.Length > 0 && TryResolveFileContext(projectPath, out _, out var boundary, out _))
+			stale = LoadErrors.StaleRestores(
+				targets.Where(target => ofTheCodes.Any(d => d.Location.SourceTree is { } tree && target.Compilation.ContainsSyntaxTree(tree))).Select(target => target.Project),
+				boundary);
+		
+		if(unhealthy) {
+			
 			possibleLoadIssue = true;
-			loadWarnings      = health.LoadWarnings is { Length: > 0 } w ? w : null;
-
+			loadWarnings      = health!.LoadWarnings is { Length: > 0 } w ? w : null;
+			
 			// "May be": a failure of the project file itself (an import that is not there) and a real
 			// error in the source can come together, and no reload repairs the first (#300 review).
 			// A project that was never restored is not contention, and no reload repairs it (#399).
@@ -304,33 +304,83 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 					+ "reload will. roslyn_build_project tells the two apart — it detects this state and runs a real "
 					+ "dotnet build rather than trusting this compilation.";
 		}
-		else if(filePath is null && errorCount >= workspaceLoadMinErrors) {
-
-			// Over every error, whatever is listed: the guess is about the workspace, not the page.
-			var errorsOnly    = Array.FindAll(found, d => d.Severity == DiagnosticSeverity.Error);
-			var loadCodeCount = Array.FindAll(errorsOnly, d => workspaceLoadCodes.Contains(d.Id)).Length;
-			var distinctFiles = errorsOnly.Select(d => d.Location.SourceTree?.FilePath).Distinct().Count();
-
-			if((double) loadCodeCount / errorsOnly.Length >= workspaceLoadNamespaceFraction
-				&& distinctFiles >= workspaceLoadMinDistinctFiles) {
-
-				// The workspace reports itself healthy, so this is a guess — but the old advice
-				// ("wait a few seconds and retry, or call roslyn_build_project to verify") was
-				// actively wrong: the state is latched until a reload, and build_project
-				// short-circuits on this same compilation and repeats the errors (issue #235).
-				possibleLoadIssue = true;
-
-				hint = "High volume of CS0246/CS0103/CS0234/CS0012 across many files. If the project really "
-					+ "does build, the workspace may have loaded badly — call roslyn_reload, or "
-					+ "roslyn_check_drift to inspect workspace health. Note that roslyn_build_project "
-					+ "short-circuits on this same compilation, so pass forceBuild: true to run a real build.";
-			}
+		else if(stale.Length > 0) {
+			
+			possibleLoadIssue = true;
+			hint              = LoadErrors.StaleHint(stale, flood);
 		}
-
+		else if(flood) {
+			
+			// The workspace reports itself healthy, so this is a guess — but the old advice
+			// ("wait a few seconds and retry, or call roslyn_build_project to verify") was
+			// actively wrong: the state is latched until a reload, and build_project
+			// short-circuits on this same compilation and repeats the errors (issue #235).
+			possibleLoadIssue = true;
+			
+			hint = "High volume of CS0246/CS0103/CS0234/CS0012 across many files. If the project really "
+				+ "does build, the workspace may have loaded badly — call roslyn_reload, or "
+				+ "roslyn_check_drift to inspect workspace health. Note that roslyn_build_project "
+				+ "short-circuits on this same compilation, so pass forceBuild: true to run a real build.";
+		}
+		
+		static LoadErrors.Finding Read(Diagnostic d) => new(d.Id, d.Severity.ToString().ToLowerInvariant(), d.Location.SourceTree?.FilePath, d.GetMessage());
+		
+		// The errors that follow from such a load are counted, not listed (#603): 485 of them after a
+		// small edit read as 485 things the edit broke. Where the load itself says it is short, and
+		// where a stale restore and the shape of the errors agree; a guess from the shape alone lists
+		// everything, as does a call for one file, which is how the counted ones are seen.
+		ErrorsFromLoad? fromLoad = null;
+		
+		// Only in the projects the load left short, and those built on them: an unknown name in a
+		// project beside them is the code's.
+		if(filePath is null && (unhealthy || (stale.Length > 0 && flood))) {
+			
+			var explained = unhealthy
+				? LoadErrors.FilesOf(targets, project => health!.LacksReferences(ProjectKey.Of(project)))
+				: LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)))
+			;
+			
+			(filtered, fromLoad) = LoadErrors.Count(filtered, Read, explained);
+		}
+		
+		if(fromLoad is not null)
+			hint = LoadErrors.Lead(fromLoad, errorCount) + hint;
+		
+		// Only what changed (#603): the standing warnings of files nobody touched are counted.
+		string? notListed = null;
+		string? caution   = null;
+		
+		if(changedOnly) {
+			
+			var (changed, problem) = await LoadErrors.ChangedFilesAsync(rootPath, cancellationToken);
+			
+			caution = problem;
+			
+			if(changed is not null)
+				(filtered, notListed) = LoadErrors.ChangedOnly(filtered, Read, changed);
+		}
+		
+		var total = filtered.Length;
+		
+		var summary = errorCount == 0 && warningCount == 0
+			? "0 errors, 0 warnings"
+			: $"{errorCount} error(s), {warningCount} warning(s)"
+		;
+		
+		// What is listed, where it is not the default: the counts above are not what the list holds.
+		if(!levels.SetEquals(DefaultLevels))
+			summary += $"; listing {Describe(levels)}: {total}";
+		
+		if(fromLoad is not null)
+			summary += $"; {fromLoad.Count} error(s) from the load counted, not listed";
+		
+		if(notListed is not null)
+			summary += $"; not listed: {notListed}";
+		
 		// A recovered episode still explains results the caller may have already acted on.
 		if(possibleLoadIssue && health?.LastUnhealthyLoad is { Length: > 0 } episode)
 			hint += $" Last unhealthy load: {episode}";
-
+		
 		if(analyzerNote is not null)
 			hint = hint is null ? analyzerNote : $"{analyzerNote} {hint}";
 		
@@ -357,7 +407,10 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				possibleLoadIssue,
 				loadWarnings) {
 					Hint = hint,
-					AnalyzersRun = analyzersRun
+					AnalyzersRun = analyzersRun,
+					ErrorsFromLoad = fromLoad,
+					NotListed = notListed,
+					Caution = caution
 				}
 			);
 		
@@ -383,7 +436,10 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 				possibleLoadIssue,
 				loadWarnings) {
 					Hint = hint,
-					AnalyzersRun = analyzersRun
+					AnalyzersRun = analyzersRun,
+					ErrorsFromLoad = fromLoad,
+					NotListed = notListed,
+					Caution = caution
 				}
 		;
 		

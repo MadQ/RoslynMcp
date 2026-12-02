@@ -186,6 +186,26 @@ its own file only, since a shared props file often adds packages for SDK project
 or `roslyn_reload` alone repeats the same load. A `global.json` that pins an older SDK also avoids
 it, but a restore is the fix.
 
+### A restore that lacks packages the project declares
+
+**Symptom:** a flood of `CS0246` / `CS0234` for the namespaces of some packages, in projects that
+were restored, while `roslyn_check_drift` reports a healthy workspace. The hint of
+`roslyn_get_diagnostics` names the projects and the packages ("the restore lacks packages the
+project files declare, on App (Contoso.Client)"), and the errors are counted in `errors_from_load`
+instead of listed.
+
+**Cause:** the projects were restored without those packages: under another configuration than
+the one the workspace loads in (a `PackageReference` under `'$(Configuration)' != 'LocalRefs'`,
+restored with `-p:Configuration=LocalRefs`), or before the packages were added. Each project has
+an assets file and every reference it lists, so nothing about the load is wrong; the assets file
+is. The server reads the declared packages off the project files' text and counts only what the
+text settles: a package under no condition, under one on the target framework, or under a plain
+comparison of the configuration, which it judges for `Debug`. A package under any other condition
+is not claimed, and the diagnostics are then listed whole.
+
+**Fix:** `roslyn_restore_packages`, which restores under the default configuration and reloads
+the workspace. To see the counted errors of one file, pass `filePath`.
+
 ### A type from a package is "not found", but the project builds fine
 
 **Symptom:** a tool answers "not found" for a type of a NuGet package, or `roslyn_get_diagnostics`
