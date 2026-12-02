@@ -277,16 +277,21 @@ internal static partial class ProjectEvaluation
 	///     XML is left out.
 	/// </summary>
 	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary)
-		=> AuthoredFiles(projectFile, boundary, _ => true)
+		=> AuthoredFiles(projectFile, boundary, _ => true, out _)
 	;
 	
 	/// <summary>
 	///     <see cref="AuthoredFiles(string, SecurityBoundary)"/> without the files reached only through an
 	///     <c>Import</c> element that <paramref name="follows"/> turns down (#603): a reader that claims
-	///     what the files declare must not take a file a condition on its import keeps out.
+	///     what the files declare must not take a file a condition on its import keeps out. Such a
+	///     reader must also know when the list is short of a file that is there:
+	///     <paramref name="whole"/> is false when one could not be read or was not XML, or when the
+	///     walk stopped at its limit of files.
 	/// </summary>
-	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows)
+	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows, out bool whole)
 	{
+		whole = true;
+		
 		var files = new List<(string Path, XDocument Document)>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
 		var queue = new Queue<string>();
@@ -311,6 +316,8 @@ internal static partial class ProjectEvaluation
 				document = FileReader.LoadXml(path, LoadOptions.SetLineInfo);
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or XmlException) {
+				
+				whole = false;
 				continue;
 			}
 			
@@ -344,6 +351,10 @@ internal static partial class ProjectEvaluation
 				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) { }
 			}
 		}
+		
+		// Stopped at the limit with files still to read.
+		if(queue.Any(path => !seen.Contains(path)))
+			whole = false;
 		
 		return files;
 	}

@@ -74,7 +74,9 @@ static class LoadErrorsTests
 		var unsettled = TestFixtures.NewMsBuildProject("UnsettledRestore", extraProjectXml:
 			"""<ItemGroup Condition="'$(UseGateway)' == 'true'"><PackageReference Include="Fake.Gateway" Version="2.0.1" /></ItemGroup>""");
 		
-		// Five packages the restore lacks, four it never owed and one the text cannot say it owes. Each has a name of its own, so that a
+		// Seven packages the restore lacks, six it never owed and one the text cannot say it owes.
+		// The last two: one in a target nothing runs, and one in the second branch of a Choose
+		// whose first branch holds, under a condition that read alone is true. Each has a name of its own, so that a
 		// failure says which reading went wrong.
 		var unowed = TestFixtures.NewMsBuildProject("UnowedPackages", extraProjectXml:
 			"""
@@ -83,6 +85,11 @@ static class LoadErrorsTests
 			<ItemGroup><PackageReference Include="Fake.Removed" Version="1.0.0" /><PackageReference Remove="Fake.Removed" /></ItemGroup>
 			<ItemGroup Condition="'$(Configuration)|AnyCPU' != 'Debug|AnyCPU'"><PackageReference Include="Fake.Platform" Version="1.0.0" /></ItemGroup>
 			<ItemGroup><PackageReference Include="Fake.TakenOut" Version="1.0.0" /></ItemGroup>
+			<Target Name="NeverRun"><ItemGroup><PackageReference Include="Fake.InTarget" Version="1.0.0" /></ItemGroup></Target>
+			<Choose>
+			  <When Condition="'$(Configuration)' != 'Nowhere'"><PropertyGroup><FirstBranchWon>true</FirstBranchWon></PropertyGroup></When>
+			  <When Condition="'$(Configuration)' == 'Debug'"><ItemGroup><PackageReference Include="Fake.SecondBranch" Version="1.0.0" /></ItemGroup></When>
+			</Choose>
 			<Import Project="Drops.props" Condition="'$(DropIt)' == 'true'" />
 			""");
 		
@@ -274,7 +281,7 @@ static class LoadErrorsTests
 				var hint   = Text(answer, "hint");
 				
 				return answer?["errors_from_load"] is null && answer?["total"]?.GetValue<int>() == uses + 1 && !hint.Contains("Fake.") && hint.Contains("High volume")
-					? (true, "PASS  (every error listed, none of the five packages named)")
+					? (true, "PASS  (every error listed, none of the seven packages named)")
 					: (false, $"FAIL  (expected all {uses + 1} errors listed and no package claimed, hint '{hint}': {answer?.ToJsonString()})");
 			}),
 			

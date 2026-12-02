@@ -168,16 +168,24 @@ internal sealed partial class WorkspaceManager
 					
 					IEnumerable<System.Xml.Linq.XDocument> own = legacy && boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : [];
 					
+					var (declaredWhole, removedWhole) = (true, true);
+					
 					// What is declared: only in the files the text settles are read.
 					var references = References(legacy ? own
-						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets)).Select(file => file.Document));
+						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets), out declaredWhole).Select(file => file.Document));
 					
 					// What is taken out again: in every file, one behind a conditional import included,
 					// and whatever condition the Remove is under. Whether it applies is MSBuild's to
 					// say, and a package it may have removed is not claimed.
 					var removes = Array.FindAll(
-						References(legacy ? own : Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary).Select(file => file.Document)),
+						References(legacy ? own : Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out removedWhole).Select(file => file.Document)),
 						element => element.Attribute("Remove") is not null);
+					
+					// A file that is there and was not read (held by an editor mid-save, malformed, past
+					// the walk's limit) may hold the Remove or the condition that says otherwise.
+					if(!declaredWhole || !removedWhole)
+						
+						return [];
 					
 					// A Remove that needs evaluating (@(PackageReference), a property, a wildcard) may
 					// take out any of them, so nothing is claimed.
@@ -222,15 +230,16 @@ internal sealed partial class WorkspaceManager
 			///     framework <paramref name="assets"/> has a target for: the libraries compared with are those
 			///     of every target, so that the package is one of them is all that is asked, and a framework
 			///     the project does not target (a shared props file's package for net48) would be claimed
-			///     for a restore that never owed it. Anything else is not settled and counts as no: an
-			///     <c>Otherwise</c> branch, a function call, and a property side that is more than the property
+			///     for a restore that never owed it. Anything else is not settled and counts as no: a
+			///     branch of a <c>Choose</c>, an element inside a <c>Target</c>, a function call, and a property side that is more than the property
 			///     (<c>'$(Configuration)|$(Platform)'</c>, <c>'$(Configuration)|AnyCPU'</c>).
 			/// </summary>
 			static bool Applies(System.Xml.Linq.XElement element, string configuration, AssetsFile assets)
 			{
 				foreach(var at in element.AncestorsAndSelf()) {
 					
-					if(at.Name.LocalName == "Otherwise")
+					// A target may never run, and a When is taken only when no When before it was.
+					if(at.Name.LocalName is "Otherwise" or "When" or "Target")
 						
 						return false;
 					
