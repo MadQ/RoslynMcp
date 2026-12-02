@@ -17,13 +17,16 @@ using System.Text.Json.Nodes;
 ///     <para>
 ///         Fixture <c>fromFile</c> has the settings in its config file, beside three entries
 ///         that must be refused (<c>Configuration</c> and <c>TargetFramework</c> as properties,
-///         and a value that would set a second property). Fixture <c>plain</c> is the same
+///         values that would set a second property, and a name MSBuild does not take). Fixture <c>plain</c> is the same
 ///         project without a config file: the control for the harness's own server, and the
 ///         root of a server started with the settings on its command line, with an environment
 ///         variable that names another flavor to show that the command line's list wins whole.
 ///         Fixture <c>refs</c> is the state of the report for the restore: a package that exists
 ///         nowhere, referenced under every configuration but <c>DebugRefs</c>. A restore under
 ///         <c>DebugRefs</c> needs nothing and succeeds; under any other it fails on the package.
+///         Fixture <c>inSolution</c> is a project under a solution file that declares no
+///         configurations of its own, so it has Debug and Release: a command on that solution
+///         under <c>DebugRefs</c> fails in MSBuild, and the answer must say why.
 ///     </para>
 ///     Every fixture is written before the server first sees it.
 /// </summary>
@@ -49,14 +52,22 @@ static class BuildSettingsTests
 		plain.Write("Code.cs", Source);
 		refs.Write("Code.cs", "class Whole { }\n");
 		
-		// Three entries the server must leave out, and the one it takes.
+		// Five entries the server must leave out, and the one it takes. A ',' splits a value on a
+		// dotnet command line as a ';' does, and MSBuild refuses a '.' in a name it is to set: each
+		// would load and then fail, or change, every command.
 		fromFile.Write(".madq_roslynmcp.json", """
 			{
 			  "configuration": "DebugRefs",
-			  "properties": { "Configuration": "Release", "TargetFramework": "net48", "Twice": "a;Flavor=red", "Flavor": "blue" }
+			  "properties": { "Configuration": "Release", "TargetFramework": "net48", "Twice": "a;Flavor=red", "Comma": "a,Flavor=red", "Dotted.Name": "1", "Flavor": "blue" }
 			}
 			""");
 		refs.Write(".madq_roslynmcp.json", "{ \"configuration\": \"DebugRefs\" }\n");
+		
+		var inSolution = TestFixtures.NewMsBuildProject("SettingsSln");
+		
+		inSolution.Write("Code.cs", "class Whole { }\n");
+		inSolution.Write("Settings.slnx", $"<Solution>\n  <Project Path=\"{Path.GetFileName(inSolution.Csproj!)}\" />\n</Solution>\n");
+		inSolution.Write(".madq_roslynmcp.json", "{ \"configuration\": \"DebugRefs\" }\n");
 		
 		// Restored outside the server, so that the loads below are of restored projects. Not
 		// refs: its restore is the test.
@@ -73,6 +84,11 @@ static class BuildSettingsTests
 		var (process, own) = await DefaultWorkspaceTests.StartServerWithArgsAsync(ctx, plain.Dir, logPath,
 			new Dictionary<string, string> { ["ROSLYNMCP_PROPERTIES"] = "Flavor=red", ["ROSLYNMCP_CONFIGURATION"] = "Release" },
 			$"--configuration DebugRefs --property Flavor=blue --root \"{plain.Dir}\"");
+		
+		// And one for the environment alone, which the first never lets decide.
+		var (envProcess, envOwn) = await DefaultWorkspaceTests.StartServerWithArgsAsync(ctx, plain.Dir, Path.Combine(TestFixtures.TempRoot, "logs", $"settings-env-{Guid.NewGuid():N}.log"),
+			new Dictionary<string, string> { ["ROSLYNMCP_PROPERTIES"] = "Flavor=blue;Comma=a,b", ["ROSLYNMCP_CONFIGURATION"] = "DebugRefs" },
+			$"--root \"{plain.Dir}\"");
 		
 		Task<JsonNode?> Call(string tool, object args) => ctx.CallToolJsonAsync(tool, args);
 		
@@ -179,6 +195,42 @@ static class BuildSettingsTests
 					: (false, $"FAIL  (succeeded with bin/DebugRefs/net10.0/{name}: {built}; a bin/Debug: {other}; {Show(answer)})");
 			}),
 			
+			// A clean removes what that build recorded, so it must be the same configuration's:
+			// under the default one it would find nothing to delete and the assembly would stay.
+			// Runs after the build above, whose output it deletes.
+			new("build settings: roslyn_clean_solution cleans the configuration the workspace is loaded under", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var assembly = Path.Combine(fromFile.Dir, "bin", "DebugRefs", "net10.0", Path.GetFileNameWithoutExtension(fromFile.Csproj!) + ".dll");
+				
+				if(!File.Exists(assembly))
+					
+					return (false, "FAIL  (nothing to clean: the build test before this one left no assembly under bin/DebugRefs)");
+				
+				var answer = await Call("roslyn_clean_solution", new { projectPath = fromFile.Csproj });
+				
+				return !File.Exists(assembly)
+					? (true, "PASS  (the assembly under bin/DebugRefs is gone)")
+					: (false, $"FAIL  (the assembly under bin/DebugRefs is still there: {Show(answer)})");
+			}),
+			
+			// A workspace loads each project on its own, so a configuration only the projects
+			// declare loads; a command on the solution asks the solution file, which has Debug and
+			// Release. MSBuild's MSB4126 alone does not say that the name is the session's, nor
+			// what to do, and the restore is the remedy other hints send an agent to.
+			new("build settings: a command on a solution without the session's configuration says so", async () =>
+			{
+				var answer  = await Call("roslyn_restore_packages", new { projectPath = inSolution.PathOf("Settings.slnx") });
+				var message = answer?["Message"]?.GetValue<string>() ?? answer?["message"]?.GetValue<string>() ?? "";
+				
+				return message.Contains("has no configuration 'DebugRefs'") && message.Contains(".madq_roslynmcp.json") && message.Contains("pass a project file as projectPath")
+					? (true, "PASS  (the failed restore names the configuration, its source and the two remedies)")
+					: (false, $"FAIL  (expected a failed restore that names DebugRefs, where it is set and what to do: {Show(answer)})");
+			}),
+			
 			// The state of the report, repaired by the tool the hint names. The project was never
 			// restored. Under DebugRefs its one package is not referenced, so the restore needs
 			// nothing and succeeds, and the reload it flags finds a restored project. Under any
@@ -235,11 +287,35 @@ static class BuildSettingsTests
 			}),
 		};
 		
+		// The environment alone, in a third server: nothing on the command line, so the variables
+		// decide. One of the two properties has a ',' in its value and must be left out.
+		tests.Add(new("build settings: ROSLYNMCP_CONFIGURATION and ROSLYNMCP_PROPERTIES reach the load on their own", async () =>
+		{
+			if(setupProblem is not null)
+				
+				return Skip.SetupUnavailable(setupProblem);
+			
+			if(envOwn is null)
+				
+				return (false, "FAIL  (the server with the environment variables did not answer initialize)");
+			
+			var answer = await envOwn.CallToolJsonAsync("roslyn_get_diagnostics", new { severity = "error" });
+			var set    = (await envOwn.CallToolJsonAsync("roslyn_info", new { }))?["build_settings"];
+			
+			return answer?["error_count"]?.GetValue<int>() == 0
+				&& set?["configuration_source"]?.GetValue<string>() == "ROSLYNMCP_CONFIGURATION"
+				&& set["properties"] is JsonObject { Count: 1 } properties && properties["Flavor"]?.GetValue<string>() == "blue"
+				&& set["properties_source"]?.GetValue<string>() == "ROSLYNMCP_PROPERTIES"
+				? (true, "PASS  (no error; build_settings names the two variables, with Flavor=blue alone)")
+				: (false, $"FAIL  (errors: {Show(answer)}; build_settings: {Show(set)})");
+		}));
+		
 		return new TestGroup($"Build Settings ({tests.Count} tests)", tests, Teardown: async () => {
 			
 			await DefaultWorkspaceTests.StopServerAsync(process, own);
+			await DefaultWorkspaceTests.StopServerAsync(envProcess, envOwn);
 			
-			foreach(var fx in new[] { fromFile, plain, refs })
+			foreach(var fx in new[] { fromFile, plain, refs, inSolution })
 				fx.Dispose();
 		});
 	}

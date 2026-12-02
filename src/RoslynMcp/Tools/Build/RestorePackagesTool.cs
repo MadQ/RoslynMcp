@@ -63,7 +63,7 @@ internal sealed class RestorePackagesTool : RoslynMcpTool
 		var success = exitCode == 0;
 		var message = success
 			? settings.IsNone ? "Packages restored successfully." : $"Packages restored successfully ({settings.Describe()})."
-			: $"Restore failed with exit code {exitCode}."
+			: $"Restore failed with exit code {exitCode}." + (settings.SolutionConfigurationHint(output) is { } noSuch ? " " + noSuch : "")
 		;
 		
 		// A project loaded before its restore has no references until it reloads, and nothing else would

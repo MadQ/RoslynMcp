@@ -445,6 +445,12 @@ internal sealed class ServerArgs
             : !envProperties.IsEmpty ? (envProperties, "ROSLYNMCP_PROPERTIES")
             : (cliProperties, (string?) null);
 
+        // -p is --preload here and a property for dotnet: "-p Flavor=blue" preloaded a path of that
+        // name and set nothing, in silence. Said for what names no file or directory.
+        foreach(var path in preload)
+            if(BuildSettings.Split(path) is (var name, not null) && BuildSettings.InvalidProperty(name, "x") is null && !File.Exists(path) && !Directory.Exists(path))
+                warnings.Add($"--preload '{path}' names no file or directory and reads like a property — -p is --preload; an MSBuild property is --property {path}");
+
         // Explicit flag beats the positional alias; either beats the env var. Empty means absent —
         // an empty root carries no meaning, same reasoning as MsBuildPath below.
         Root = NullIfEmpty(rootFlag) ?? NullIfEmpty(rootPositional) ?? NullIfEmpty(Env("ROSLYNMCP_ROOT"));

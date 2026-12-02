@@ -64,7 +64,7 @@ return scope.Failed(ex.Message, new CleanResult(false, ex.Message, ex.InnerExcep
 var success = exitCode == 0;
 var message = success
 ? "Solution cleaned successfully. The outputs the build recorded were removed."
-: $"Clean failed with exit code {exitCode}."
+: $"Clean failed with exit code {exitCode}." + (settings.SolutionConfigurationHint(output) is { } noSuch ? " " + noSuch : "")
 ;
 
 return scope.Outcome(message, new CleanResult(success, message, output));

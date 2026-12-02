@@ -296,14 +296,18 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     The configuration and properties the workspace serving <paramref name="projectPath"/> is
 	///     evaluated under (#603), for a <c>dotnet</c> command that is to see the project as the load
 	///     did. Never throws, as <see cref="TryGetHealth"/> does not: where the workspace cannot be
-	///     had, the command runs as it did before there were settings.
+	///     had, the command runs as it did before there were settings, and the log says so, since a
+	///     restore under the default configuration reports success like any other.
 	/// </summary>
 	protected BuildSettings BuildSettingsOf(string projectPath)
 	{
 		try {
 			return workspace.GetBuildSettings(projectPath);
 		}
-		catch {
+		catch(Exception ex) {
+			
+			logger.LogInfo("BuildSettings", $"WARN: the settings of the workspace for '{projectPath}' could not be had ({ex.GetType().Name}: {ex.Message}) — the command runs without a configuration or properties");
+			
 			return BuildSettings.None;
 		}
 	}

@@ -236,8 +236,9 @@ internal class SetupProjectCommand : CliCommand
 				break;
 		}
 		
-		// The configuration the workspace is loaded, restored and built under (#603). Dropped from
-		// an existing file when the server would refuse it.
+		// The configuration the workspace is loaded, restored and built under (#603). A value the
+		// server would refuse counts as none, and is taken out of the file below.
+		var hadConfiguration     = root.ContainsKey("configuration");
 		var currentConfiguration = root["configuration"] is JsonValue configurationNode
 			&& configurationNode.TryGetValue<string>(out var existingConfiguration)
 			&& BuildSettings.InvalidConfiguration(existingConfiguration) is null
@@ -398,8 +399,10 @@ internal class SetupProjectCommand : CliCommand
 		else
 			root["vsVersion"] = vsVersion;
 		
-		// Left as it is where it was not asked about (an adhoc workspace) and not changed.
-		if(configuration.Length == 0 && currentConfiguration.Length > 0)
+		// Left as it is where it was not asked about (an adhoc workspace) and not changed. A
+		// key the server refuses (currentConfiguration is then empty) goes too: it only draws a
+		// warning at every start.
+		if(configuration.Length == 0 && hadConfiguration)
 			root.Remove("configuration");
 		else if(configuration.Length > 0)
 			root["configuration"] = configuration;

@@ -89,7 +89,8 @@ static int PrintHelp()
                                       Default: MSBuild's, which is Debug.
               --property <Name=Value> An MSBuild global property for every workspace load and
                                       dotnet command (repeatable). Not Configuration or
-                                      TargetFramework.
+                                      TargetFramework. Shown in roslyn_info and the log:
+                                      no place for a secret. (-p is --preload.)
           -p, --preload      <path>   Pre-warm workspace on startup (repeatable)
               --log-path     <path>   Log file base path (empty string = disable logging)
               --msbuild-path <path>   Override MSBuild installation path — a dotnet SDK

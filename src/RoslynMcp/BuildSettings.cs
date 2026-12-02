@@ -18,7 +18,7 @@ namespace RoslynMcp;
 ///     <para>
 ///         The values reach an MSBuild command line, and some come from a committed file, so each
 ///         is checked before it is kept: a name is an MSBuild property name, and a value holds
-///         nothing that would set a second property or be expanded (<c>;</c>, a quote,
+///         nothing that would set a second property or be expanded (<c>;</c>, <c>,</c>, a quote,
 ///         <c>$(</c>, <c>@(</c>, <c>%</c>). <c>Configuration</c> has its own setting, and
 ///         <c>TargetFramework</c> as a global property breaks every multi-targeted project, so
 ///         neither is taken as a property. No trust is asked for the file's values: loading a
@@ -39,8 +39,10 @@ internal sealed partial record BuildSettings(
 	/// <summary>Nothing set: a load as MSBuild evaluates a project by default.</summary>
 	public static readonly BuildSettings None = new(null, null, [], null);
 	
-	// An MSBuild property name. \z, not $: that also matches before a final line break.
-	[GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_.\-]{0,99}\z")]
+	// An MSBuild property name: no '.', which a name to read may hold (an item's metadata)
+	// and MSBuild refuses in one to set (MSB4177). \z, not $: that also matches before a final
+	// line break.
+	[GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_\-]{0,99}\z")]
 	private static partial Regex PropertyName();
 	
 	// A configuration name: no ';' or '=', which would set a second property, no quote or space.
@@ -90,7 +92,7 @@ internal sealed partial record BuildSettings(
 	{
 		if(name is null || !PropertyName().IsMatch(name))
 			
-			return "a property name is letters, digits, '_', '.' and '-', starting with a letter or '_'";
+			return "a property name is letters, digits, '_' and '-', starting with a letter or '_'";
 		
 		if(name.Equals("Configuration", StringComparison.OrdinalIgnoreCase))
 			
@@ -110,10 +112,12 @@ internal sealed partial record BuildSettings(
 		
 		// What would set a second property, end the argument, or be expanded by MSBuild in one of
 		// the two ways the value reaches it (a command line, the workspace's property table) and
-		// not in the other.
-		if(value.AsSpan().IndexOfAny(';', '"', '%') >= 0 || value.Contains("$(", StringComparison.Ordinal) || value.Contains("@(", StringComparison.Ordinal) || value.Any(char.IsControl))
+		// not in the other. A ',' is the first: a command line's -p: splits at it as at a ';'
+		// ("x,TargetFramework=net48" set the property refused above, and "CS1591,CS0618" failed
+		// every command with MSB1006), while the table took the value whole.
+		if(value.AsSpan().IndexOfAny([';', ',', '"', '%']) >= 0 || value.Contains("$(", StringComparison.Ordinal) || value.Contains("@(", StringComparison.Ordinal) || value.Any(char.IsControl))
 			
-			return "a value holds no ';', '\"', '%', '$(' or '@(' and no control character";
+			return "a value holds no ';', ',', '\"', '%', '$(' or '@(' and no control character";
 		
 		return null;
 	}
@@ -187,6 +191,21 @@ internal sealed partial record BuildSettings(
 		foreach(var (name, value) in Properties)
 			yield return $"-p:{name}={value}";
 	}
+	
+	/// <summary>
+	///     What to say when a <c>dotnet</c> command on a solution failed because the solution file
+	///     has no configuration of the session's name (MSB4126), or null when
+	///     <paramref name="output"/> shows no such failure. A load takes each project on its own,
+	///     so it succeeds under a configuration only the projects declare; a command on the
+	///     solution asks the solution file first, and the remedy a hint named (a restore) then
+	///     failed with MSBuild's words alone.
+	/// </summary>
+	public string? SolutionConfigurationHint(string output)
+		=> Configuration is not null && output.Contains("MSB4126", StringComparison.Ordinal)
+			? $"The solution file has no configuration '{Configuration}' (MSB4126), which is the session's ({ConfigurationSource}): "
+				+ "a command on a whole solution needs it there, while the workspace loads each project on its own. "
+				+ "Add the configuration to the solution file, or pass a project file as projectPath."
+			: null;
 	
 	/// <summary>The settings in a line of the log or a hint: <c>configuration DebugRefs, Foo=1</c>.</summary>
 	public string Describe()

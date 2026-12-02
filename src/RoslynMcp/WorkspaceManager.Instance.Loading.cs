@@ -239,7 +239,7 @@ internal sealed partial class WorkspaceManager
 		
 		/// <summary>
 		///     <see cref="ReferenceCheck.DeclaredNotRestored"/> for the configuration a workspace is loaded in:
-		///     neither load passes MSBuild a configuration, so a project is evaluated under its default, Debug.
+		///     its <see cref="Settings"/>' own, or Debug, a project's default, where the session set none.
 		/// </summary>
 		internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
 			=> ReferenceCheck.DeclaredNotRestored(project, boundary, configuration);

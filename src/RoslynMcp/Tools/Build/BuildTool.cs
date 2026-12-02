@@ -292,8 +292,10 @@ internal sealed class BuildTool : RoslynMcpTool
 		if(buildTargets.Length > 1 || buildTargets[0] != buildTarget)
 			scope.Record($"{buildTargets.Length} project(s) target {targetFramework}");
 		
-		// A target outside the workspace has no load to agree with, and asking would load one.
-		var settings = outsideWorkspace ? BuildSettings.None : BuildSettingsOf(projectPath);
+		// Also for a target the workspace does not hold: roslyn_restore_packages and
+		// roslyn_clean_solution run it under the settings of the workspace that serves its path,
+		// and a build under others would not find what that restore wrote.
+		var settings = BuildSettingsOf(projectPath);
 		
 		if(!settings.IsNone)
 			scope.Record(settings.Describe());
@@ -393,7 +395,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		) with {
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports
 			// hundreds of errors is otherwise baffling.
-			Hint = unhealthyWorkspace && health!.OnlyNeedsRestore
+			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration
+				? noSuchConfiguration
+				: unhealthyWorkspace && health!.OnlyNeedsRestore
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This result comes from a real "
 					+ "dotnet build (forceBuild), which runs with --no-restore."
 				: unhealthyWorkspace
