@@ -1321,7 +1321,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			return null;
 		
-		var (root, isMSBuild, _) = workspace.GetWorkspaceInfo(projectPath);
+		// The workspace's own root, not the one a call that landed in a solution of a set reports
+		// paths against: the caution is about the directory this workspace was made over, and a
+		// solution of a set can be pinned to adhoc by a config file of its own.
+		var (root, isMSBuild, _) = workspace.GetOwnWorkspaceInfo(projectPath);
 		
 		if(isMSBuild)
 			
