@@ -315,11 +315,22 @@ internal static class CodeActionChangeValidator
 	static string ResolveCanonicalPath(string path, string workspaceRoot)
 	{
 		var fullPath = Path.GetFullPath(path);
-		var resolved = SecurityBoundary.ResolveLinks(fullPath, Path.GetFullPath(workspaceRoot))
-			?? throw new UnsupportedCodeActionChangeException(
-				$"Code actions cannot change '{path}': a link on the way to it cannot be followed.");
+		var fullRoot = Path.GetFullPath(workspaceRoot);
 		
-		return Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
+		if(SecurityBoundary.ResolveLinks(fullPath, fullRoot) is { } resolved)
+			
+			return Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
+		
+		// A root below a link the walk cannot work out (a target with ".." after a name, a chain too
+		// long) resolves to nothing, and so does everything below it. The root, and a path with no
+		// link below the root, are then the place as written, which is SecurityBoundary.ResolveAllowed's
+		// rule: without it no code action could be previewed in a workspace the edit tools work in.
+		if(SecurityBoundary.IsUnderDirectory(fullPath, fullRoot) && !SecurityBoundary.HasLinkBelowRoot(fullPath, fullRoot))
+			
+			return Path.TrimEndingDirectorySeparator(fullPath);
+		
+		throw new UnsupportedCodeActionChangeException(
+			$"Code actions cannot change '{path}': where that path leads cannot be worked out.");
 	}
 }
 
