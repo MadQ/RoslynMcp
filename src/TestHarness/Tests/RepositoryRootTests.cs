@@ -96,6 +96,21 @@ static class RepositoryRootTests
 		fx.Write("other/Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
 		fx.Write("other/Other.cs", "public class OtherThing { }\n");
 		
+		// Two projects of one solution that compile the same file, each with a symbol of its own:
+		// what is code in the file depends on the project it is read for.
+		var variants      = fx.PathOf("variants/Variants.slnx");
+		var alphaProject  = fx.PathOf("variants/Alpha/Alpha.csproj");
+		var betaProject   = fx.PathOf("variants/Beta/Beta.csproj");
+		var variantSource = fx.Write("variants/common/Common.cs",
+			"public class Common\n{\n#if ALPHA\n\tpublic int Alpha() => 1;\n#endif\n#if BETA\n\tpublic int Beta() => 2;\n#endif\n}\n");
+		
+		fx.Write("variants/Variants.slnx", "<Solution>\n  <Project Path=\"Alpha/Alpha.csproj\" />\n  <Project Path=\"Beta/Beta.csproj\" />\n</Solution>\n");
+		
+		foreach(var (name, symbol) in new[] { ("Alpha", "ALPHA"), ("Beta", "BETA") })
+			fx.Write($"variants/{name}/{name}.csproj",
+				$"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><DefineConstants>{symbol}</DefineConstants></PropertyGroup>"
+				+ "<ItemGroup><Compile Include=\"../common/Common.cs\" Link=\"Common.cs\" /></ItemGroup></Project>\n");
+		
 		await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = solution });
 		
 		Task<JsonNode?> Read(string filePath, string projectPath) => ctx.CallToolJsonAsync("roslyn_read_file", new { filePath, projectPath });
@@ -289,6 +304,34 @@ static class RepositoryRootTests
 				return batch?["applied"]?.GetValue<bool>() == true && File.ReadAllText(docs).Contains("guide edited") && File.ReadAllText(otherNotes).Contains("other edited")
 					? (true, "PASS  (refused whole without it, both files written with it)")
 					: (false, $"FAIL  (the batch was not written: {batch?.ToJsonString()})");
+			}),
+			
+			// A file two projects of one solution compile is parsed with the options of the project
+			// the edit names. Beta is the solution's second project, so the first document found for
+			// the file is Alpha's, in which the member the edit names is text the compiler skips.
+			// And one batch does not take the file through both: its tree is one project's.
+			new("repository root: a file of two projects is parsed for the project an edit names", async () =>
+			{
+				object In(string member, string pattern, string replacement, string projectPath)
+					=> new { op = "roslyn_replace_in_file", filePath = variantSource, pattern, replacement, inMember = member, projectPath };
+				
+				var both = await ctx.CallToolJsonAsync("roslyn_multi_edit", new { edits = new[] { In("Alpha", "1", "3", alphaProject), In("Beta", "2", "4", betaProject) }, projectPath = variants });
+				
+				if(both?["applied"]?.GetValue<bool>() != false || File.ReadAllText(variantSource).Contains("=> 3"))
+					
+					return (false, $"FAIL  (a batch that names the file through two projects was not refused: {both?.ToJsonString()})");
+				
+				var beta = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = variantSource, pattern = "2", replacement = "4", inMember = "Beta", projectPath = betaProject });
+				
+				if(ErrorOf(beta) is { } betaError)
+					
+					return (false, $"FAIL  (the member of the second project was not found: {betaError})");
+				
+				var alpha = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = variantSource, pattern = "1", replacement = "3", inMember = "Alpha", projectPath = alphaProject });
+				
+				return ErrorOf(alpha) is null && File.ReadAllText(variantSource) is var text && text.Contains("=> 3") && text.Contains("=> 4")
+					? (true, "PASS  (each member edited through its own project, one batch through both refused)")
+					: (false, $"FAIL  (the member of the first project was not edited: {alpha?.ToJsonString()})");
 			}),
 		};
 		

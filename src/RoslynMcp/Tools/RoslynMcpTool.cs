@@ -2400,15 +2400,43 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///         a document, which no document is listed under. Under a linked root that fallback
 	///         misses too, and the edit is checked with the permissive options.
 	///     </para>
+	///     <para>
+	///         A file can be a document of several projects of the solution, each with symbols of
+	///         its own (#605). The document of the project the call settled on is the one asked,
+	///         and only where that project has none (a path that names a solution) the first.
+	///     </para>
 	/// </summary>
 	protected CSharpParseOptions ParseOptionsOf(string projectPath, string fullPath, string physical)
 	{
-		if(TryResolveSolution(projectPath, out var solution, out _))
-			foreach(var path in (string[]) [fullPath, physical])
-				if(solution.GetDocumentIdsWithFilePath(path) is [var documentId, ..] && solution.GetDocument(documentId)?.Project.ParseOptions is CSharpParseOptions tracked)
-					
-					return tracked;
-		
+		if(TryResolveSolution(projectPath, out var solution, out _)) {
+
+			// The project file as the workspace spells it: the argument may be relative to the
+			// default workspace's root, or written with the other separator.
+			string? named = null;
+
+			try {
+				named = Path.GetFullPath(workspace.RootedPath(projectPath));
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) { }
+
+			foreach(var path in (string[]) [fullPath, physical]) {
+				CSharpParseOptions? first = null;
+
+				foreach(var documentId in solution.GetDocumentIdsWithFilePath(path)) {
+					if(solution.GetDocument(documentId)?.Project is not { ParseOptions: CSharpParseOptions tracked } project)
+						continue;
+
+					if(named is not null && project.FilePath is { } projectFile && SecurityBoundary.PathComparer.Equals(projectFile, named))
+						return tracked;
+
+					first ??= tracked;
+				}
+
+				if(first is not null)
+					return first;
+			}
+		}
+
 		return CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 	}
 	
