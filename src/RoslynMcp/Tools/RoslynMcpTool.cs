@@ -1332,10 +1332,6 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		const string Lacks = "source only, without the references, complete type info and diagnostics of a project";
 		
-		if(MSBuildBootstrap.ResolvedMode == WorkspaceMode.Adhoc || ProjectConfig.EffectiveWorkspaceMode(root, logger) == WorkspaceMode.Adhoc)
-			
-			return $"AdhocWorkspace in use ({Lacks}): the workspace mode is adhoc (--workspace, ROSLYNMCP_WORKSPACE or .madq_roslynmcp.json), so a project file as projectPath loads the same way.";
-		
 		// The caution is part of every answer from such a workspace, and the walk lists up to
 		// eight directories: what it found is kept for a few seconds per root, which is also how
 		// soon a project file made in the meantime is seen.
@@ -1349,6 +1345,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			kept       = new(root, WorkspaceAbove(Path.Combine(root, "_")), Environment.TickCount64);
 			adhocAbove = kept;
 		}
+		
+		// The mode is asked of the file that would be passed, by the rule a load routes by
+		// (PlanLoad): a config file in the folder alone can pin the folder to adhoc, and the
+		// project above it then still loads through MSBuild and is the next step.
+		if(MSBuildBootstrap.ResolvedMode == WorkspaceMode.Adhoc || ProjectConfig.EffectiveWorkspaceMode(kept.Above ?? root, logger) == WorkspaceMode.Adhoc)
+			
+			return $"AdhocWorkspace in use ({Lacks}): the workspace mode is adhoc (--workspace, ROSLYNMCP_WORKSPACE or .madq_roslynmcp.json), so a project file as projectPath loads the same way.";
 		
 		if(kept.Above is not { } above)
 			
