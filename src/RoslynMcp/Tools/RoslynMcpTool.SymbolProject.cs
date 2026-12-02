@@ -121,7 +121,7 @@ internal abstract partial class RoslynMcpTool
 		
 		if(candidates.Length == 0)
 			
-			return (resolved, SymbolNotFoundError(symbolName, resolved));
+			return (resolved, SymbolNotFoundError(symbolName, resolved, typesOnly: sought == SymbolSought.Type));
 		
 		if(server is not null && ProjectConfig.EffectiveElicit(rootPath, logger)) {
 			

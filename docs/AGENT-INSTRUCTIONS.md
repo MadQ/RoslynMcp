@@ -42,6 +42,9 @@ built-in tools only if a roslyn tool fails.
 - `roslyn_semantic_search` — Search filtered by semantic context: comments,
   strings, identifiers, XML docs, or code-only. Use when you need to find
   matches in a specific context (e.g., "TODO" in comments only).
+- `roslyn_search_metadata` — Search the names of the types and members of
+  referenced packages and assemblies by pattern: what a library offers, with
+  signatures, package and version, and doc summaries.
 - `roslyn_find_string_literal` — Search C# string literals by pattern, returning
   each literal's source line and its decoded value (quotes stripped, escape
   sequences resolved), under the declaration it is in. Supports glob matching (`mode: "glob"`) and decoded

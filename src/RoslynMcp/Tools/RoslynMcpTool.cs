@@ -1321,8 +1321,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     <c>roslyn_</c> prefix (#326, now caught by RMCP010).
 	/// </summary>
 	protected const string SymbolNotFoundHint =
-		"Use roslyn_get_type_members or roslyn_find_references to verify the name."
+		"Check the name: roslyn_search_files finds a declaration in source by its name, roslyn_search_metadata a type or member of a " +
+		"referenced assembly. A member of a referenced assembly is found with its type: 'Type.Member', or containingType."
 	;
+	
+	/// <summary>What goes before the hint of a "not found" answer that has names to offer.</summary>
+	const string DidYouMeanHint = "did_you_mean lists the names closest to it. ";
 	
 
 	/// <summary>
@@ -2643,6 +2647,18 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	}
 	
 	/// <summary>
+	///     The type a <c>containingType</c> argument names: by its metadata name, by a qualified name in
+	///     source, or the first type of that simple name, in source or a referenced assembly.
+	/// </summary>
+	protected static INamedTypeSymbol? FindContainingType(Compilation compilation, string containingType) =>
+	GetTypeByMetadataNameOrBest(compilation, containingType)
+		?? FindQualifiedType(compilation, containingType)
+		?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType))
+		// A generic type of a referenced assembly by its qualified name without an arity, or as an
+		// answer prints it (System.Collections.Generic.List, List<T>): nothing above reads those.
+		?? MetadataTypesNamed(compilation, containingType).FirstOrDefault();
+	
+	/// <summary>
 	///     Resolves a symbol by name from a compilation. When <paramref name="containingType"/> is
 	///     provided, searches that type's members. Otherwise tries type-first lookup (metadata name →
 	///     SimpleNameFinder) before falling back to AnySymbolFinder for members.
@@ -2653,11 +2669,16 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		// display ends with the name: Contoso.Lib.Options for Lib.Options, where Lib.Options exists too.
 		if(containingType is not null) {
 			
-			var type = GetTypeByMetadataNameOrBest(compilation, containingType)
-				?? FindQualifiedType(compilation, containingType)
-				?? compilation.GlobalNamespace.Accept(new SimpleNameFinder<INamedTypeSymbol>(containingType));
+			var type = FindContainingType(compilation, containingType);
 			
-			return type?.GetMembers(name).FirstOrDefault();
+			// In a type of a referenced assembly also a member it inherits, and its constructors by
+			// its own name (#602); a type in source is asked for what it declares, as before.
+			// The type found is the first of its name: where it lacks the member, another type of
+			// referenced assemblies by that name may have it (Timer.Elapsed).
+			return type?.GetMembers(name).FirstOrDefault()
+				?? (type is not null && !IsInSource(type)
+					? MetadataMembersNamed(type, name).FirstOrDefault() ?? MetadataTypesNamed(compilation, containingType).SelectMany(other => MetadataMembersNamed(other, name)).FirstOrDefault()
+					: null);
 		}
 		
 		// The source is walked once for both uses of the qualified name, and only when it is needed.
@@ -2672,6 +2693,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		return typeSymbol is not null
 			? typeSymbol
 			: compilation.GlobalNamespace.Accept(new AnySymbolFinder(name)) ?? ExactFirst(Named(), name, symbol => symbol).FirstOrDefault()
+				// A type of a referenced assembly by part of its qualified name, or a member of one
+				// named with its type (#602): nothing above reads those.
+				?? MetadataNamed(compilation, name).FirstOrDefault()
 		;
 	}
 	
@@ -2875,19 +2899,40 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     Callers must pass this to <c>scope.Failed("symbol not found", ...)</c> — the analyzer
 	///     requires the scope terminal to appear directly at the return site.
 	/// </summary>
-	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath) =>
-		new(
+	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath) => SymbolNotFoundError(symbolName, projectPath, typesOnly: false);
+
+	/// <summary>
+	///     <see cref="SymbolNotFoundError(string, string)"/> for a lookup that may be after a type alone
+	///     (<paramref name="typesOnly"/>): the names it offers are then types, since a member's name
+	///     sends a tool that takes a type nowhere.
+	/// </summary>
+	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath, bool typesOnly)
+	{
+		var near = NearMatchesIn(projectPath, symbolName, typesOnly);
+		
+		return new(
 			$"Symbol '{symbolName}' not found.",
-			WithLoadProblem(SymbolNotFoundHint, projectPath));
+			WithLoadProblem((near is null ? "" : DidYouMeanHint) + SymbolNotFoundHint, projectPath)) {
+			
+			DidYouMean = near,
+		};
+	}
 	
 	/// <summary>
 	///     The "type not found" <see cref="ErrorResult"/> of the tools that take a type by name. Like
 	///     <see cref="SymbolNotFoundError"/>, it says when the workspace loaded badly (#447).
 	/// </summary>
-	protected ErrorResult TypeNotFoundError(string typeName, string projectPath) =>
-		new(
+	protected ErrorResult TypeNotFoundError(string typeName, string projectPath)
+	{
+		var near = NearMatchesIn(projectPath, typeName, typesOnly: true);
+		
+		return new(
 			$"Type '{typeName}' not found in the project.",
-			LoadProblemHint(projectPath));
+			near is null ? LoadProblemHint(projectPath) : WithLoadProblem(DidYouMeanHint.TrimEnd(), projectPath)) {
+			
+			DidYouMean = near,
+		};
+	}
 	
 	/// <summary>
 	///     Says on an answer that found something that it may not have found everything (#550): the

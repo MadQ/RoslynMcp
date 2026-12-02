@@ -144,7 +144,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 
 ## Tool Catalog
 
-52 total MCP tools: 51 public tools organized by what you need to do below, plus 1 debug-only tool: `roslyn_debug_attach`. All tools work in-process using Roslyn APIs unless noted.
+53 total MCP tools: 52 public tools organized by what you need to do below, plus 1 debug-only tool: `roslyn_debug_attach`. All tools work in-process using Roslyn APIs unless noted.
 
 ### Discovery
 
@@ -153,6 +153,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 | `roslyn_search_files` | Regex search across workspace files with paging |
 | `roslyn_semantic_search` | Context-aware C# search -- filter by comments, strings, identifiers, xmldocs |
 | `roslyn_find_string_literal` | Search C# string literals with glob or regex; returns each literal's line and decoded value |
+| `roslyn_search_metadata` | Search the type and member names of referenced packages and assemblies; signatures, package and version, doc summaries |
 | `roslyn_list_files` | Glob-based file enumeration (fast, no content) |
 | `roslyn_list_types` | All types in the project with namespace/kind filters |
 

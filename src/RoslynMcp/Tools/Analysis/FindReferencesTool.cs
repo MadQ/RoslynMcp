@@ -21,7 +21,11 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		"fails with the candidates and their projects, never a union across them. " +
 		"Without containingType, searches ALL symbols matching the name in the project and returns the union of their references, " +
 		"ensuring no call sites are missed when multiple types share a member name. " +
-		"Provide containingType to search only the symbol declared on that specific type. " +
+		"Provide containingType to search only the members of that name declared on that specific type (every overload). " +
+		"A name no project declares is looked for in the referenced assemblies: a type of a package or of the framework by its simple or full name " +
+		"('JsonNode', 'System.Text.Json.Nodes.JsonNode'), a member with its type ('JsonSerializer.Deserialize', or containingType; every overload). " +
+		"symbols_searched then names the package or assembly in brackets, and declarations is empty. A simple name of types in several namespaces " +
+		"fails with the candidates and their qualified names. " +
 		"Returns the references grouped by file and, within a file, by the declaration each is in, as roslyn_search_files lists its hits: " +
 		"references[].in[] names the declaration ('method Enqueue'), its lines ('108-158': pass them to roslyn_read_file to read the whole member) " +
 		"and where its node starts ('112:2': the line and column roslyn_replace_in_code takes), followed by matches[] with the line and its text. " +
@@ -268,7 +272,12 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			
 			return (null, rootError, rootError.Error ?? "root not resolved");
 		
-		var symbols = FindSymbols(compilation, symbolName, containingType);
+		// In source, or failing that in a referenced assembly (#602).
+		var (symbols, ambiguous) = FindEverySymbol(compilation, symbolName, containingType);
+		
+		if(ambiguous is not null)
+			
+			return (null, ambiguous, "ambiguous symbol");
 		
 		if(symbols.Length == 0)
 			
@@ -276,7 +285,7 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		
 		rootPath = ReportRootFor(allSolutions, rootPath);
 		
-		var (locations, declarations, searched) = await CollectAsync(symbols, solution, rootPath, cancellationToken);
+		var (locations, declarations, searched) = await CollectAsync(symbols, solution, rootPath, cancellationToken, compilation);
 		
 		return (new(locations, declarations, searched, projectPath, symbols, solution, rootPath), null, null);
 	}
@@ -286,8 +295,10 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 	///     are declared in source and what they are called. The declarations are their own list:
 	///     Roslyn's reference search leaves a symbol's declaration out, so "where is it and who uses
 	///     it" took a second tool, where a text search for the name answers both at once (#459).
+	///     A symbol of a referenced assembly has no declaration to list; with <paramref name="origin"/>,
+	///     the compilation it was found in, its name says which package or assembly it is from (#602).
 	/// </summary>
-	static async Task<(SourcePlace[] Locations, DeclaredAt[] Declarations, string[] Searched)> CollectAsync(ISymbol[] symbols, Solution solution, string rootPath, CancellationToken cancellationToken)
+	static async Task<(SourcePlace[] Locations, DeclaredAt[] Declarations, string[] Searched)> CollectAsync(ISymbol[] symbols, Solution solution, string rootPath, CancellationToken cancellationToken, Compilation? origin = null)
 	{
 		var allLocations = new List<SourcePlace>();
 		
@@ -311,7 +322,7 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 				.Select(place => place.AsDeclared())
 		];
 		
-		return (SourcePlace.Sorted(allLocations), declarations, [.. symbols.Select(s => FormatSymbolName(s)).Distinct()]);
+		return (SourcePlace.Sorted(allLocations), declarations, [.. symbols.Select(s => WithOrigin(origin, s, FormatSymbolName(s))).Distinct()]);
 	}
 
 	// Builds every page of one query, first and cached alike. A static factory taking plain values, so

@@ -77,6 +77,16 @@ internal record ErrorResult : ToolResult, IToolError
 		Error = error;
 		Hint  = hint;
 	}
+	
+	/// <summary>
+	///     On a "not found" answer, the names closest to the one asked for (#602): in source with
+	///     their namespace and type, in a referenced assembly with the package or assembly in
+	///     brackets. Absent when nothing is close.
+	/// </summary>
+	[JsonPropertyName("did_you_mean")]
+	[JsonPropertyOrder(-8)]
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string[]? DidYouMean { get; init; }
 }
 
 /// <summary>
@@ -169,6 +179,11 @@ internal sealed record SymbolCandidate(
 	[JsonPropertyName("solution")]
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? Solution { get; init; }
+	
+	/// <summary>For a candidate of a referenced assembly (#602): the package and its version, or the assembly.</summary>
+	[JsonPropertyName("assembly")]
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? Assembly { get; init; }
 }
 
 /// <summary>

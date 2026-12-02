@@ -392,6 +392,19 @@ internal sealed record MetadataSymbolResult(
 	[property: JsonPropertyName("location")]    string Location
 ) : ToolResult, IToolError;
 
+/// <summary>
+///     The definition of a symbol a referenced assembly declares (#602): no file and no line, but
+///     what it is, its signature, and the package (with its version) or assembly it comes from.
+/// </summary>
+internal sealed record MetadataDefinitionResult(
+	[property: JsonPropertyName("symbol_name")] string  SymbolName,
+	[property: JsonPropertyName("symbol_kind")] string  SymbolKind,
+	[property: JsonPropertyName("location")]    string  Location,
+	[property: JsonPropertyName("assembly")]    string? Assembly,
+	[property: JsonPropertyName("signature")]   string  Signature,
+	[property: JsonPropertyName("doc_summary")] string? DocSummary
+) : ToolResult;
+
 internal sealed record SymbolDefinitionResult(
 	[property: JsonPropertyName("symbol_name")] string  SymbolName,
 	[property: JsonPropertyName("symbol_kind")] string  SymbolKind,
