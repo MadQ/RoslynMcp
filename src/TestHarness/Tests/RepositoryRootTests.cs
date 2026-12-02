@@ -302,12 +302,28 @@ static class RepositoryRootTests
 			var drift   = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
 			var pending = drift?["reload_pending"]?.GetValue<bool>() == true;
 			
-			await ctx.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = solution, take = 0 });
+			if(!pending)
+				
+				return (false, $"FAIL  (no reload is pending after the config was created: {drift?.ToJsonString()})");
 			
-			var after = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
+			// One reload is not the end of it: the config is a document after it, and the scan
+			// that follows a reload takes a document written in the two seconds before it for a
+			// change it missed, which flags a second one. So the reloads are let run until none is
+			// pending on two looks in a row, each later than the watcher's debounce.
+			var settled = 0;
 			
-			return !pending ? (false, $"FAIL  (no reload is pending after the config was created: {drift?.ToJsonString()})")
-				: after?["reload_pending"]?.GetValue<bool>() == true ? (false, "FAIL  (the reload is still pending after a call that needs the compilation, so the next test would show nothing)")
+			for(var attempt = 0; attempt < 30 && settled < 2; attempt++) {
+				
+				await ctx.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = solution, take = 0 });
+				await Task.Delay(600);
+				
+				var after = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
+				
+				settled = after?["reload_pending"]?.GetValue<bool>() == true ? 0 : settled + 1;
+			}
+			
+			return settled < 2
+				? (false, "FAIL  (a reload is still pending after thirty calls that need the compilation, so the next test would show nothing)")
 				: (true, "PASS  (a reload was pending, and has run)");
 		}));
 		
