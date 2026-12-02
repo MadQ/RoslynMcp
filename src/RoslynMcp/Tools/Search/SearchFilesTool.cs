@@ -177,7 +177,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		// filePattern answered hundreds of content lines where the names of the files were wanted.
 		// The lines are still answered, since the content may be what was asked for.
 		if(fallbackHint is null && allMatches.Count > 0 && MatchesEveryLine(pattern, matchMode))
-			fallbackHint = $"The pattern matches every line, so this is the content of the files. For their names alone, call roslyn_list_files (pattern: '{(filePattern.StartsWith("**/", StringComparison.Ordinal) ? "" : "**/")}{filePattern}').";
+			fallbackHint = $"The pattern matches every line, so this is the content of the files. For their names alone, call roslyn_list_files with this call's projectPath (pattern: '{(filePattern.StartsWith("**/", StringComparison.Ordinal) ? "" : "**/")}{filePattern}').";
 		
 		var allResults = allMatches.ToArray();
 		var shape      = PageShape(ComposeCautions(fallbackCaution, AdhocCaution(projectPath), stopCaution), fallbackHint, skipped.Report());
