@@ -32,6 +32,12 @@ static class DocAttachmentTests
 		fx.Write("Handed.cs", "namespace DocSplits;\n\nclass Handed\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		fx.Write("HandedDiffers.cs", "namespace DocSplits;\n\nclass HandedDiffers\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		fx.Write("HandedTwice.cs", "namespace DocSplits;\n\nclass HandedTwice\n{\n\t[System.Diagnostics.Conditional(\"A\")]\n\t[System.Diagnostics.Conditional(\"A\")]\n\tpublic void One() { }\n}\n");
+		
+		// The same with a doc comment in place of the attribute, and one with a field in front whose
+		// edit changes the length of what stands before the insertion.
+		fx.Write("DocSame.cs", "namespace DocSplits;\n\nclass DocSame\n{\n\t/// <summary>Says a b.</summary>\n\tpublic void One() { }\n}\n");
+		fx.Write("DocChanged.cs", "namespace DocSplits;\n\nclass DocChanged\n{\n\t/// <summary>Says a b.</summary>\n\tpublic void One() { }\n}\n");
+		fx.Write("HandedShifted.cs", "namespace DocSplits;\n\nclass HandedShifted\n{\n\tpublic int First = 1;\n\t\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		fx.Write("HandedWide.cs", "namespace DocSplits;\n\nclass HandedWide\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		
 		foreach(var name in names)
@@ -150,6 +156,46 @@ static class DocAttachmentTests
 				
 				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("an attribute of 'One'")
 					&& text.Contains("public void Zero() { }\n\t\n\t[System.Diagnostics.Conditional( \"A\" )]\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// Text that ends with the doc comment of the member below, as the file has it but at
+			// another indentation: the old comment documents the new member, the member below has
+			// the same words again, and nothing is moved or said.
+			new("doc comments: an insertion that ends with the same doc comment for the member below is left in place, with no caution", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("DocSame.cs"), text = "\tpublic void Zero() { }\n\t\n\t\t/// <summary>Says a b.</summary>\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var text   = Text("DocSame");
+				
+				return Verdict(answer?["error"] is null && CautionOf(answer) is null
+					&& text.Contains("{\n\t/// <summary>Says a b.</summary>\n\tpublic void Zero() { }\n\t\n\t\t/// <summary>Says a b.</summary>\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// The same with one space less inside the comment. A space inside a line is what the
+			// comment says, so One's documentation changed without the text showing it: left in
+			// place, and named.
+			new("doc comments: an insertion that ends with a doc comment of other words is left in place and named", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("DocChanged.cs"), text = "\tpublic void Zero() { }\n\t\n\t/// <summary>Says ab.</summary>\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var text   = Text("DocChanged");
+				
+				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("the doc comment of 'One'")
+					&& text.Contains("{\n\t/// <summary>Says a b.</summary>\n\tpublic void Zero() { }\n\t\n\t/// <summary>Says ab.</summary>\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// In a batch, behind an edit that makes the text before the insertion longer: where the
+			// insertion's text lies in the result is its place plus what the earlier edit added. Taken
+			// at its place in the original, the attribute it brings is not found in it, and it is moved.
+			new("doc comments: in a batch, an insertion behind an edit that changes the length is still read at its place", async () => {
+				
+				var file   = fx.PathOf("HandedShifted.cs");
+				var answer = await ctx.CallToolJsonAsync("roslyn_multi_edit", new { projectPath = fx.Csproj, edits = new object[] {
+					new { op = "roslyn_replace_in_file", filePath = file, pattern = "First = 1", replacement = "FirstWithALongerName = 12345" },
+					new { op = "roslyn_insert_lines", filePath = file, text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n", insertBefore = "public void One" },
+				} });
+				var text   = Text("HandedShifted");
+				
+				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("an attribute of 'One'")
+					&& text.Contains("FirstWithALongerName = 12345;\n\t\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n\tpublic void One() { }"), answer, text);
 			}),
 			
 			// An attribute over several lines with a comment behind it, which the last line of the
