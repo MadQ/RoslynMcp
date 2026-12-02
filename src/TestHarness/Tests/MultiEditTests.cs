@@ -376,6 +376,16 @@ static class MultiEditTests
 				return Verdict(Ok(answer) is [false] && detail.Contains("op is required") && !detail.Contains("Unknown op")
 					&& detail.Contains("roslyn_insert_lines") && Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
 			}),
+			
+			// A null in the list is no entry that left its op out: it is told to be empty, so that
+			// nobody adds an op to something that has no fields at all.
+			new("multi edit: a null entry is told that it is empty", async () => {
+				
+				var answer = await Batch(new object[] { null! });
+				var detail = answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "";
+				
+				return Verdict(Ok(answer) is [false] && detail.Contains("is null") && !detail.Contains("op is required"), answer, detail);
+			}),
 		};
 		
 		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); return Task.CompletedTask; });

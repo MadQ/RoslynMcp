@@ -30,6 +30,8 @@ static class DocAttachmentTests
 		// A member with an attribute and no doc comment, for text that brings the attribute of the
 		// member below it (#613).
 		fx.Write("Handed.cs", "namespace DocSplits;\n\nclass Handed\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
+		fx.Write("HandedDiffers.cs", "namespace DocSplits;\n\nclass HandedDiffers\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
+		fx.Write("HandedWide.cs", "namespace DocSplits;\n\nclass HandedWide\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		
 		foreach(var name in names)
 			fx.Write($"{name}.cs", Source(name));
@@ -112,15 +114,41 @@ static class DocAttachmentTests
 			// (#613): the attribute that was there is the new member's and the text's last line is
 			// One's, so each has one. Moved above One's attribute, as any insertion there was, the
 			// new member had none and One had two. Written where it was asked for, and nothing said,
-			// since nothing lost what it had. The text's attribute differs from the one in the file,
-			// so that no other placing of the insertion gives the same text.
+			// since nothing lost what it had. The text writes the same attribute with other spacing:
+			// it is the same attribute to the compiler, which is what counts, and as text it is another
+			// line, so that no other placing of the insertion gives the same file.
 			new("doc comments: an insertion that ends with the attribute for the member below is left where it was asked for", async () => {
 				
-				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Handed.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Handed.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete( \"t\" )]\n", insertBefore = "public void One", projectPath = fx.Csproj });
 				var text   = Text("Handed");
 				
 				return Verdict(answer?["error"] is null && CautionOf(answer) is null
+					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete( \"t\" )]\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// The same with another attribute than the one in the file. Still written where it was
+			// asked for, since the text names the member below. But One was obsolete for "t" and is
+			// now obsolete for "u", and Zero has what One had: that is a change of One the text does
+			// not show, so it is said.
+			new("doc comments: an insertion that ends with a different attribute is left in place and the attribute it takes is named", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("HandedDiffers.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var text   = Text("HandedDiffers");
+				
+				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("an attribute of 'One'") && caution.Contains("'Zero'")
 					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// An attribute over several lines with a comment behind it, which the last line of the
+			// text does not show to be one: read off that line, the insertion was moved above One's
+			// attribute and One had two. The tree says what the text ends with.
+			new("doc comments: an insertion that ends with an attribute over several lines is left where it was asked for", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("HandedWide.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\n\t\t\"t\")] // as before\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var text   = Text("HandedWide");
+				
+				return Verdict(answer?["error"] is null && CautionOf(answer) is null
+					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\n\t\t\"t\")] // as before\n\tpublic void One() { }"), answer, text);
 			}),
 			
 			// The same where the member below also has a doc comment. Still written where it was

@@ -130,17 +130,21 @@ static class LoadErrorsTests
 		errs.Write("Old.cs", Warns("Old"));
 		errs.Write("Bad.cs", RealError);
 		
-		// A project and one it is built on, which has the error (#614).
+		// Two projects and one they are built on, which has an error (#614). App uses it and has
+		// an error of its own; Clean has none.
 		var builtOn = TestFixtures.NewAdhocDir("BuiltOn");
 		
-		builtOn.Write("BuiltOn.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n  <Project Path=\"Lib/Lib.csproj\" />\n</Solution>\n");
+		builtOn.Write("BuiltOn.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n  <Project Path=\"Clean/Clean.csproj\" />\n  <Project Path=\"Lib/Lib.csproj\" />\n</Solution>\n");
+		builtOn.Write("Clean/Clean.csproj", Project("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
+		builtOn.Write("Clean/Clean.cs", "class Clean { int value = Lib.Value(); }\n");
 		builtOn.Write("Lib/Lib.csproj", Project(""));
 		builtOn.Write("Lib/Lib.cs", "public class Lib { int number = \"text\"; public static int Value() => 1; }\n");
 		builtOn.Write("App/App.csproj", Project("<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
-		builtOn.Write("App/App.cs", "class App { int value = Lib.Value(); }\n");
+		builtOn.Write("App/App.cs", "class App { int value = Lib.Value(); int wrong = \"text\"; }\n");
 		
 		var setupProblem = await RestoreAsync(stale.PathOf("Short/Short.csproj"), "-p:Configuration=DebugRefs")
 			?? await RestoreAsync(builtOn.PathOf("App/App.csproj"))
+			?? await RestoreAsync(builtOn.PathOf("Clean/Clean.csproj"))
 			?? await RestoreAsync(stale.PathOf("Beside/Beside.csproj"))
 			?? await RestoreAsync(unsettled.Csproj!)
 			?? await RestoreAsync(unowed.Csproj!, "-p:DropIt=true")
@@ -429,10 +433,30 @@ static class LoadErrorsTests
 				
 				var answer = await Build(new { projectPath = builtOn.PathOf("App/App.csproj") });
 				
-				return answer?["build_skipped"]?.GetValue<bool>() == true && Files(answer).SequenceEqual(["Lib/Lib.cs"], PathsAlike)
-					&& Text(answer, "hint").Contains("1 of the errors are in Lib") && Text(answer, "hint").Contains("built on")
-					? (true, "PASS  (no build; Lib's error listed and named as the cause)")
-					: (false, $"FAIL  (expected a skipped build with Lib/Lib.cs listed and Lib named: {answer?.ToJsonString()})");
+				var files = Files(answer);
+				
+				return answer?["build_skipped"]?.GetValue<bool>() == true && files.Length == 2
+					&& files.Contains("Lib/Lib.cs", PathsAlike) && files.Contains("App/App.cs", PathsAlike)
+					&& Text(answer, "hint").Contains("1 error is in Lib.csproj") && Text(answer, "hint").Contains("built on")
+					? (true, "PASS  (no build; Lib's error listed beside App's and named as the cause)")
+					: (false, $"FAIL  (expected a skipped build with App/App.cs and Lib/Lib.cs listed and Lib.csproj named: {answer?.ToJsonString()})");
+			}),
+			
+			// A project with no error of its own is not held back by the check: what it is built on
+			// is looked at only to explain errors the check found, and here it found none. The build
+			// runs, fails in Lib, and names the file itself.
+			new("build: a project without errors of its own is built, and the build names the project it is built on", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Build(new { projectPath = builtOn.PathOf("Clean/Clean.csproj") });
+				
+				return answer?["build_skipped"]?.GetValue<bool>() != true && answer?["source"]?.GetValue<string>() != "roslyn"
+					&& Files(answer).Any(file => file.Replace('\\', '/').EndsWith("Lib/Lib.cs", StringComparison.Ordinal))
+					? (true, "PASS  (built; the build's error is in Lib/Lib.cs)")
+					: (false, $"FAIL  (expected a build that fails in Lib/Lib.cs: {answer?.ToJsonString()})");
 			}),
 			
 			// A workspace in no repository has no changed files to ask for. Leaving every warning

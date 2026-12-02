@@ -73,7 +73,7 @@ internal static class DocAttachment
 				var change = adjusted[i];
 				
 				if(!movable[order[i]] || change.Span.Length != 0 || change.Span.Start <= lineStart || change.Span.Start > split.Head
-					|| !IsLineStart(original, change.Span.Start) || !change.NewText!.EndsWith('\n') || EndsWithBlock(change.NewText))
+					|| !IsLineStart(original, change.Span.Start) || !change.NewText!.EndsWith('\n') || BringsBlock(before, sorted, i))
 					continue;
 				
 				// Not across another edit of the same batch: the text between is that edit's, and two
@@ -125,20 +125,33 @@ internal static class DocAttachment
 		return (result, notes.Count == 0 ? null : string.Join(" ", notes));
 	}
 	
-	// Whether inserted text ends with an attribute or a doc comment line of its own (#613): what
-	// stands below such text is handed that block, so the text was written for the place it names.
-	// Moved above the declaration's own attribute, a new test method that ended with the [Fact] for
-	// the next one left that one with two and itself with none. Read off the last line with text,
-	// which is enough to leave the insertion where it was asked for; what the result is, the two
-	// trees say.
-	static bool EndsWithBlock(string text)
+	// Whether the text one change writes ends with an attribute or a doc comment for the declaration
+	// below it (#613): that text was written for the place it names. Moved above the declaration's own
+	// attribute, a new test method that ended with the [Fact] for the next one left that one with two
+	// and itself with none. Asked of the tree of the edit as it was given, not of the text: an
+	// attribute can take several lines or be followed by a comment or a directive, and a collection
+	// expression is no attribute.
+	static bool BringsBlock(SyntaxTree before, TextChange[] sorted, int index)
 	{
-		var last = text.AsSpan().TrimEnd();
+		var start = sorted[index].Span.Start;
 		
-		last = last[(last.LastIndexOf('\n') + 1)..].Trim();
+		for(var i = 0; i < index; i++)
+			start += (sorted[i].NewText?.Length ?? 0) - sorted[i].Span.Length;
 		
-		return last.StartsWith("///") || last.StartsWith("[") && last.EndsWith("]");
+		var written = new TextSpan(start, sorted[index].NewText!.Length);
+		var root    = CSharpSyntaxTree.ParseText(before.GetText().WithChanges(sorted).ToString(), (CSharpParseOptions) before.Options, before.FilePath).GetRoot();
+		
+		if(written.End >= root.FullSpan.End)
+			
+			return false;
+		
+		// The first token below the text is in the declaration that has whatever the text ends with.
+		return root.FindToken(written.End).Parent?.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } below
+			&& (below.AttributeLists.Any(list => written.Contains(list.SpanStart)) || DocsOf(below).Any(doc => written.Contains(doc.SpanStart)));
 	}
+
+	static IEnumerable<SyntaxTrivia> DocsOf(MemberDeclarationSyntax declaration)
+		=> declaration.GetFirstToken().LeadingTrivia.Where(trivia => trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia));
 	
 	static string Describe(Split split)
 	{
@@ -170,19 +183,20 @@ internal static class DocAttachment
 		var splits   = new List<Split>();
 		
 		var keysBefore = Declarations(before.GetRoot()).Select(Key).ToHashSet(StringComparer.Ordinal);
-		var keysAfter  = new Dictionary<string, MemberDeclarationSyntax>(StringComparer.Ordinal);
 		
-		foreach(var declaration in Declarations(newRoot))
-			keysAfter.TryAdd(Key(declaration), declaration);
+		// Every declaration of a key: an edit can leave two of one name, and which is the old one is
+		// not for their order to say.
+		var keysAfter  = Declarations(newRoot).ToLookup(Key, StringComparer.Ordinal);
 		
-		// Where the text the changes wrote lies after them, for what a declaration was handed.
-		var written = new List<TextSpan>();
+		// Where the text each change wrote lies after them, and where the change was made, for what
+		// a declaration was handed.
+		var written = new List<(TextSpan After, int From)>();
 		var shift   = 0;
 		
 		foreach(var change in sorted) {
 			
 			if(change.NewText is { Length: > 0 } text)
-				written.Add(new TextSpan(change.Span.Start + shift, text.Length));
+				written.Add((new TextSpan(change.Span.Start + shift, text.Length), change.Span.Start));
 			
 			shift += (change.NewText?.Length ?? 0) - change.Span.Length;
 		}
@@ -202,7 +216,7 @@ internal static class DocAttachment
 				continue;
 			
 			var key        = Key(declaration);
-			var survives   = keysAfter.TryGetValue(key, out var now);
+			var survives   = keysAfter.Contains(key);
 			var head       = Head(declaration).SpanStart;
 			var blockStart = items.Min(item => item.Span.Start);
 			
@@ -223,10 +237,10 @@ internal static class DocAttachment
 					if(owner is null)
 						split = new(Fault.Orphaned, attribute, line, NameOf(declaration), null, blockStart, head);
 					
-					// Not when the edit wrote the declaration a block of the same kind (#613): text that
+					// Not when the edit wrote the declaration the same block again (#613): text that
 					// ends with [Fact] and is put below a [Fact] gives the old one to its own member and
 					// the new one to the member below, and each has what it had.
-					else if(Key(owner) != key && !Handed(now!, attribute, written))
+					else if(Key(owner) != key && !Handed(keysAfter[key], declaration, span, attribute, head, written))
 						split = Named(Fault.Taken, attribute, line, declaration, owner, blockStart, head);
 				}
 				
@@ -251,16 +265,28 @@ internal static class DocAttachment
 		return splits;
 	}
 
-	// Whether a declaration has, after the edit, an attribute list or a doc comment that begins in
-	// text the edit wrote.
-	static bool Handed(MemberDeclarationSyntax now, bool attribute, List<TextSpan> written)
+	// Whether a declaration has, after the edit, the attribute list or doc comment that was taken
+	// from it once more, written by the change that came between the two. The same one only: another
+	// attribute in its place is a declaration that lost what it had. And by that change only: an
+	// attribute another edit of the batch wrote elsewhere on the declaration makes nothing good.
+	// Compared as syntax, so the text's line endings and indentation need not be the file's.
+	static bool Handed(IEnumerable<MemberDeclarationSyntax> now, MemberDeclarationSyntax was, TextSpan taken, bool attribute, int head, List<(TextSpan After, int From)> written)
 	{
-		bool Written(int position) => written.Any(span => span.Contains(position));
+		bool Between(int position) => written.Any(text => text.After.Contains(position) && text.From >= taken.End && text.From <= head);
 		
-		return attribute
-			? now.AttributeLists.Any(list => Written(list.SpanStart))
-			: now.GetFirstToken().LeadingTrivia.Any(trivia => (trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia)) && Written(trivia.SpanStart));
+		if(attribute)
+			
+			return was.AttributeLists.FirstOrDefault(list => list.Span == taken) is { } lost
+				&& now.Any(one => one.AttributeLists.Any(list => Between(list.SpanStart) && SyntaxFactory.AreEquivalent(lost, list)));
+		
+		var comment = Bare(was.SyntaxTree.GetText().ToString(taken));
+		
+		return now.Any(one => DocsOf(one).Any(doc => Between(doc.SpanStart) && Bare(doc.ToString()) == comment));
 	}
+	
+	// A doc comment without its white space: the same comment at another indentation, or with other
+	// line endings, is the same comment.
+	static string Bare(string text) => string.Concat(text.Where(character => !char.IsWhiteSpace(character)));
 	
 	// What a declaration is, as far as a doc comment cares: its kind, the namespaces and types it is
 	// in, an explicitly implemented interface, its name and number of type parameters, and for what can
