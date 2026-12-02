@@ -212,12 +212,14 @@ the server: `--configuration LocalRefs` on its command line, `ROSLYNMCP_CONFIGUR
 restore and build is then made under it, `roslyn_info` names it for each workspace
 (`loaded_under`), and the server judges a package's configuration condition for it. A property
 the projects switch on instead (`-p:UseLocalRefs=true`) is `--property UseLocalRefs=true`, or
-`"properties"` in the config file.
+`"properties"` in the config file. To see the counted errors of one file, pass `filePath`. If the claim is wrong for
+your project, `roslyn_build_project` with `forceBuild: true` runs the build all the same.
 
 If a restore, build or clean then fails with `MSB4126` ("The specified solution configuration …
-is invalid"), the solution file does not declare that configuration: the projects do, which is
-enough for the load. Add it to the solution file, or pass a project file as `projectPath`. To see the counted errors of one file, pass `filePath`. If the claim is wrong for
-your project, `roslyn_build_project` with `forceBuild: true` runs the build all the same.
+is invalid"), the solution file does not declare that pair of configuration and platform: the
+projects do, which is enough for the load. The answer names what the session sets (the
+configuration, and a `Platform` property when there is one). Add the pair to the solution file,
+or pass a project file as `projectPath`.
 
 ### A type from a package is "not found", but the project builds fine
 

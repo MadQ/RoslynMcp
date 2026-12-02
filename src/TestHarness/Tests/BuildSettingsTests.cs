@@ -15,7 +15,7 @@ using System.Text.Json.Nodes;
 ///         say which of the two did not arrive.
 ///     </para>
 ///     <para>
-///         Fixture <c>fromFile</c> has the settings in its config file, beside three entries
+///         Fixture <c>fromFile</c> has the settings in its config file, beside five entries
 ///         that must be refused (<c>Configuration</c> and <c>TargetFramework</c> as properties,
 ///         values that would set a second property, and a name MSBuild does not take). Fixture <c>plain</c> is the same
 ///         project without a config file: the control for the harness's own server, and the
@@ -226,7 +226,7 @@ static class BuildSettingsTests
 				var answer  = await Call("roslyn_restore_packages", new { projectPath = inSolution.PathOf("Settings.slnx") });
 				var message = answer?["Message"]?.GetValue<string>() ?? answer?["message"]?.GetValue<string>() ?? "";
 				
-				return message.Contains("has no configuration 'DebugRefs'") && message.Contains(".madq_roslynmcp.json") && message.Contains("pass a project file as projectPath")
+				return message.Contains("MSB4126") && message.Contains("configuration 'DebugRefs' (.madq_roslynmcp.json)") && !message.Contains("platform '") && message.Contains("pass a project file as projectPath")
 					? (true, "PASS  (the failed restore names the configuration, its source and the two remedies)")
 					: (false, $"FAIL  (expected a failed restore that names DebugRefs, where it is set and what to do: {Show(answer)})");
 			}),

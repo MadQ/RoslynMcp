@@ -45,7 +45,7 @@ internal sealed partial record BuildSettings(
 	[GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_\-]{0,99}\z")]
 	private static partial Regex PropertyName();
 	
-	// A configuration name: no ';' or '=', which would set a second property, no quote or space.
+	// A configuration name: no ';', ',' or '=', which would set a second property, no quote or space.
 	[GeneratedRegex(@"\A[A-Za-z0-9_.+\-]{1,100}\z")]
 	private static partial Regex ConfigurationName();
 	
@@ -194,18 +194,36 @@ internal sealed partial record BuildSettings(
 	
 	/// <summary>
 	///     What to say when a <c>dotnet</c> command on a solution failed because the solution file
-	///     has no configuration of the session's name (MSB4126), or null when
-	///     <paramref name="output"/> shows no such failure. A load takes each project on its own,
-	///     so it succeeds under a configuration only the projects declare; a command on the
-	///     solution asks the solution file first, and the remedy a hint named (a restore) then
-	///     failed with MSBuild's words alone.
+	///     has no such pair of configuration and platform (MSB4126) and the session set one of the
+	///     two, or null when <paramref name="output"/> shows no such failure or the session set
+	///     neither. A load takes each project on its own, so it succeeds under a configuration only
+	///     the projects declare; a command on the solution asks the solution file first, and the
+	///     remedy a hint named (a restore) then failed with MSBuild's words alone. The error is
+	///     about the pair, so both are named: with a <c>Platform</c> property the configuration may
+	///     well be one the solution has.
 	/// </summary>
 	public string? SolutionConfigurationHint(string output)
-		=> Configuration is not null && output.Contains("MSB4126", StringComparison.Ordinal)
-			? $"The solution file has no configuration '{Configuration}' (MSB4126), which is the session's ({ConfigurationSource}): "
-				+ "a command on a whole solution needs it there, while the workspace loads each project on its own. "
-				+ "Add the configuration to the solution file, or pass a project file as projectPath."
-			: null;
+	{
+		if(!output.Contains("MSB4126", StringComparison.Ordinal))
+			
+			return null;
+		
+		// Null where no such property is set: the default of the pair has no value.
+		var platform = Properties.FirstOrDefault(property => property.Key.Equals("Platform", StringComparison.OrdinalIgnoreCase)).Value;
+		
+		if(Configuration is null && platform is null)
+			
+			return null;
+		
+		var set = string.Join(" and ", ((string?[]) [
+			Configuration is null ? null : $"configuration '{Configuration}' ({ConfigurationSource})",
+			platform is null ? null : $"platform '{platform}' ({PropertiesSource})",
+		]).OfType<string>());
+		
+		return $"The solution file has no such pair of configuration and platform (MSB4126), and the session sets {set}: "
+			+ "a command on a whole solution needs the pair there, while the workspace loads each project on its own. "
+			+ "Add it to the solution file, or pass a project file as projectPath.";
+	}
 	
 	/// <summary>The settings in a line of the log or a hint: <c>configuration DebugRefs, Foo=1</c>.</summary>
 	public string Describe()

@@ -306,6 +306,15 @@ internal sealed class ServerArgs
                 continue;
             }
 
+            // dotnet's own spelling of a property, one token (-p:Name=Value, /p: starts with no
+            // '-' and is a root above): copied from a build's command line it matched no flag, set
+            // nothing in silence, and took the next token, often the root, for its value.
+            if(arg.IndexOf(':') is > 0 and var colon && arg[..colon].ToLowerInvariant() is "-p" or "-property" or "--property" && arg.IndexOf('=', colon) > 0) {
+
+                warnings.Add($"'{arg}' is not used: -p is --preload here, and a property is two arguments — --property {arg[(colon + 1)..]}");
+                continue;
+            }
+
             var flag = arg.ToLowerInvariant();
             var next = i + 1 < length && !args[i + 1].StartsWith('-')
                 ? args[i + 1]
