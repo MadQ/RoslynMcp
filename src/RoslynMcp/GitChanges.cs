@@ -90,7 +90,7 @@ internal static class GitChanges
 			// Said, since a root guessed wrong makes every file an unchanged one.
 			if(root.Length == 0 || !SecurityBoundary.PathComparer.Equals(Path.Combine([root, ..below]), here))
 				
-				return (null, "the workspace root is a link into a git repository, whose root cannot be named from it");
+				return (null, "the workspace root is not where git places it in its repository (a link into the repository?), so the repository's root cannot be named from it");
 			
 			var (status, statusError) = await RunAsync(directory, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], cancellationToken);
 			

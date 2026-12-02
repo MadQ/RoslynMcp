@@ -74,7 +74,7 @@ static class LoadErrorsTests
 		var unsettled = TestFixtures.NewMsBuildProject("UnsettledRestore", extraProjectXml:
 			"""<ItemGroup Condition="'$(UseGateway)' == 'true'"><PackageReference Include="Fake.Gateway" Version="2.0.1" /></ItemGroup>""");
 		
-		// Four packages the restore lacks and never owed. Each has a name of its own, so that a
+		// Five packages the restore lacks, four it never owed and one the text cannot say it owes. Each has a name of its own, so that a
 		// failure says which reading went wrong.
 		var unowed = TestFixtures.NewMsBuildProject("UnowedPackages", extraProjectXml:
 			"""
@@ -82,15 +82,27 @@ static class LoadErrorsTests
 			<Import Project="Sometimes.props" Condition="'$(UseGateway)' == 'true'" />
 			<ItemGroup><PackageReference Include="Fake.Removed" Version="1.0.0" /><PackageReference Remove="Fake.Removed" /></ItemGroup>
 			<ItemGroup Condition="'$(Configuration)|AnyCPU' != 'Debug|AnyCPU'"><PackageReference Include="Fake.Platform" Version="1.0.0" /></ItemGroup>
+			<ItemGroup><PackageReference Include="Fake.TakenOut" Version="1.0.0" /></ItemGroup>
+			<Import Project="Drops.props" Condition="'$(DropIt)' == 'true'" />
 			""");
 		
 		unowed.Write("Sometimes.props", "<Project><ItemGroup><PackageReference Include=\"Fake.Imported\" Version=\"1.0.0\" /></ItemGroup></Project>\n");
+		
+		// The Remove of a package the project file declares outright, in a file behind a
+		// condition the text does not settle. The fixture is restored with the property set, so
+		// the restore lacks the package; whether the load has the Remove is MSBuild's to say.
+		unowed.Write("Drops.props", "<Project><ItemGroup><PackageReference Remove=\"Fake.TakenOut\" /></ItemGroup></Project>\n");
+		
+		// A Remove that needs evaluating may take out any package, so none is claimed. A fixture
+		// of its own: it silences every claim, and would hide a wrong one in the fixture above.
+		var swept = TestFixtures.NewMsBuildProject("SweptPackages", extraProjectXml:
+			"""<ItemGroup><PackageReference Include="Fake.Swept" Version="1.0.0" /><PackageReference Remove="@(PackageReference)" /></ItemGroup>""");
 		
 		// Never restored, with a package: the workspace reports this one itself (#549).
 		var never = TestFixtures.NewMsBuildProject("NeverRestored", extraProjectXml:
 			"""<ItemGroup><PackageReference Include="Fake.Gateway" Version="2.0.1" /></ItemGroup>""");
 		
-		foreach(var (fx, directory) in new[] { (stale, "Short/"), (unsettled, ""), (unowed, ""), (never, "") }) {
+		foreach(var (fx, directory) in new[] { (stale, "Short/"), (unsettled, ""), (unowed, ""), (swept, ""), (never, "") }) {
 			
 			for(var file = 1; file <= UseFiles; file++)
 				fx.Write($"{directory}Use{file}.cs", $"class Use{file} {Uses}\n");
@@ -114,7 +126,8 @@ static class LoadErrorsTests
 		var setupProblem = await RestoreAsync(stale.PathOf("Short/Short.csproj"), "-p:Configuration=DebugRefs")
 			?? await RestoreAsync(stale.PathOf("Beside/Beside.csproj"))
 			?? await RestoreAsync(unsettled.Csproj!)
-			?? await RestoreAsync(unowed.Csproj!)
+			?? await RestoreAsync(unowed.Csproj!, "-p:DropIt=true")
+			?? await RestoreAsync(swept.Csproj!)
 			?? await RestoreAsync(repo.Csproj!)
 			?? await RestoreAsync(errs.Csproj!);
 		
@@ -136,7 +149,7 @@ static class LoadErrorsTests
 		gitProblem ??= Git(repo, "mv", "ab c.cs", "Moved.cs");
 		
 		if(setupProblem is null)
-			foreach(var fx in new[] { stale, unsettled, unowed, never, repo, errs })
+			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs })
 				await fx.WarmAsync(ctx);
 		
 		Task<JsonNode?> Diagnose(object args) => ctx.CallToolJsonAsync("roslyn_get_diagnostics", args);
@@ -248,7 +261,9 @@ static class LoadErrorsTests
 			// props file whose import is under a condition, one included and removed again, and one
 			// under a comparison of the configuration and a platform, which is false in Debug: the
 			// restore owes none of them, and claiming one would count twenty real errors as the
-			// load's and send the caller to a restore that changes nothing.
+			// load's and send the caller to a restore that changes nothing. The fifth is removed in
+			// a file behind a conditional import, which is read for what it removes though not for
+			// what it declares.
 			new("load errors: a package of another framework, a conditional import, a removed one or a compound comparison is not claimed", async () =>
 			{
 				if(setupProblem is not null)
@@ -259,7 +274,24 @@ static class LoadErrorsTests
 				var hint   = Text(answer, "hint");
 				
 				return answer?["errors_from_load"] is null && answer?["total"]?.GetValue<int>() == uses + 1 && !hint.Contains("Fake.") && hint.Contains("High volume")
-					? (true, "PASS  (every error listed, none of the four packages named)")
+					? (true, "PASS  (every error listed, none of the five packages named)")
+					: (false, $"FAIL  (expected all {uses + 1} errors listed and no package claimed, hint '{hint}': {answer?.ToJsonString()})");
+			}),
+			
+			// A Remove of every package reference, as an item expression. Without it the project
+			// would declare Fake.Swept under no condition, which the restore lacks; what the
+			// expression takes out is not read off the text, so nothing is claimed.
+			new("load errors: nothing is claimed of a project with a Remove that needs evaluating", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Diagnose(new { projectPath = swept.Csproj });
+				var hint   = Text(answer, "hint");
+				
+				return answer?["errors_from_load"] is null && answer?["total"]?.GetValue<int>() == uses + 1 && !hint.Contains("Fake.") && hint.Contains("High volume")
+					? (true, "PASS  (every error listed, the package not named)")
 					: (false, $"FAIL  (expected all {uses + 1} errors listed and no package claimed, hint '{hint}': {answer?.ToJsonString()})");
 			}),
 			
@@ -385,7 +417,7 @@ static class LoadErrorsTests
 		
 		return new TestGroup($"Load Errors ({tests.Count} tests)", tests, Teardown: () => {
 			
-			foreach(var fx in new[] { stale, unsettled, unowed, never, repo, errs })
+			foreach(var fx in new[] { stale, unsettled, unowed, swept, never, repo, errs })
 				fx.Dispose();
 			
 			return Task.CompletedTask;

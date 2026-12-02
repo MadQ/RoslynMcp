@@ -141,8 +141,9 @@ internal sealed partial class WorkspaceManager
 			///         <paramref name="configuration"/>. A package under any other condition (a property
 			///         of a shared props file, say, that only test projects set) is left out, and so is
 			///         a file reached only through an import under such a condition, and a package any
-			///         <c>Remove</c> names, whatever that is under. Empty where nothing can be said: no
-			///         assets file, one that names another project, a file that cannot be read.
+			///         <c>Remove</c> names, whatever that is under and whichever file it is in. Empty
+			///         where nothing can be said: no assets file, one that names another project, a file
+			///         that cannot be read, a <c>Remove</c> that needs evaluating.
 			///     </para>
 			/// </summary>
 			public static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary, string configuration)
@@ -157,19 +158,33 @@ internal sealed partial class WorkspaceManager
 				
 				try {
 					
-					// A legacy project by its own file only, for the reason DeclaresPackages gives.
-					IEnumerable<System.Xml.Linq.XDocument> documents = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs
-						? boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : []
-						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets)).Select(file => file.Document)
-					;
-					
-					System.Xml.Linq.XElement[] references = [..documents
+					static System.Xml.Linq.XElement[] References(IEnumerable<System.Xml.Linq.XDocument> documents) => [..documents
 						.SelectMany(document => document.Descendants())
 						.Where(element => element.Name.LocalName == "PackageReference")];
 					
-					// A package some element takes out again is not claimed, whatever condition the
-					// Remove is under: whether it applies is MSBuild's to say.
-					var removed = references.SelectMany(element => Ids(element, "Remove")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+					// A legacy project by its own file only, for the reason DeclaresPackages gives.
+					var legacy = MSBuildBootstrap.DetectProjectStyle(projectFile) == WorkspaceMode.Vs;
+					
+					IEnumerable<System.Xml.Linq.XDocument> own = legacy && boundary.IsPathAllowed(projectFile) ? [FileReader.LoadXml(projectFile)] : [];
+					
+					// What is declared: only in the files the text settles are read.
+					var references = References(legacy ? own
+						: Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary, import => Applies(import, configuration, assets)).Select(file => file.Document));
+					
+					// What is taken out again: in every file, one behind a conditional import included,
+					// and whatever condition the Remove is under. Whether it applies is MSBuild's to
+					// say, and a package it may have removed is not claimed.
+					var removes = Array.FindAll(
+						References(legacy ? own : Tools.ProjectEvaluation.AuthoredFiles(projectFile, boundary).Select(file => file.Document)),
+						element => element.Attribute("Remove") is not null);
+					
+					// A Remove that needs evaluating (@(PackageReference), a property, a wildcard) may
+					// take out any of them, so nothing is claimed.
+					if(removes.Any(element => NeedsEvaluating((string) element.Attribute("Remove")!)))
+						
+						return [];
+					
+					var removed = removes.SelectMany(element => Ids(element, "Remove")).ToHashSet(StringComparer.OrdinalIgnoreCase);
 					
 					return [..references
 						.Where(element => Applies(element, configuration, assets))
@@ -188,8 +203,10 @@ internal sealed partial class WorkspaceManager
 			static IEnumerable<string> Ids(System.Xml.Linq.XElement element, string attribute)
 				=> ((string?) element.Attribute(attribute) ?? "")
 					.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-					.Where(id => id.IndexOfAny(['$', '@', '%', '*']) < 0)
+					.Where(id => !NeedsEvaluating(id))
 			;
+			
+			static bool NeedsEvaluating(string value) => value.IndexOfAny(['$', '@', '%', '*', '?']) >= 0;
 			
 			// '$(Configuration)' == 'Debug', with either operator and either side first.
 			static readonly System.Text.RegularExpressions.Regex PlainComparison = new(
@@ -266,7 +283,13 @@ internal sealed partial class WorkspaceManager
 				/// <summary>The ids of the libraries the restore resolved, packages and projects, over every target.</summary>
 				public HashSet<string> Libraries { get; } = new(StringComparer.OrdinalIgnoreCase);
 				
-				/// <summary>Whether the restore has a target for a framework, by the target's name in the file or the name the project gives it.</summary>
+				/// <summary>
+				///     Whether the restore has a target for a framework, by the target's name in the file or
+				///     the name the project gives it. No for a file whose targets are named in full
+				///     (<c>.NETFramework,Version=v4.8</c>, as older SDKs wrote them) and asked by the short
+				///     name: a package under such a condition is then not claimed, which is the answer
+				///     that hides nothing.
+				/// </summary>
 				public bool Targets(string framework) => targets.ContainsKey(framework) || aliases.ContainsKey(framework);
 				
 				/// <summary>The project file the restore that wrote the file was for, where the file says.</summary>
