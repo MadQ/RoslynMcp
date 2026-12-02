@@ -109,6 +109,23 @@ static class SearchDeclarationTests
 					? (true, "PASS  (the field line declares, the method line and the use do not)")
 					: (false, $"FAIL  (declares on line 16: {Declares(16)}, line 11: {Declares(11)}, line 13: {Declares(13)})");
 			}),
+			
+			// A pattern that matches every line is a listing asked of the search (#604): an agent sent
+			// '.' with a filePattern for the names of the files and got their content. The answer
+			// keeps the lines, since content may be what was wanted, and its hint names the listing
+			// tool with the same file pattern. A pattern that says something ('Step') gets no such
+			// hint, which is what keeps the hint from being noise on every search.
+			new("search declarations: a pattern that matches every line is pointed at roslyn_list_files", async () => {
+				
+				var every = await ctx.CallToolJsonAsync("roslyn_search_files", new { pattern = ".", filePattern = "Basket.cs", projectPath = fx.Dir });
+				var named = await ctx.CallToolJsonAsync("roslyn_search_files", new { pattern = "Step", filePattern = "Basket.cs", projectPath = fx.Dir });
+				
+				var hint = every?["hint"]?.GetValue<string>();
+				
+				return hint is not null && hint.Contains("roslyn_list_files") && hint.Contains("**/Basket.cs") && every?["total_matches"]?.GetValue<int>() > 0 && named?["hint"] is null
+					? (true, "PASS  (the match-all search names the listing tool, the named one does not)")
+					: (false, $"FAIL  (hint of '.': '{hint}', hint of 'Step': '{named?["hint"]}', matches: {every?["total_matches"]})");
+			}),
 		};
 		
 		return new TestGroup($"Search Declarations ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); return Task.CompletedTask; });

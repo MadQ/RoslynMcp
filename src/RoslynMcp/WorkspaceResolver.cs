@@ -180,6 +180,17 @@ internal sealed class WorkspaceResolver
 	}
 	
 	/// <summary>
+	///     The same, with the root the workspace itself has: for an answer about the workspace's own
+	///     directory, which the root of a solution set a call landed through is not (#604).
+	/// </summary>
+	public (string RootPath, bool IsMSBuild, string? CsprojPath) GetOwnWorkspaceInfo(string projectPath)
+	{
+		var (resolved, _) = ResolveWithKind(projectPath);
+		
+		return manager.GetWorkspaceInfo(resolved);
+	}
+	
+	/// <summary>
 	///     The root and boundary of the session's solution set when <paramref name="projectPath"/>
 	///     names its root (#501), for a call that needs files and no workspace; else
 	///     <see langword="null"/>, also for a path that does not resolve, which the caller's own

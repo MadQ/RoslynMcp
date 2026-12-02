@@ -173,6 +173,12 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			}
 		}
 		
+		// A search for every line is a listing asked of the wrong tool (#604): '.' with a
+		// filePattern answered hundreds of content lines where the names of the files were wanted.
+		// The lines are still answered, since the content may be what was asked for.
+		if(fallbackHint is null && allMatches.Count > 0 && MatchesEveryLine(pattern, matchMode))
+			fallbackHint = $"The pattern matches every line, so this is the content of the files. For their names alone, call roslyn_list_files with this call's projectPath (pattern: '{(filePattern.StartsWith("**/", StringComparison.Ordinal) ? "" : "**/")}{filePattern}').";
+		
 		var allResults = allMatches.ToArray();
 		var shape      = PageShape(ComposeCautions(fallbackCaution, AdhocCaution(projectPath), stopCaution), fallbackHint, skipped.Report());
 		var result     = PaginateAndStore(allResults, ref skip, take, shape);
@@ -490,6 +496,21 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			? $", skipped {Binary} binary, {Unreadable} unreadable, {LongLine} with a line too long, {OutsideWorkspace} linked out of the workspace, {PatternTimeout} on a pattern timeout"
 			: "";
 	}
+	
+	/// <summary>
+	///     Whether a pattern is one of the few an agent writes to mean "every line". Read off the
+	///     pattern's text, not tried on lines: the hint is for the patterns that say nothing, and a
+	///     pattern that happens to match every line of what was searched says something. The text is
+	///     compared as written, as the search takes it: a space is a search for a space.
+	/// </summary>
+	static bool MatchesEveryLine(string pattern, MatchMode mode)
+		=> mode switch {
+			
+			MatchMode.Literal => pattern.Length == 0,
+			MatchMode.Glob    => pattern is "*" or "**",
+			_                 => pattern is "" or "." or ".*" or ".+" or ".?" or "^" or "$" or "^.*" or ".*$" or "^.*$" or "^.+$",
+		}
+	;
 	
 	// Builds every page of one query, first and cached alike, so a cached page keeps the same fields
 	// — the caution and hint included.

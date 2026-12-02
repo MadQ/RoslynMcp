@@ -1305,14 +1305,71 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	
 	/// <summary>
 	///     Returns a caution string when the resolved workspace is AdhocWorkspace (no .csproj).
-	///     Include in success responses so agents know to re-invoke with a .csproj path for full functionality.
+	///     Include in success responses so agents know what to pass instead for full functionality.
 	///     Returns null for MSBuildWorkspace — callers can use null-conditional to omit cleanly.
 	/// </summary>
+	/// <remarks>
+	///     The caution names the next step (#604). A <c>projectPath</c> that named a folder inside a
+	///     project was answered "pass the .csproj path", and which one was left to the agent: the
+	///     project or solution above the directory is named, as <see cref="OutsideWorkspaceError"/>
+	///     names it. Where the workspace mode is adhoc no path changes anything, and the caution
+	///     says that instead of sending the agent to a project file that loads the same way.
+	/// </remarks>
 	protected string? AdhocCaution(string projectPath)
-		=> !workspace.IsSolutionSet(projectPath) && workspace.IsAdhoc(projectPath)
-			? "AdhocWorkspace in use — pass the .csproj path directly for full MSBuild support (complete type info, references, diagnostics)."
-			: null
-	;
+	{
+		if(workspace.IsSolutionSet(projectPath))
+			
+			return null;
+		
+		// The workspace's own root, not the one a call that landed in a solution of a set reports
+		// paths against: the caution is about the directory this workspace was made over, and a
+		// solution of a set can be pinned to adhoc by a config file of its own.
+		var (root, isMSBuild, _) = workspace.GetOwnWorkspaceInfo(projectPath);
+		
+		if(isMSBuild)
+			
+			return null;
+		
+		const string Lacks = "source only, without the references, complete type info and diagnostics of a project";
+		
+		// The caution is part of every answer from such a workspace, and the walk lists up to
+		// eight directories: what it found is kept for a few seconds per root, which is also how
+		// soon a project file made in the meantime is seen.
+		var kept = adhocAbove;
+		
+		if(kept is null || !SecurityBoundary.PathComparer.Equals(kept.Root, root) || Environment.TickCount64 - kept.At > 5_000) {
+			
+			// The walk starts at the directory of the path it is given, so a name inside the root
+			// makes it start at the root itself: a directory with a solution and no project file
+			// is an AdhocWorkspace too.
+			kept       = new(root, WorkspaceAbove(Path.Combine(root, "_")), Environment.TickCount64);
+			adhocAbove = kept;
+		}
+		
+		// The mode is asked of the file that would be passed, by the rule a load routes by
+		// (PlanLoad): a config file in the folder alone can pin the folder to adhoc, and the
+		// project above it then still loads through MSBuild and is the next step.
+		if(MSBuildBootstrap.ResolvedMode == WorkspaceMode.Adhoc || ProjectConfig.EffectiveWorkspaceMode(kept.Above ?? root, logger) == WorkspaceMode.Adhoc)
+			
+			return $"AdhocWorkspace in use ({Lacks}): the workspace mode is adhoc (--workspace, ROSLYNMCP_WORKSPACE or .madq_roslynmcp.json), so a project file as projectPath loads the same way.";
+		
+		if(kept.Above is not { } above)
+			
+			return $"AdhocWorkspace in use ({Lacks}): no project or solution file was found in '{root}' or above it. Pass a .csproj or solution path as projectPath where there is one.";
+		
+		// The nearest file is named, not vouched for: loose files beside a repository's projects
+		// are compiled by none of them.
+		var place = SecurityBoundary.PathComparer.Equals(Path.GetDirectoryName(above), root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+			? $"'{root}' holds '{above}' and no project file"
+			: $"'{root}' holds no project file and lies below '{above}'";
+		
+		return $"AdhocWorkspace in use ({Lacks}): {place}. If these files belong to it, pass that as projectPath instead.";
+	}
+	
+	/// <summary>What <see cref="WorkspaceAbove"/> last found for an AdhocWorkspace's root, and when.</summary>
+	sealed record AdhocAbove(string Root, string? Above, long At);
+	
+	static volatile AdhocAbove? adhocAbove;
 	
 	/// <summary>
 	///     Parameter description for <c>string? projectPath = null</c>, the one shape a projectPath has
