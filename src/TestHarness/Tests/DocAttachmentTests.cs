@@ -31,6 +31,7 @@ static class DocAttachmentTests
 		// member below it (#613).
 		fx.Write("Handed.cs", "namespace DocSplits;\n\nclass Handed\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		fx.Write("HandedDiffers.cs", "namespace DocSplits;\n\nclass HandedDiffers\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
+		fx.Write("HandedTwice.cs", "namespace DocSplits;\n\nclass HandedTwice\n{\n\t[System.Diagnostics.Conditional(\"A\")]\n\t[System.Diagnostics.Conditional(\"A\")]\n\tpublic void One() { }\n}\n");
 		fx.Write("HandedWide.cs", "namespace DocSplits;\n\nclass HandedWide\n{\n\t[System.Obsolete(\"t\")]\n\tpublic void One() { }\n}\n");
 		
 		foreach(var name in names)
@@ -137,6 +138,18 @@ static class DocAttachmentTests
 				
 				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("an attribute of 'One'") && caution.Contains("'Zero'")
 					&& text.Contains("{\n\t[System.Obsolete(\"t\")]\n\tpublic void Zero() { }\n\t\n\t[System.Obsolete(\"u\")]\n\tpublic void One() { }"), answer, text);
+			}),
+			
+			// A member with the same attribute twice, and text that writes it back once: Zero takes
+			// both and One is left with one. One written attribute makes one taken attribute good,
+			// not both, so the one that is lost is named.
+			new("doc comments: an insertion that writes back one of two equal attributes it takes is told about the other", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("HandedTwice.cs"), text = "\tpublic void Zero() { }\n\t\n\t[System.Diagnostics.Conditional( \"A\" )]\n", insertBefore = "public void One", projectPath = fx.Csproj });
+				var text   = Text("HandedTwice");
+				
+				return Verdict(CautionOf(answer) is { } caution && !caution.Contains("moved up") && caution.Contains("an attribute of 'One'")
+					&& text.Contains("public void Zero() { }\n\t\n\t[System.Diagnostics.Conditional( \"A\" )]\n\tpublic void One() { }"), answer, text);
 			}),
 			
 			// An attribute over several lines with a comment behind it, which the last line of the

@@ -220,6 +220,7 @@ internal static class DocAttachment
 			
 			var key        = Key(declaration);
 			var survives   = keysAfter.Contains(key);
+			var counted    = new HashSet<int>();
 			var head       = Head(declaration).SpanStart;
 			var blockStart = items.Min(item => item.Span.Start);
 			
@@ -243,7 +244,7 @@ internal static class DocAttachment
 					// Not when the edit wrote the declaration the same block again (#613): text that
 					// ends with [Fact] and is put below a [Fact] gives the old one to its own member and
 					// the new one to the member below, and each has what it had.
-					else if(Key(owner) != key && !Handed(keysAfter[key], declaration, span, attribute, head, written))
+					else if(Key(owner) != key && !Handed(keysAfter[key], declaration, span, attribute, head, written, counted))
 						split = Named(Fault.Taken, attribute, line, declaration, owner, blockStart, head);
 				}
 				
@@ -273,18 +274,22 @@ internal static class DocAttachment
 	// attribute in its place is a declaration that lost what it had. And by that change only: an
 	// attribute another edit of the batch wrote elsewhere on the declaration makes nothing good.
 	// Compared as syntax, so the text's line endings and indentation need not be the file's.
-	static bool Handed(IEnumerable<MemberDeclarationSyntax> now, MemberDeclarationSyntax was, TextSpan taken, bool attribute, int head, List<(TextSpan After, int From)> written)
+	static bool Handed(IEnumerable<MemberDeclarationSyntax> now, MemberDeclarationSyntax was, TextSpan taken, bool attribute, int head, List<(TextSpan After, int From)> written, HashSet<int> counted)
 	{
-		bool Between(int position) => written.Any(text => text.After.Contains(position) && text.From >= taken.End && text.From <= head);
+		// One written block makes one taken block good: of two equal attributes that were taken, a
+		// text that wrote one back has lost the other.
+		bool Between(int position) => written.Any(text => text.After.Contains(position) && text.From >= taken.End && text.From <= head) && !counted.Contains(position);
 		
 		if(attribute)
 			
 			return was.AttributeLists.FirstOrDefault(list => list.Span == taken) is { } lost
-				&& now.Any(one => one.AttributeLists.Any(list => Between(list.SpanStart) && SyntaxFactory.AreEquivalent(lost, list)));
+				&& now.SelectMany(one => one.AttributeLists).FirstOrDefault(list => Between(list.SpanStart) && SyntaxFactory.AreEquivalent(lost, list)) is { } back
+				&& counted.Add(back.SpanStart);
 		
 		var comment = Bare(was.SyntaxTree.GetText().ToString(taken));
 		
-		return now.Any(one => DocsOf(one).Any(doc => Between(doc.SpanStart) && Bare(doc.ToString()) == comment));
+		return now.SelectMany(DocsOf).Where(doc => Between(doc.SpanStart) && Bare(doc.ToString()) == comment).Select(doc => (int?) doc.SpanStart).FirstOrDefault() is { } start
+			&& counted.Add(start);
 	}
 	
 	// A doc comment without its layout: the same comment at another indentation, or with other line
