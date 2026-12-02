@@ -82,6 +82,17 @@ internal sealed record WorkspaceHealth(
 	public bool IsHealthy =>
 		ProjectsWithoutReferences.Length == 0 && ProjectsNotRestored.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0;
 	
+	/// <summary>Whether a project loaded with no references at all, or was never restored: every name of a package is unknown there.</summary>
+	public bool HasNoReferences(ProjectKey project) => ProjectsWithoutReferences.Contains(project) || ProjectsNotRestored.Contains(project);
+	
+	/// <summary>
+	///     Whether <paramref name="project"/> itself loaded short of references: with none, never restored, or
+	///     with only part of its packages'. A failure of its project file alone is not that: its options may be
+	///     defaults, and its references are all there, so an unknown type in it is the code's (#603).
+	/// </summary>
+	public bool LacksReferences(ProjectKey project) =>
+		HasNoReferences(project) || ProjectsWithMissingReferences.Any(partial => partial.Project == project);
+	
 	/// <summary>
 	///     Unhealthy only for want of a restore: every project without references is one that was never
 	///     restored, every project short of references is short of files the package cache lost, and
@@ -571,6 +582,14 @@ internal sealed partial class WorkspaceManager : IDisposable
 	/// <summary>Load-health snapshot for the workspace serving this path — see <see cref="WorkspaceHealth"/>.</summary>
 	public WorkspaceHealth GetHealth(string resolvedProjectPath)
 		=> GetOrLoadInstance(resolvedProjectPath).Health;
+	
+	/// <summary>
+	///     The packages <paramref name="project"/> declares that its restore does not hold (#603), read off its
+	///     project files and its assets file as they are on disk now; empty where nothing can be said. Not part
+	///     of <see cref="WorkspaceHealth"/>: it is asked only by an answer that has errors to explain.
+	/// </summary>
+	internal static string[] DeclaredNotRestored(Project project, SecurityBoundary boundary)
+		=> WorkspaceInstance.DeclaredNotRestored(project, boundary);
 	
 	/// <summary>UTC time of the last disk-sync event for the workspace serving this path.</summary>
 	public DateTime GetLastSyncedUtc(string resolvedProjectPath)

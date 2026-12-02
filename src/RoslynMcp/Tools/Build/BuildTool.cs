@@ -57,6 +57,8 @@ internal sealed class BuildTool : RoslynMcpTool
 		"for roslyn_replace_in_code), and findings[] once per code and message with places[] of line, column and the line's text, " +
 		"so an error can often be fixed without reading the file. " +
 		"NuGet/MSBuild errors (NU*, MSB*) without a source location are under general, each with the project file MSBuild named as project. " +
+		"When the Roslyn check's errors follow from a restore that lacks packages the project files declare, the answer leads with that, " +
+		"counts those errors in errors_from_load instead of listing them, and runs no build: roslyn_restore_packages is the remedy. " +
 		"exit_code is null when build_skipped is true (no dotnet build ran). " +
 		"When succeeded is false but error_count is 0, check the error_details field — it contains the raw build " +
 		"output tail (last 30 lines) and explains the failure (e.g. locked output file, linker error). " +
@@ -71,9 +73,10 @@ internal sealed class BuildTool : RoslynMcpTool
 			"Set true only when you suspect an MSBuild-specific failure Roslyn cannot see " +
 			"(broken .targets file, generator crash), or when roslyn_check_drift reports " +
 			"workspace_healthy: false — skips the Roslyn fast-path entirely. Never set it just to confirm code compiles."
-		)] bool forceBuild = false)
+		)] bool forceBuild = false,
+		[Description("When true, warnings are listed only for the files the git working tree changes (modified, added or untracked, staged or not); the ones in other files are counted in not_listed ('25 warning(s) in 14 unchanged file(s)'). Errors are always listed. warning_count still counts every warning. Default: false.")] bool changedOnly = false)
 	{
-		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild });
+		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild, changedOnly });
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -86,6 +89,27 @@ internal sealed class BuildTool : RoslynMcpTool
 		if(!isMSBuild)
 			
 			return scope.Error(new ErrorResult("No .csproj found — build is only available in MSBuildWorkspace mode."));
+		
+		var read = Reader(rootPath);
+		
+		// With changedOnly, the answer with the warnings of unchanged files counted (#603): a build
+		// answered 27 warnings, none in a file the agent had changed, and sent them with every call.
+		async Task<BuildResult> ChangedOnlyAsync(BuildResult result, DiagnosticPlace[] findings)
+		{
+			if(!changedOnly)
+				
+				return result;
+			
+			var (changed, caution) = await LoadErrors.ChangedFilesAsync(rootPath, cancellationToken);
+			
+			if(changed is null)
+				
+				return result with { Caution = caution };
+			
+			var (kept, notListed) = LoadErrors.ChangedOnly(findings, read, changed);
+			
+			return notListed is null ? result : result with { Files = DiagnosticPlace.Group(kept), General = DiagnosticPlace.General(kept), NotListed = notListed };
+		}
 		
 		// A solution target builds — and fast-path checks — every project in it, not just the first
 		// one the workspace lists.
@@ -188,19 +212,70 @@ internal sealed class BuildTool : RoslynMcpTool
 			}
 			else if(roslynHasErrors) {
 				
-				// How the findings grouped, and what they took as flat items (#487).
-				scope.Record(DiagnosticPlace.GroupingNote(roslynDiagnostics));
+				var errors     = Array.FindAll(roslynDiagnostics, place => place.Severity == "error");
+				var ofTheCodes = Array.FindAll(errors, place => LoadErrors.IsOne(place.Code));
+				var flood      = LoadErrors.IsFlood(errors.Length, ofTheCodes.Length, errors.Select(place => place.File).Distinct().Count());
 				
-				return scope.Failed("Roslyn reported errors — fix these first, then call roslyn_build_project again.", Result(
+				// A healthy load can still lack packages (#603): restored under another configuration,
+				// every project has an assets file and every reference it lists. Asked only of the
+				// projects that have errors a missing reference comes out as.
+				LoadErrors.Stale[] stale = [];
+				
+				if(ofTheCodes.Length > 0 && TryResolveFileContext(projectPath, out _, out var trusted, out _)) {
+					
+					var files = ofTheCodes.Select(place => read(place).File).OfType<string>().ToHashSet(SecurityBoundary.PathComparer);
+					
+					stale = LoadErrors.StaleRestores(
+						targets.Where(target => target.Compilation.SyntaxTrees.Any(tree => files.Contains(tree.FilePath))).Select(target => target.Project),
+						trusted);
+				}
+				
+				// Counted where the stale restore and the shape of the errors agree, as
+				// roslyn_get_diagnostics counts them; a real build would fail on the same errors.
+				var             listed   = roslynDiagnostics;
+				ErrorsFromLoad? fromLoad = null;
+				
+				if(stale.Length > 0 && flood)
+					(listed, fromLoad) = LoadErrors.Count(roslynDiagnostics, read,
+						LoadErrors.FilesOf(targets, project => stale.Any(one => SecurityBoundary.PathComparer.Equals(one.File, project.FilePath)), andBuiltOn: true));
+				
+				var reason = fromLoad is not null
+					? "The Roslyn check's errors follow from a restore without the packages the project files declare. Builds run with "
+						+ "--no-restore, so this one could only fail the same way: call roslyn_restore_packages first, then roslyn_build_project again. "
+						+ "The packages are read off the project files' text; where that reading is wrong, forceBuild: true runs the build all the same."
+					: "Roslyn reported errors — fix these first, then call roslyn_build_project again."
+				;
+				
+				// The guess from the shape alone names the way out this tool has: a real build.
+				var lead = stale.Length > 0 ? LoadErrors.StaleHint(stale, flood)
+					: flood ? "High volume of CS0246/CS0103/CS0234/CS0012 across many files. If the project really does build, the workspace "
+						+ "may have loaded badly: pass forceBuild: true to run a real build, or call roslyn_reload to load it afresh."
+					: null
+				;
+				
+				if(fromLoad is not null)
+					lead = LoadErrors.Lead(fromLoad, errors.Length) + lead;
+				
+				// How the findings grouped, and what they took as flat items (#487).
+				scope.Record(DiagnosticPlace.GroupingNote(listed));
+				
+				var answer = Result(
 					succeeded:    false,
 					findings:     roslynDiagnostics,
 					source:       "roslyn",
 					buildSkipped: true,
-					skipReason:   "Roslyn reported errors — fix these first, then call roslyn_build_project again.",
+					skipReason:   reason,
 					durationMs:   0,
 					exitCode:     null,
 					errorDetails: null
-				));
+				) with {
+					Files          = DiagnosticPlace.Group(listed),
+					General        = DiagnosticPlace.General(listed),
+					ErrorsFromLoad = fromLoad,
+					Hint           = lead
+				};
+				
+				return scope.Failed(fromLoad is not null ? "the restore lacks declared packages — build skipped" : reason, await ChangedOnlyAsync(answer, listed));
 			}
 		}
 		
@@ -300,7 +375,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			: null
 		;
 		
-		return scope.Outcome("msbuild", Result(
+		return scope.Outcome("msbuild", await ChangedOnlyAsync(Result(
 			succeeded,
 			diagnostics,
 			source:       "msbuild",
@@ -321,7 +396,28 @@ internal sealed class BuildTool : RoslynMcpTool
 					+ "may be broken (see load_warnings from roslyn_get_project_info); if it succeeds, call "
 					+ "roslyn_reload to load the workspace afresh."
 				: null
-		});
+		}, diagnostics));
+	}
+	
+	// A place as the filters of LoadErrors read it: its file by full path, as the workspace and git name it.
+	static Func<DiagnosticPlace, LoadErrors.Finding> Reader(string rootPath)
+		=> place => new(place.Code, place.Severity, FullPathOf(place.File, rootPath), place.Message)
+	;
+	
+	static string? FullPathOf(string? file, string rootPath)
+	{
+		if(file is null)
+			
+			return null;
+		
+		try {
+			return Path.GetFullPath(Path.Combine(rootPath, file));
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+			
+			// A path that is none names no file anything else knows.
+			return file;
+		}
 	}
 	
 	static string[] BuildArgs(string csprojPath, string? tfm)
