@@ -108,6 +108,11 @@ static class RepositoryRootTests
 		// The boundary's answer, and not whatever else can go wrong with a call.
 		static bool Refused(JsonNode? answer) => ErrorOf(answer) == "path_outside_workspace";
 		
+		// Whether a drift answer says that no reload is pending. The answer leaves reload_pending
+		// out when none is, so the absence counts only in an answer that is there and is no error:
+		// a call that failed says nothing about a reload.
+		static bool NonePending(JsonNode? drift) => ErrorOf(drift) is null && drift?["reload_pending"]?.GetValue<bool>() != true;
+		
 		var tests = new List<TestCase> {
 			
 			// The reported case: the file one directory above the solution, in no project. By its
@@ -245,9 +250,9 @@ static class RepositoryRootTests
 				
 				var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
 				
-				return drift?["reload_pending"]?.GetValue<bool>() == true
-					? (false, $"FAIL  (a reload is pending after the two edits: {drift.ToJsonString()})")
-					: (true, "PASS  (both edited, no reload pending)");
+				return NonePending(drift)
+					? (true, "PASS  (both edited, no reload pending)")
+					: (false, $"FAIL  (the answer does not say that no reload is pending after the two edits: {drift?.ToJsonString() ?? "no result"})");
 			}),
 			
 			// A refusal says how the file is reached, where a project is above it. The answer is the
@@ -287,29 +292,26 @@ static class RepositoryRootTests
 			}),
 		};
 		
-		// An analyzer config applies to the source files below it, so a new one above a folder the
-		// project compiles from changes that project's options, though the folder is no project's
-		// directory. The reload is then let run, so that the last test starts with none pending.
-		tests.Add(new("repository root: a new analyzer config above a source folder outside the root flags a reload", async () =>
+		// Creates a config file through the solution and says whether that flagged a reload. The
+		// reload is then let run, so that the test after it starts with none pending.
+		async Task<(bool pass, string message)> CreatedConfigFlagsReload(string relative, string content)
 		{
-			var config  = fx.PathOf("repo/shared/.editorconfig");
-			var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = config, content = "root = true\n", createNew = true, projectPath = solution });
+			var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = fx.PathOf(relative), content, createNew = true, projectPath = solution });
 			
 			if(ErrorOf(written) is { } writeError)
 				
 				return (false, $"FAIL  (the config was not created: {writeError})");
 			
-			var drift   = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
-			var pending = drift?["reload_pending"]?.GetValue<bool>() == true;
+			var drift = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
 			
-			if(!pending)
+			if(drift?["reload_pending"]?.GetValue<bool>() != true)
 				
 				return (false, $"FAIL  (no reload is pending after the config was created: {drift?.ToJsonString()})");
 			
-			// One reload is not the end of it: the config is a document after it, and the scan
-			// that follows a reload takes a document written in the two seconds before it for a
-			// change it missed, which flags a second one. So the reloads are let run until none is
-			// pending on two looks in a row, each later than the watcher's debounce.
+			// One reload is not the end of it: a config that is a document after it was written
+			// in the two seconds before it, and the scan that follows a reload takes such a
+			// document for a change it missed, which flags a second one. So the reloads are let
+			// run until none is pending on two looks in a row, each later than the watcher's debounce.
 			var settled = 0;
 			
 			for(var attempt = 0; attempt < 30 && settled < 2; attempt++) {
@@ -317,15 +319,25 @@ static class RepositoryRootTests
 				await ctx.CallToolJsonAsync("roslyn_get_diagnostics", new { projectPath = solution, take = 0 });
 				await Task.Delay(600);
 				
-				var after = await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution });
-				
-				settled = after?["reload_pending"]?.GetValue<bool>() == true ? 0 : settled + 1;
+				settled = NonePending(await ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = solution })) ? settled + 1 : 0;
 			}
 			
 			return settled < 2
 				? (false, "FAIL  (a reload is still pending after thirty calls that need the compilation, so the next test would show nothing)")
 				: (true, "PASS  (a reload was pending, and has run)");
-		}));
+		}
+		
+		// An analyzer config applies to the source files below it, so a new one above a folder the
+		// project compiles from changes that project's options, though the folder is no project's
+		// directory.
+		tests.Add(new("repository root: a new analyzer config above a source folder outside the root flags a reload",
+			() => CreatedConfigFlagsReload("repo/shared/.editorconfig", "root = true\n")));
+		
+		// A global config has no directory it applies from: a project names it, often by a pattern
+		// (EditorConfigFiles Include="../../eng/*.globalconfig"), which only MSBuild evaluates. So
+		// a new one is an input wherever it lies, as a props file is.
+		tests.Add(new("repository root: a new global config anywhere in the repository flags a reload",
+			() => CreatedConfigFlagsReload("repo/eng/Options.globalconfig", "is_global = true\n")));
 		
 		// The same for a workspace without a project: an edited file outside its root was added to
 		// its one compilation as a document, with its types, until the server started again.

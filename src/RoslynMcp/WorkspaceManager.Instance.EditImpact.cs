@@ -253,6 +253,10 @@ internal sealed partial class WorkspaceManager
 					compiles  = inProject || outside.SourceDirectories.Contains(directory);
 					evaluates = inProject
 						|| extension.Equals(".props", StringComparison.OrdinalIgnoreCase) || extension.Equals(".targets", StringComparison.OrdinalIgnoreCase) || extension.Equals(".ruleset", StringComparison.OrdinalIgnoreCase)
+						
+						// A global config has no place it applies from: a project names it, by a
+						// pattern as often as by a path, so a new one is known to MSBuild alone too.
+						|| extension.Equals(".globalconfig", StringComparison.OrdinalIgnoreCase)
 						|| directory.Length > 0 && (SecurityBoundary.IsUnderDirectory(rootPath, directory) || outside.Directories.Any(project => SecurityBoundary.IsUnderDirectory(project, directory)))
 						
 						// An analyzer config applies to the source files at and below it: a new one
