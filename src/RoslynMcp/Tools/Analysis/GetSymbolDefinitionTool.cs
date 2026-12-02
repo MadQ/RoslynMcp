@@ -18,8 +18,8 @@ internal sealed class GetSymbolDefinitionTool : RoslynMcpTool
 		"Use this to locate a symbol before reading its source with roslyn_get_member_body, or to verify " +
 		"its signature without opening the file. " +
 		"For full parsed documentation (parameters, returns, remarks), use roslyn_get_symbol_documentation. " +
-		"Returns a structured metadata error if the symbol is defined in a compiled assembly rather than " +
-		"project source — the definition is not available as source in that case. " +
+		"A symbol a referenced assembly declares has no file: the answer then has location 'metadata', assembly (the package and its version, " +
+		"or the assembly), the signature and the doc summary. " +
 		"Several names can be asked in one call (symbolName 'A|B|C'): the answer is then definitions[], one entry per name with " +
 		"its definition or its own error, and one unknown name does not fail the others.")]
 	public async Task<object> GetSymbolDefinition(
@@ -98,13 +98,18 @@ internal sealed class GetSymbolDefinitionTool : RoslynMcpTool
 		
 		if(location is null)
 			
-			return (new MetadataSymbolResult(
+			// A symbol of a referenced assembly has no file to name, and is an answer all the same
+			// (#602): what it is, its signature, and the package or assembly that declares it.
+			return (new MetadataDefinitionResult(
 				FormatSymbolName(symbol),
 				symbol.Kind.ToString().ToLowerInvariant(),
-				"metadata")
+				"metadata",
+				symbol.ContainingAssembly is { } assembly ? ReferenceOrigin.Of(compilation, assembly)?.Label ?? assembly.Identity.Name : null,
+				SymbolFormatter.FormatSignature(symbol),
+				SymbolFormatter.ExtractDocSummary(symbol.GetDocumentationCommentXml(cancellationToken: cancellationToken)))
 			{
-				Error = "This symbol is defined in metadata (compiled assembly), not source code."
-			}, "defined in metadata");
+				Hint = "Declared in a referenced assembly: there is no source to read. roslyn_get_type_members lists a type's members, roslyn_get_symbol_documentation has its full documentation, and roslyn_find_references finds where the solution uses it."
+			}, null);
 		
 		// The lines the declaration takes and where its node starts (#487): locating a symbol is
 		// followed by reading it or editing it.

@@ -21,7 +21,8 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		"callers[].in[] names the caller ('method Enqueue'), its lines ('108-158': pass them to roslyn_read_file to read the whole caller) " +
 		"and where its node starts ('112:2': the line and column roslyn_replace_in_code takes), followed by matches[] with each calling line and its text. " +
 		"So a call can be judged, its caller read in full or edited without another lookup. Two calls on one line are listed once; take counts calling lines. " +
-		"Without containingType, searches ALL symbols matching the name in the project; provide containingType to narrow to one type. " +
+		"Without containingType, searches ALL symbols matching the name in the project; provide containingType to narrow to one type (every overload in it). " +
+		"A method of a referenced assembly (a package, the framework) is named with its type: 'JsonSerializer.Deserialize', or containingType. " +
 		"With no projectPath, or a solution, the project is the one that declares the name: a name declared in several projects " +
 		"fails with the candidates and their projects, never a union across them. " +
 		"By default returns only direct callers (isDirect=true); set isDirect=false to also include indirect " +
@@ -103,8 +104,15 @@ internal sealed class FindCallersTool : RoslynMcpTool
 				? [positional]
 				: [];
 		}
-		else
-			symbols = FindSymbols(compilation, symbolName, containingType);
+		else {
+			
+			// In source, or failing that in a referenced assembly (#602).
+			(symbols, var ambiguousSymbol) = FindEverySymbol(compilation, symbolName, containingType);
+			
+			if(ambiguousSymbol is not null)
+				
+				return scope.Failed("ambiguous symbol", ambiguousSymbol);
+		}
 		
 		if(symbols.Length == 0)
 			

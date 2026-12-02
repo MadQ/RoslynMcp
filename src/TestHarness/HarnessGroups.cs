@@ -65,6 +65,7 @@ static class HarnessGroups
 		AsyncGroup("Outside Projects",                     g => OutsideProjectTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Trusted Files",                        g => TrustedFileTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Repository Root",                      g => RepositoryRootTests.BuildAsync(g.Ctx)),
+		AsyncGroup("Metadata Symbols",                     g => MetadataSymbolTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Partial References",                    g => PartialReferenceTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		AsyncGroup("Project Evaluation",                    g => ProjectEvaluationTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Pagination Cursor",                         g => PaginationTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
