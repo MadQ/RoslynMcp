@@ -2670,8 +2670,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			// In a type of a referenced assembly also a member it inherits, and its constructors by
 			// its own name (#602); a type in source is asked for what it declares, as before.
+			// The type found is the first of its name: where it lacks the member, another type of
+			// referenced assemblies by that name may have it (Timer.Elapsed).
 			return type?.GetMembers(name).FirstOrDefault()
-				?? (type is not null && !IsInSource(type) ? MetadataMembersNamed(type, name).FirstOrDefault() : null);
+				?? (type is not null && !IsInSource(type)
+					? MetadataMembersNamed(type, name).FirstOrDefault() ?? MetadataTypesNamed(compilation, containingType).SelectMany(other => MetadataMembersNamed(other, name)).FirstOrDefault()
+					: null);
 		}
 		
 		// The source is walked once for both uses of the qualified name, and only when it is needed.

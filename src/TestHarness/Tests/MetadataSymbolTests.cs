@@ -49,7 +49,7 @@ static class MetadataSymbolTests
 		
 		namespace Fake.Gateway.Legacy
 		{
-			public class Ledger { public void Post() { } }
+			public class Ledger { public void Post() { } public void Settle() { } }
 		}
 		""";
 	
@@ -253,6 +253,22 @@ static class MetadataSymbolTests
 				return names is ["Fake.Gateway.Ledger.Post", "Fake.Gateway.Legacy.Ledger.Post"] && ErrorOf(picked) is null
 					? (true, "PASS  (two candidates by either form, and a candidate's name is searched)")
 					: (false, $"FAIL  (Type.Member: {named?.ToJsonString()}; picked: {picked?.ToJsonString()})");
+			}),
+			
+			// Only one of the two Ledger types has a Settle: a type without the member is no candidate
+			// for it, so the name is searched, by either form. And a member neither has is not found.
+			new("metadata: a member only one of two types of a name has is not ambiguous", async () =>
+			{
+				if(Unbuilt() is { } skip) return skip;
+				
+				var qualified = await References("Ledger.Settle");
+				var contained = await References("Settle", "Ledger");
+				var neither   = await References("Ledger.Bogus");
+				
+				return ErrorOf(qualified) is null && ErrorOf(contained) is null && Strings(qualified?["symbols_searched"]) is [var only] && only.Contains("Legacy.Ledger.Settle")
+					&& ErrorOf(neither) is { } error && error.Contains("not found")
+					? (true, $"PASS  (searched {only}; a member of neither is not found)")
+					: (false, $"FAIL  (Type.Member: {qualified?.ToJsonString()}; containingType: {contained?.ToJsonString()}; neither: {neither?.ToJsonString()})");
 			}),
 			
 			// Batch and Batch<T> are one name: no qualified name tells them apart, so a candidate

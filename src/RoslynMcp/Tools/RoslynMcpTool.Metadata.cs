@@ -202,6 +202,8 @@ internal abstract partial class RoslynMcpTool
 			if(types.Length == 0)
 				types = [type];
 			
+			types = Having(types, symbolName);
+			
 			return SeveralNames(types)
 				? ([], AmbiguousMetadataError(compilation, types, null, containingType, "containingType"))
 				: (MembersOf(types, symbolName), null);
@@ -223,15 +225,19 @@ internal abstract partial class RoslynMcpTool
 			return ([], null);
 		
 		// Ambiguous by the types the name's first part means, never by where a member is declared:
-		// a type's own overload and the one it inherits are one name in one type.
-		var owners = MetadataTypesNamed(compilation, plain[..dot]);
+		// a type's own overload and the one it inherits are one name in one type. Only the types
+		// that have the member count, so that Timer.Elapsed is the one Timer with an Elapsed.
 		var member = plain[(dot + 1)..];
+		var owners = Having(MetadataTypesNamed(compilation, plain[..dot]), member);
 		
 		return SeveralNames(owners)
 			? ([], AmbiguousMetadataError(compilation, owners, member, symbolName, "the name"))
 			: (MembersOf(owners, member), null);
 	}
 
+	/// <summary>The types that have a member of a name, their own or inherited: a type without it is no candidate for it.</summary>
+	static INamedTypeSymbol[] Having(INamedTypeSymbol[] types, string member) => [..types.Where(type => MetadataMembersNamed(type, member).Length > 0)];
+	
 	/// <summary>Whether types are of more than one qualified name; the arities of one name are one.</summary>
 	static bool SeveralNames(INamedTypeSymbol[] types) => types.Select(OwnerOf).Distinct(StringComparer.Ordinal).Count() > 1;
 
