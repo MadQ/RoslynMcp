@@ -227,7 +227,7 @@ internal sealed class BuildTool : RoslynMcpTool
 					
 					stale = LoadErrors.StaleRestores(
 						targets.Where(target => target.Compilation.SyntaxTrees.Any(tree => files.Contains(tree.FilePath))).Select(target => target.Project),
-						trusted, BuildSettingsOf(projectPath).Configuration ?? "Debug");
+						trusted, BuildSettingsOf(projectPath));
 				}
 				
 				// Counted where the stale restore and the shape of the errors agree, as

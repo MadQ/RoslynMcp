@@ -49,6 +49,20 @@ internal sealed partial record BuildSettings(
 	[GeneratedRegex(@"\A[A-Za-z0-9_.+\-]{1,100}\z")]
 	private static partial Regex ConfigurationName();
 	
+	/// <summary>
+	///     Whether a property decides which of the files above a project MSBuild imports
+	///     (<c>ImportDirectoryBuildProps=false</c>, <c>DirectoryBuildPropsPath</c>, and the same
+	///     for the targets and the packages file). What reads those files as text, taking the
+	///     default import for granted, then reads files the load did not.
+	/// </summary>
+	public bool ChangesImports
+		=> Properties.Any(property => ImportProperties.Contains(property.Key, StringComparer.OrdinalIgnoreCase));
+	
+	static readonly string[] ImportProperties = [
+		"ImportDirectoryBuildProps", "ImportDirectoryBuildTargets", "ImportDirectoryPackagesProps",
+		"DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "DirectoryPackagesPropsPath",
+	];
+	
 	/// <summary>Whether nothing is set.</summary>
 	public bool IsNone => Configuration is null && Properties.IsEmpty;
 	

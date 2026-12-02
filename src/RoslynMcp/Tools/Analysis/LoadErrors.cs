@@ -131,10 +131,20 @@ internal static class LoadErrors
 	
 	/// <summary>
 	///     The projects among <paramref name="projects"/> that declare packages their restore does not
-	///     hold (<see cref="WorkspaceManager.DeclaredNotRestored"/>), each project file once.
+	///     hold (<see cref="WorkspaceManager.DeclaredNotRestored"/>), each project file once, judged
+	///     for the configuration of <paramref name="settings"/>, or Debug, a project's default.
+	///     None where a property of the session decides which files a project imports
+	///     (<see cref="BuildSettings.ChangesImports"/>): the check reads the files MSBuild takes by
+	///     default, and a package declared in one the load left out is not missing.
 	/// </summary>
-	public static Stale[] StaleRestores(IEnumerable<Project?> projects, SecurityBoundary boundary, string configuration)
+	public static Stale[] StaleRestores(IEnumerable<Project?> projects, SecurityBoundary boundary, BuildSettings settings)
 	{
+		if(settings.ChangesImports)
+			
+			return [];
+		
+		var configuration = settings.Configuration ?? "Debug";
+		
 		var stale = new List<Stale>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
 		
