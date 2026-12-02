@@ -718,7 +718,9 @@ internal sealed partial class WorkspaceManager : IDisposable
 		
 		lock(cacheLock) {
 			
-			if(cache.Count < 2)
+			// With no workspace of its own (it was pushed from the cache before the write), every
+			// loaded one is another.
+			if(cache.Count < (own is null ? 1 : 2))
 				
 				return;
 			
@@ -851,9 +853,20 @@ internal sealed partial class WorkspaceManager : IDisposable
 			await write()
 			;
 		
+		if(instance is not null)
+			
+			return;
+		
 		// Through the root of a solution set no instance was looked up; see InvalidateFile.
-		if(instance is null && IsSolutionSetRoot(normalizedPath))
+		if(IsSolutionSetRoot(normalizedPath))
 			InvalidateFile(normalizedPath, fullPath);
+		
+		// The workspace the call resolved was pushed from the cache before its write (#605: a
+		// batch whose edits name more workspaces than the cache holds). Another that is still
+		// loaded may hold the file as a document, from outside the root its watcher covers, and
+		// would keep the old text.
+		else
+			InvalidateInOthers(null, fullPath, movedFromPath);
 	}
 	
 	

@@ -258,10 +258,16 @@ internal sealed partial class WorkspaceManager
 				// A config is a document of its own kind, and never one of the sources below.
 				// One the workspace has is read again wherever it lies. A new one is taken only
 				// from where the load would have found it, so that the workspace is the same
-				// before and after a restart.
+				// before and after a restart: in the tree it walks, and in a directory above the
+				// root (AnalyzerConfigsAbove), where a write of the server's own can create one
+				// since the repository above the root is inside the boundary (#605).
 				if(IsAnalyzerConfig(path)) {
 					
-					if(!adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty || IsInLoadedTree(path))
+					var above = Path.GetDirectoryName(path) is { Length: > 0 } directory
+						&& SecurityBoundary.IsUnderDirectory(rootPath, directory)
+						&& !SecurityBoundary.IsUnderDirectory(directory, rootPath);
+					
+					if(above || !adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty || IsInLoadedTree(path))
 						AddOrUpdateAnalyzerConfig(adhocWorkspace, projectId, path);
 					
 					return;
@@ -292,6 +298,13 @@ internal sealed partial class WorkspaceManager
 					
 					return;
 				
+				// Neither does a file outside the root become a document (#605): the repository above
+				// the root is inside the boundary, so an edit can reach a source file of another part
+				// of it, and the load never walks there. As a document it stayed until the next
+				// start. Asked where a new document would be added, after the documents the file
+				// already is under another name have had their text.
+				var foreign = !SecurityBoundary.IsUnderDirectory(path, rootPath) && adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty;
+				
 				if(path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
 					&& adhocWorkspace.CurrentSolution.GetDocumentIdsWithFilePath(path).IsEmpty
 					&& links.TargetOf(path) is { } target) {
@@ -314,11 +327,19 @@ internal sealed partial class WorkspaceManager
 						return;
 					}
 					
+					if(foreign)
+						
+						return;
+					
 					AddOrUpdateDocument(adhocWorkspace, projectId, path);
 					ReindexNames([path]);
 					
 					return;
 				}
+				
+				if(foreign)
+					
+					return;
 				
 				AddOrUpdateDocument(adhocWorkspace, projectId, path);
 			}

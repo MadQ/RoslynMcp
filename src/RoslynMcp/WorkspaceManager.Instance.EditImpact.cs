@@ -106,17 +106,24 @@ internal sealed partial class WorkspaceManager
 			// lastLoaded is. The solution is held weakly: the scan after a load is often the last
 			// to ask for a long time, and its snapshot would keep the compilations of every
 			// project changed since alive.
-			sealed record Outside(WeakReference<Solution> Solution, string[] Directories);
+			sealed record Outside(WeakReference<Solution> Solution, string[] Directories, HashSet<string> SourceDirectories);
 			
 			Outside? lastOutside;
 			
 			// The directories of the loaded projects that lie outside the root. Asked only for a
 			// path outside the root, so an ordinary edit never pays for the pass over the projects.
-			string[] OutsideProjectDirectories(Solution solution)
+			string[] OutsideProjectDirectories(Solution solution) => OutsideOf(solution).Directories;
+			
+			// Beside them, the directories outside the root that hold a source document of a loaded
+			// project (#605): a folder a project compiles from beside its own. A new file in one is
+			// most likely a file of that project too. The directory itself and not what lies below
+			// it: one linked file at the top of a repository would otherwise make every source file
+			// of the repository an input.
+			Outside OutsideOf(Solution solution)
 			{
 				if(lastOutside is { } last && last.Solution.TryGetTarget(out var held) && ReferenceEquals(held, solution))
 					
-					return last.Directories;
+					return last;
 				
 				string[] directories = [.. solution.Projects
 					.Select(project => Path.GetDirectoryName(project.FilePath))
@@ -124,9 +131,14 @@ internal sealed partial class WorkspaceManager
 					.Where(directory => !SecurityBoundary.IsUnderDirectory(directory, rootPath))
 					.Distinct(SecurityBoundary.PathComparer)];
 				
-				lastOutside = new(new(solution), directories);
+				var sources = new HashSet<string>(SecurityBoundary.PathComparer);
 				
-				return directories;
+				foreach(var project in solution.Projects)
+					foreach(var document in project.Documents)
+						if(Path.GetDirectoryName(document.FilePath) is { Length: > 0 } directory && !SecurityBoundary.IsUnderDirectory(directory, rootPath))
+							sources.Add(directory);
+				
+				return lastOutside = new(new(solution), directories, sources);
 			}
 			
 			/// <summary>
@@ -219,14 +231,48 @@ internal sealed partial class WorkspaceManager
 				
 				var extension = Path.GetExtension(fullPath);
 				
-				if(extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) {
+				// Outside the root a file is an input only where a loaded project is (#605). Since the
+				// repository above the root is inside the boundary, an edit can reach any file of it,
+				// and a source or project file of a part of the repository this solution does not load
+				// was a full reload each time. A source file counts below the directory of a project
+				// loaded from outside the root, or beside a source file a project compiles from out
+				// there; a project file and what belongs to one below such a project's directory, and
+				// in a directory above the root or above such a project, where the Directory.Build
+				// files and a global.json are. A props, targets or ruleset file is an input wherever
+				// it lies: such a file is there to be imported, by a path only MSBuild knows, and one
+				// missed is a workspace that is wrong without a sign. What a project names from
+				// elsewhere as a document is found by the loop below.
+				var (compiles, evaluates) = (true, true);
+				
+				if(!SecurityBoundary.IsUnderDirectory(fullPath, rootPath)) {
+					
+					var outside   = OutsideOf(solution);
+					var directory = Path.GetDirectoryName(fullPath) ?? "";
+					var inProject = outside.Directories.Any(project => SecurityBoundary.IsUnderDirectory(fullPath, project));
+					
+					compiles  = inProject || outside.SourceDirectories.Contains(directory);
+					evaluates = inProject
+						|| extension.Equals(".props", StringComparison.OrdinalIgnoreCase) || extension.Equals(".targets", StringComparison.OrdinalIgnoreCase) || extension.Equals(".ruleset", StringComparison.OrdinalIgnoreCase)
+						
+						// A global config has no place it applies from: a project names it, by a
+						// pattern as often as by a path, so a new one is known to MSBuild alone too.
+						|| extension.Equals(".globalconfig", StringComparison.OrdinalIgnoreCase)
+						|| directory.Length > 0 && (SecurityBoundary.IsUnderDirectory(rootPath, directory) || outside.Directories.Any(project => SecurityBoundary.IsUnderDirectory(project, directory)))
+						
+						// An analyzer config applies to the source files at and below it: a new one
+						// in a folder a project compiles from, or above that folder, changes their
+						// options. One that exists is a document, and found by the loop below.
+						|| IsAnalyzerConfig(fullPath) && outside.SourceDirectories.Any(source => SecurityBoundary.IsUnderDirectory(source, directory));
+				}
+				
+				if(compiles && extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) {
 					
 					reason = ReasonNewDocument;
 					
 					return true;
 				}
 				
-				if(EvaluationInputExtensions.Contains(extension) || EvaluationInputNames.Contains(Path.GetFileName(fullPath))) {
+				if(evaluates && (EvaluationInputExtensions.Contains(extension) || EvaluationInputNames.Contains(Path.GetFileName(fullPath)))) {
 					
 					reason = ReasonEvaluationInput;
 					

@@ -454,6 +454,7 @@ internal sealed partial class WorkspaceManager
 		// at every reload: a workspace that is edited reloads often.
 		string loggedUntrusted    = "";
 		string loggedTrustedFiles = "";
+		string loggedRepository   = "";
 		
 		void LogTrust(SecurityBoundary.Trust plan)
 		{
@@ -461,7 +462,14 @@ internal sealed partial class WorkspaceManager
 			var set         = string.Join('|', directories.Order(StringComparer.Ordinal));
 			
 			if(set != Interlocked.Exchange(ref loggedUntrusted, set) && directories.Length > 0)
-				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there (a drive root, a system directory or one that holds one, or the home directory or one above it, as written or by a link): {string.Join(", ", directories)}");
+				logger.LogInfo("Boundary", $"Not trusted, although a loaded project lies there or it is the root of the workspace's git repository (a drive root, a system directory or one that holds one, or the home directory or one above it, as written or by a link): {string.Join(", ", directories)}");
+			
+			// The repository above the root is said too (#605): it is why a path outside the
+			// workspace root is allowed.
+			var repository = plan.Repository ?? "";
+			
+			if(repository != Interlocked.Exchange(ref loggedRepository, repository) && repository.Length > 0)
+				logger.LogInfo("Boundary", $"Trusted the git repository the workspace root is in: {repository}");
 			
 			// The other way round for the files: one the file tools take outside every root is said,
 			// since nothing else tells why that one path is allowed.

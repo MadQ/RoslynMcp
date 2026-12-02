@@ -96,7 +96,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false
 	)
 	{
-		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath }), dryRun, allowSyntaxErrors });
+		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors });
 		
 		if(edits is null or { Length: 0 })
 			
@@ -132,7 +132,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				continue;
 			}
 			
-			if(!TryResolveProjectArg(projectPath, edit.FilePath, out var fileProject, out var projectError)) {
+			// An edit may name its own workspace (#605): a batch across two of them was refused
+			// whole for the one file the call's projectPath did not reach.
+			if(!TryResolveProjectArg(string.IsNullOrWhiteSpace(edit.ProjectPath) ? projectPath : edit.ProjectPath, edit.FilePath, out var fileProject, out var projectError)) {
 				
 				outcomes[index] = Failed(projectError.Error ?? "The project of the file could not be resolved.", projectError);
 				continue;
@@ -192,6 +194,17 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					Text        = text,
 					Tree        = text is null ? null : CSharpSyntaxTree.ParseText(text, ParseOptionsOf(fileProject, fullPath, physical), fullPath),
 				};
+			}
+			
+			// The file was read and parsed for the first edit that named it. An edit that names it
+			// through another project (#605: an entry's own projectPath) is resolved against that
+			// tree, which is only right when the two projects parse the file alike: with other
+			// preprocessor symbols a member inside #if is a member in one and text in the other.
+			if(file.Tree is not null && !SecurityBoundary.PathComparer.Equals(file.ProjectPath, fileProject)
+				&& !Equals(file.Tree.Options, ParseOptionsOf(fileProject, fullPath, physical))) {
+				
+				outcomes[index] = Failed($"'{edit.FilePath}' is edited in this batch through two projects that parse it differently (preprocessor symbols or language version). Give its edits one projectPath, or send them in two batches.", null);
+				continue;
 			}
 			
 			var plan = op switch {
@@ -513,6 +526,9 @@ internal sealed class MultiEditEntry
 	
 	[Description("Relative path to the file from the workspace root.")]
 	public string FilePath { get; set; } = "";
+	
+	[Description("Optional: the projectPath for this one edit, when its file is in another workspace than the rest of the batch. Default: the call's projectPath.")]
+	public string? ProjectPath { get; set; }
 	
 	[Description("roslyn_replace_in_file: the pattern to find; literal unless mode says otherwise. A literal pattern must match once, or pass replaceAll.")]
 	public string? Pattern { get; set; }
