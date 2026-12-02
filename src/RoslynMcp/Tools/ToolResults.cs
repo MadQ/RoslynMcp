@@ -609,7 +609,16 @@ internal sealed record SolutionInfoResult(
 	[property: JsonPropertyName("load_warnings")]
 	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	string[]? LoadWarnings
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>
+	///     The configuration and properties the solution's workspace was loaded under (#603);
+	///     absent for the defaults. Said once and not on each project: a workspace has one
+	///     setting for all of them.
+	/// </summary>
+	[JsonPropertyName("loaded_under")]
+	public BuildSettingsInfo? LoadedUnder { get; init; }
+}
 
 internal sealed record ProjectInfoResult(
 	[property: JsonPropertyName("name")]                 string    Name,

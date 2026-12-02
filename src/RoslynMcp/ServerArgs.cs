@@ -463,10 +463,20 @@ internal sealed class ServerArgs
             : (cliProperties, (string?) null);
 
         // -p is --preload here and a property for dotnet: "-p Flavor=blue" preloaded a path of that
-        // name and set nothing, in silence. Said for what names no file or directory.
-        foreach(var path in preload)
-            if(BuildSettings.Split(path) is (var name, not null) && BuildSettings.InvalidProperty(name, "x") is null && !File.Exists(path) && !Directory.Exists(path))
+        // name and set nothing, in silence. Said for what names no file or directory. The
+        // configuration reads like one too, is refused as one, and is the likeliest to be typed
+        // this way: it is named with the flag that takes it.
+        foreach(var path in preload) {
+
+            if(BuildSettings.Split(path) is not (var name, { } text) || File.Exists(path) || Directory.Exists(path))
+                continue;
+
+            if("Configuration".Equals(name, StringComparison.OrdinalIgnoreCase))
+                warnings.Add($"--preload '{path}' names no file or directory and reads like a configuration — -p is --preload; the configuration is --configuration {text}");
+
+            else if(BuildSettings.InvalidProperty(name, "x") is null)
                 warnings.Add($"--preload '{path}' names no file or directory and reads like a property — -p is --preload; an MSBuild property is --property {path}");
+        }
 
         // Explicit flag beats the positional alias; either beats the env var. Empty means absent —
         // an empty root carries no meaning, same reasoning as MsBuildPath below.

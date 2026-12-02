@@ -217,6 +217,19 @@ static class BuildSettingsTests
 					: (false, $"FAIL  (the assembly under bin/DebugRefs is still there: {Show(answer)})");
 			}),
 			
+			// A solution's answer lists every project, and went without the settings altogether:
+			// under a session configuration it read like one under the defaults. Said once for
+			// the solution, since a workspace has one setting for all its projects.
+			new("build settings: roslyn_get_project_info names the settings once for a solution", async () =>
+			{
+				var answer = await Call("roslyn_get_project_info", new { projectPath = inSolution.PathOf("Settings.slnx") });
+				
+				return answer?["loaded_under"]?["configuration"]?.GetValue<string>() == "DebugRefs"
+					&& answer["projects"] is JsonArray { Count: 1 } projects && projects[0]?["loaded_under"] is null
+					? (true, "PASS  (loaded_under on the solution's answer, not repeated on its project)")
+					: (false, $"FAIL  (expected loaded_under with DebugRefs on the answer and none on the project: {Show(answer)})");
+			}),
+			
 			// A workspace loads each project on its own, so a configuration only the projects
 			// declare loads; a command on the solution asks the solution file, which has Debug and
 			// Release. MSBuild's MSB4126 alone does not say that the name is the session's, nor

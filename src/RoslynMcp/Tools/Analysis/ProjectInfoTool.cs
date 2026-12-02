@@ -114,6 +114,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			// Said once, and for a project without a version too: that is the very case of a
 			// version set in Directory.Build.props, which reads as "none" without a word.
 			return scope.Outcome($"{projects.Length} project(s)", new SolutionInfoResult(Path.GetRelativePath(rootPath, solutionPath), projects, LoadWarnings()) {
+				LoadedUnder = BuildSettingsInfo.From(BuildSettingsOf(projectPath)),
 				Caution = "Each project's version is what its project file writes, and absent where the file writes none: Directory.Build.props, conditions and the SDK are not taken into account for a solution. Name one project with projectPath for its evaluated version."
 			});
 		}
