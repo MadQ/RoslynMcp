@@ -216,10 +216,12 @@ internal sealed class BuildTool : RoslynMcpTool
 						if(!targetIds.Contains(id))
 							builtOn.Add((compilation, dependency));
 						
-						// Materialized: the list they are compared with is the one they are added to.
-						var errors = GetRoslynDiagnostics(compilation, rootPath, anywhere: true, cancellationToken).Where(place => place.Severity == "error").Except(aggregated).ToArray();
+						// Materialized: the list they are compared with is the one they are added to. Only
+						// the new ones are added, and all are named: the errors of a target that another
+						// target is built on are listed already, and are where to start all the same.
+						var errors = GetRoslynDiagnostics(compilation, rootPath, anywhere: true, cancellationToken).Where(place => place.Severity == "error").ToArray();
 						
-						aggregated.AddRange(errors);
+						aggregated.AddRange(errors.Except(aggregated).ToArray());
 						
 						// By project file: a multi-targeted project is one project to whoever fixes it.
 						foreach(var error in errors)

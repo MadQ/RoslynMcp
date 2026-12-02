@@ -442,6 +442,23 @@ static class LoadErrorsTests
 					: (false, $"FAIL  (expected a skipped build with App/App.cs and Lib/Lib.cs listed and Lib.csproj named: {answer?.ToJsonString()})");
 			}),
 			
+			// The solution, where Lib is itself among the projects checked: its error is listed by
+			// the pass over the targets, and is named as where to start all the same. Left out of
+			// the hint because it was listed already, an agent read App's and Lib's errors as equals.
+			new("build: the Roslyn check of a solution names the project its other projects are built on", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var answer = await Build(new { projectPath = builtOn.PathOf("BuiltOn.slnx") });
+				
+				return answer?["build_skipped"]?.GetValue<bool>() == true && Files(answer).Length == 2
+					&& Text(answer, "hint").Contains("1 error is in Lib.csproj, which the projects checked are built on")
+					? (true, "PASS  (no build; Lib.csproj named as the cause)")
+					: (false, $"FAIL  (expected a skipped build with Lib.csproj named in the hint: {answer?.ToJsonString()})");
+			}),
+			
 			// A project with no error of its own is not held back by the check: what it is built on
 			// is looked at only to explain errors the check found, and here it found none. The build
 			// runs, fails in Lib, and names the file itself.
