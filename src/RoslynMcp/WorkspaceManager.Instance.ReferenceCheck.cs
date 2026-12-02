@@ -141,7 +141,8 @@ internal sealed partial class WorkspaceManager
 			///         <paramref name="configuration"/>. A package under any other condition (a property
 			///         of a shared props file, say, that only test projects set) is left out, and so is
 			///         a file reached only through an import under such a condition, and a package any
-			///         <c>Remove</c> names, whatever that is under and whichever file it is in. Empty
+			///         <c>Remove</c> names, whatever that is under and whichever of the files read it
+			///         is in (an import by a path that needs evaluating is not among them). Empty
 			///         where nothing can be said: no assets file, one that names another project, a file
 			///         that cannot be read, a <c>Remove</c> that needs evaluating.
 			///     </para>
