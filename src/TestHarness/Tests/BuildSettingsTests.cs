@@ -15,7 +15,7 @@ using System.Text.Json.Nodes;
 ///         say which of the two did not arrive.
 ///     </para>
 ///     <para>
-///         Fixture <c>fromFile</c> has the settings in its config file, beside five entries
+///         Fixture <c>fromFile</c> has the settings in its config file, beside six entries
 ///         that must be refused (<c>Configuration</c> and <c>TargetFramework</c> as properties,
 ///         values that would set a second property, and a name MSBuild does not take). Fixture <c>plain</c> is the same
 ///         project without a config file: the control for the harness's own server, and the
@@ -52,13 +52,14 @@ static class BuildSettingsTests
 		plain.Write("Code.cs", Source);
 		refs.Write("Code.cs", "class Whole { }\n");
 		
-		// Five entries the server must leave out, and the one it takes. A ',' splits a value on a
+		// Six entries the server must leave out, and the one it takes. The last is a property
+		// MSBuild reserves: taken, it would fail the load this group's second test asserts on. A ',' splits a value on a
 		// dotnet command line as a ';' does, and MSBuild refuses a '.' in a name it is to set: each
 		// would load and then fail, or change, every command.
 		fromFile.Write(".madq_roslynmcp.json", """
 			{
 			  "configuration": "DebugRefs",
-			  "properties": { "Configuration": "Release", "TargetFramework": "net48", "Twice": "a;Flavor=red", "Comma": "a,Flavor=red", "Dotted.Name": "1", "Flavor": "blue" }
+			  "properties": { "Configuration": "Release", "TargetFramework": "net48", "Twice": "a;Flavor=red", "Comma": "a,Flavor=red", "Dotted.Name": "1", "MSBuildProjectDirectory": "x", "Flavor": "blue" }
 			}
 			""");
 		refs.Write(".madq_roslynmcp.json", "{ \"configuration\": \"DebugRefs\" }\n");

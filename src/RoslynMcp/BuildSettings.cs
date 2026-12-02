@@ -63,6 +63,19 @@ internal sealed partial record BuildSettings(
 		"DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "DirectoryPackagesPropsPath",
 	];
 	
+	// The properties MSBuild sets itself and refuses to have set, and the names of its elements.
+	// Not every name that starts with MSBuild: MSBuildTreatWarningsAsErrors is one to set.
+	static readonly string[] Reserved = [
+		"MSBuildProjectDirectory", "MSBuildProjectDirectoryNoRoot", "MSBuildProjectFile", "MSBuildProjectExtension",
+		"MSBuildProjectFullPath", "MSBuildProjectName", "MSBuildProjectDefaultTargets", "MSBuildBinPath",
+		"MSBuildToolsPath", "MSBuildToolsVersion", "MSBuildExtensionsPath", "MSBuildExtensionsPath32",
+		"MSBuildExtensionsPath64", "MSBuildUserExtensionsPath", "MSBuildStartupDirectory", "MSBuildNodeCount",
+		"MSBuildLastTaskResult", "MSBuildProgramFiles32", "MSBuildRuntimeType", "MSBuildVersion",
+		"MSBuildAssemblyVersion", "MSBuildSemanticVersion", "MSBuildFileVersion", "MSBuildInteractive",
+		"Project", "PropertyGroup", "ItemGroup", "ItemDefinitionGroup", "ImportGroup", "Import", "Target",
+		"Choose", "When", "Otherwise", "UsingTask", "ProjectExtensions", "OnError", "Output", "Sdk",
+	];
+	
 	/// <summary>Whether nothing is set.</summary>
 	public bool IsNone => Configuration is null && Properties.IsEmpty;
 	
@@ -111,6 +124,12 @@ internal sealed partial record BuildSettings(
 		if(name.Equals("Configuration", StringComparison.OrdinalIgnoreCase))
 			
 			return "the configuration has a setting of its own";
+		
+		// MSBuild's own: set from outside, each fails the evaluation (MSB4004 for a reserved
+		// property, and an element's name is no property), and so every load of every project.
+		if(name.StartsWith("MSBuildThisFile", StringComparison.OrdinalIgnoreCase) || Reserved.Contains(name, StringComparer.OrdinalIgnoreCase))
+			
+			return "the name is reserved by MSBuild";
 		
 		if(name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) || name.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
 			
