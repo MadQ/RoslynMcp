@@ -458,7 +458,8 @@ static class LoadHealthTests
 					
 					return (false, $"FAIL  (Good is not built from Bad, yet its type-not-found answer has a hint: '{goodType}')");
 				
-				if(!badName.Contains("MSBuild failure") || !badName.Contains("roslyn_get_type_members"))
+				// "Check the name" is the symbol answer's own hint, in the words it has since #602.
+				if(!badName.Contains("MSBuild failure") || !badName.Contains("Check the name"))
 					
 					return (false, $"FAIL  (the symbol-not-found answer for Bad should keep its own hint and add the load's: '{badName}')");
 				
