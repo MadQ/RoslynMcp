@@ -486,10 +486,13 @@ static class LoadErrorsTests
 				var answer = await Build(new { projectPath = builtOn.PathOf("Clean/Clean.csproj") });
 				
 				// The build that ran says what it ran under (#617): no configuration is set for the
-				// harness's servers, so MSBuild's default, named as that.
+				// harness's servers, so MSBuild's default, named as that; or what the machine's
+				// Configuration variable says, which the build inherits.
 				return answer?["build_skipped"]?.GetValue<bool>() != true && answer?["source"]?.GetValue<string>() != "roslyn"
 					&& Files(answer).Any(file => file.Replace('\\', '/').EndsWith("Lib/Lib.cs", StringComparison.Ordinal))
-					&& Text(answer, "configuration").StartsWith("Debug", StringComparison.Ordinal)
+					&& (Environment.GetEnvironmentVariable("Configuration") is { Length: > 0 } inherited
+						? Text(answer, "configuration") == inherited && Text(answer, "configuration_source").Contains("environment")
+						: Text(answer, "configuration") == "Debug" && Text(answer, "configuration_source").Contains("MSBuild's default"))
 					? (true, "PASS  (built under Debug; the build's error is in Lib/Lib.cs)")
 					: (false, $"FAIL  (expected a Debug build that fails in Lib/Lib.cs: {answer?.ToJsonString()})");
 			}),

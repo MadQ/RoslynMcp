@@ -1268,8 +1268,19 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		=> new($"File not found: {filePath}") { Hint = TakenFrom(filePath, rootPath) };
 	
 	/// <summary>Where a relative path was looked for, as a hint says it; null for a rooted path, which was looked for where it says.</summary>
-	protected static string? TakenFrom(string filePath, string rootPath)
-		=> Path.IsPathRooted(filePath) ? null : $"A relative filePath is taken from the workspace root, '{rootPath}'.";
+	protected static string? TakenFrom(string? filePath, string rootPath)
+		=> filePath is null || Path.IsPathRooted(filePath) ? null : $"A relative filePath is taken from the workspace root, '{rootPath}', or is the end of one file's path below it.";
+	
+	/// <summary>
+	///     The answer of a tool that reads a C# file from the compilation, for a path no document has;
+	///     with the root a relative path was looked for in, as <see cref="FileNotFoundError"/> says it
+	///     (#617). Without a hint where the root cannot be had, which is no reason to answer otherwise.
+	/// </summary>
+	protected ErrorResult NotInCompilationError(string? filePath, string projectPath)
+		=> new($"File '{filePath}' not found in the compilation.")
+		{
+			Hint = TryResolveFileContext(projectPath, out var rootPath, out _, out _) ? TakenFrom(filePath, rootPath) : null
+		};
 	
 	/// <summary>
 	///     What a file path is resolved for (#575). A read takes a file that only shares the path's

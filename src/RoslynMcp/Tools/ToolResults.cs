@@ -1103,6 +1103,10 @@ internal sealed record BuildResult(
 	/// </summary>
 	[JsonPropertyName("configuration")]
 	public string? Configuration { get; init; }
+	
+	/// <summary>What named <see cref="Configuration"/>: the session, the environment, or MSBuild's default, which is a default and no more.</summary>
+	[JsonPropertyName("configuration_source")]
+	public string? ConfigurationSource { get; init; }
 }
 
 internal sealed record ReplaceInCodeResult(

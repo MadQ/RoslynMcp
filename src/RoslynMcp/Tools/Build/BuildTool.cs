@@ -434,6 +434,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		scope.Record(DiagnosticPlace.GroupingNote(diagnostics));
 		
 		var succeeded = failedOutput is null;
+		var inherited = Environment.GetEnvironmentVariable("Configuration") is { Length: > 0 } fromEnvironment ? fromEnvironment : null;
 		
 		// When genuinely failed with no structured errors (locked file, linker, restore),
 		// surface the raw output tail so agents don't need to run dotnet build themselves. Asked
@@ -453,9 +454,14 @@ internal sealed class BuildTool : RoslynMcpTool
 			exitCode:     exitCode,
 			errorDetails: errorDetails
 		) with {
-			// What the session set, and else what MSBuild takes when nothing is given: a project
-			// can name another default of its own, which only an evaluation would show.
-			Configuration = settings.Configuration ?? "Debug (MSBuild's default; the session sets none)",
+			// What the session set; else the server's Configuration environment variable, which
+			// MSBuild takes for the property and the build is started with; else Debug, said to be
+			// the default it is: a project or a solution can name another, which only an
+			// evaluation would show.
+			Configuration       = settings.Configuration ?? inherited ?? "Debug",
+			ConfigurationSource = settings.Configuration is not null ? "the session's setting"
+				: inherited is not null ? "the server's Configuration environment variable"
+				: "MSBuild's default; a project or a solution can name another, which roslyn_get_project_info (properties: 'Configuration') shows for a project",
 			
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports
 			// hundreds of errors is otherwise baffling.
