@@ -56,9 +56,9 @@ var modifiers = FormatModifiers(method);
 // op_Addition) that are no C# an agent can read or write; they are given as declared (#624).
 return method.MethodKind switch {
 
-MethodKind.Constructor         => $"{modifiers}{method.ContainingType.Name}({parameters})",
-MethodKind.StaticConstructor   => $"static {method.ContainingType.Name}()",
-MethodKind.Destructor          => $"~{method.ContainingType.Name}()",
+MethodKind.Constructor         => $"{modifiers}{Escaped(method.ContainingType.Name)}({parameters})",
+MethodKind.StaticConstructor   => $"static {Escaped(method.ContainingType.Name)}()",
+MethodKind.Destructor          => $"~{Escaped(method.ContainingType.Name)}()",
 MethodKind.Conversion          => $"{modifiers}{Conversion(method)} operator {Checked(method)}{returnType}({parameters})",
 MethodKind.UserDefinedOperator => $"{modifiers}{returnType} operator {OperatorToken(method)}({parameters})",
 
@@ -69,7 +69,7 @@ MethodKind.ExplicitInterfaceImplementation when method.ExplicitInterfaceImplemen
 ? $"static {returnType} {Owner(implemented)}.operator {OperatorToken(implemented)}({parameters})"
 : $"static {Conversion(implemented)} {Owner(implemented)}.operator {Checked(implemented)}{returnType}({parameters})",
 
-_                              => $"{modifiers}{returnType} {method.Name}({parameters})"
+_                              => $"{modifiers}{returnType} {Escaped(method.Name)}({parameters})"
 };
 
 static string Owner(IMethodSymbol member) => member.ContainingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
@@ -93,6 +93,14 @@ return method.Name;
 return SyntaxFacts.IsCheckedOperator(method.MetadataName) ? $"checked {token}" : token;
 }
 
+/// <summary>
+///     A name as C# writes it: a reserved keyword takes '@' (<c>class @event</c>), or a signature with
+///     it is no C# (<c>public event()</c>). The metadata name of an indexer (<c>this[]</c>) and an
+///     explicit implementation's dotted name are no keyword and stay as they are.
+/// </summary>
+private static string Escaped(string name)
+=> SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : $"@{name}";
+
 public static string FormatFullMethodSignature(IMethodSymbol method)
 	=> method.ToDisplayString(FullMethodSignatureFormat);
 
@@ -109,7 +117,7 @@ accessors.Add(property.SetMethod.IsInitOnly ? "init" : "set");
 
 var accessorStr = accessors.Count > 0 ? $" {{ {string.Join("; ", accessors)}; }}" : string.Empty;
 
-return $"{modifiers}{type} {property.Name}{accessorStr}";
+return $"{modifiers}{type} {Escaped(property.Name)}{accessorStr}";
 }
 
 public static string FormatField(IFieldSymbol field)
@@ -117,7 +125,7 @@ public static string FormatField(IFieldSymbol field)
 var type      = field.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
 var modifiers = FormatModifiers(field);
 
-return $"{modifiers}{type} {field.Name}";
+return $"{modifiers}{type} {Escaped(field.Name)}";
 }
 
 public static string FormatEvent(IEventSymbol evt)
@@ -125,7 +133,7 @@ public static string FormatEvent(IEventSymbol evt)
 var type      = evt.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
 var modifiers = FormatModifiers(evt);
 
-return $"{modifiers}event {type} {evt.Name}";
+return $"{modifiers}event {type} {Escaped(evt.Name)}";
 }
 
 public static string FormatType(INamedTypeSymbol type)

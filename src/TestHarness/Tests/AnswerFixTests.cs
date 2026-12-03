@@ -56,6 +56,9 @@ static class AnswerFixTests
 		/* 10 */ "",
 		/* 11 */ "interface IAdd<T> where T : IAdd<T> { static abstract T operator +(T a, T b); }",
 		/* 12 */ "struct Num : IAdd<Num> { static Num IAdd<Num>.operator +(Num a, Num b) => a; }",
+		/* 13 */ "class @event { public @event() { } ~@event() { } public int @class; }",
+		/* 14 */ "class Pair { public int Value; void Copy(Pair left, Other right) { left.Value = right.Value; } }",
+		/* 15 */ "class Other { public int Value; }",
 	];
 	
 	/// <param name="ctx">The harness server.</param>
@@ -214,6 +217,32 @@ static class AnswerFixTests
 				return methods.Contains("static Num IAdd<Num>.operator +(Num a, Num b)")
 					? (true, "PASS  (static Num IAdd<Num>.operator +)")
 					: (false, $"FAIL  ([{string.Join("; ", methods)}])");
+			}),
+			
+			// A type named with a keyword: its constructor and finalizer, and a field named so, need the '@'.
+			new("answer fixes: names that are keywords are escaped in signatures", async () =>
+			{
+				var outline = await Call("roslyn_get_file_outline", new { filePath = "App/Calls.cs", projectPath = solution });
+				var keyword = outline?["types"]?.AsArray().FirstOrDefault(type => type?["name"]?.GetValue<string>() is "event" or "@event");
+				var methods = Strings(keyword?["members"]?["method"]);
+				var fields  = Strings(keyword?["members"]?["field"]);
+				
+				return methods.Contains("public @event()") && methods.Contains("~@event()") && fields.Contains("public int @class")
+					? (true, "PASS  (@event, ~@event, @class)")
+					: (false, $"FAIL  (methods: [{string.Join("; ", methods)}]; fields: [{string.Join("; ", fields)}])");
+			}),
+			
+			// Line 14 holds Value twice, as two fields of two types; the column is on 'right'. The name alone
+			// does not say which Value, so nothing is renamed and the answer lists both.
+			new("answer fixes: a rename whose name is two symbols on the line is refused with their columns", async () =>
+			{
+				var column = Calls[13].IndexOf("right.Value", StringComparison.Ordinal) + 1;
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "Value", newName = "Amount", filePath = "App/Calls.cs", line = 14, column, projectPath = solution });
+				var text   = answer?["message"]?.GetValue<string>() ?? "";
+				
+				return answer?["token"] is null && text.Contains("2 different symbols") && text.Contains("Pair.Value") && text.Contains("Other.Value")
+					? (true, "PASS  (refused, both listed)")
+					: (false, $"FAIL  ({Show(answer)})");
 			}),
 			
 			// Missing.Nowhere binds to nothing: an error type, which says nothing about a type being meant.

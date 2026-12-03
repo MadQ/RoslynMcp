@@ -102,12 +102,35 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			
 			// A column that misses the name (on 'var', on the indentation) resolved to another symbol or
 			// none, and the name given says which one was meant: the identifier of that name on the line
-			// is taken (#624).
+			// is taken (#624). Only where every identifier of the name on the line is one symbol: in
+			// 'left.Value = right.Value;' the name alone does not say which Value, and a rename of the
+			// wrong one is written as surely as one of the right one.
 			var named    = 0;
 			var atColumn = symbol;
 			
-			if(symbol?.Name != symbolName && (named = await ColumnOfNameAsync(tree, line, symbolName, cancellationToken)) > 0)
-				symbol = await FindSymbolAtPosition(compilation, tree, line, named, cancellationToken);
+			if(symbol?.Name != symbolName && await ColumnsOfNameAsync(tree, line, symbolName, cancellationToken) is { Length: > 0 } columns) {
+				
+				var found = new List<(int Column, ISymbol Symbol)>();
+				
+				foreach(var candidate in columns)
+					if(await FindSymbolAtPosition(compilation, tree, line, candidate, cancellationToken) is { } resolved)
+						found.Add((candidate, resolved));
+				
+				var distinct = found.DistinctBy(entry => entry.Symbol, SymbolEqualityComparer.Default).ToArray();
+				
+				if(distinct.Length > 1)
+					
+					return scope.Failed("ambiguous on line", new PreviewRenameResult(
+						null, null,
+						$"Column {column} of line {line} is not on '{symbolName}', and the line holds {distinct.Length} different symbols of that name: " +
+						string.Join("; ", distinct.Select(entry => $"column {entry.Column}: '{entry.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'")) +
+						". Pass the column of the one to rename.",
+						false
+					));
+				
+				if(distinct.Length == 1)
+					(named, symbol) = distinct[0];
+			}
 			
 			// The line holds the name: either the column found it, or it was taken from the line.
 			var nameOnLine = named > 0 || symbol?.Name == symbolName;
@@ -221,32 +244,31 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 	}
 	
 	/// <summary>
-	///     The 1-based column of the first identifier named <paramref name="name"/> on the line, or 0
-	///     when the line has none.
+	///     The 1-based columns of the identifiers named <paramref name="name"/> on the line, in order;
+	///     empty when the line has none.
 	/// </summary>
-	private static async Task<int> ColumnOfNameAsync(SyntaxTree? tree, int line, string name, CancellationToken cancellationToken)
+	private static async Task<int[]> ColumnsOfNameAsync(SyntaxTree? tree, int line, string name, CancellationToken cancellationToken)
 	{
 		if(tree is null || string.IsNullOrEmpty(name))
 			
-			return 0;
+			return [];
 		
 		var text = await tree.GetTextAsync(cancellationToken);
 		
 		if(line < 1 || line > text.Lines.Count)
 			
-			return 0;
+			return [];
 		
 		var span = text.Lines[line - 1].Span;
 		var root = await tree.GetRootAsync(cancellationToken);
 		
-		foreach(var token in root.DescendantTokens(span)) {
-			
-			if(token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) && token.ValueText == name && span.Contains(token.SpanStart))
-				
-				return token.SpanStart - span.Start + 1;
-		}
+		var columns = new List<int>();
 		
-		return 0;
+		foreach(var token in root.DescendantTokens(span))
+			if(token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) && token.ValueText == name && span.Contains(token.SpanStart))
+				columns.Add(token.SpanStart - span.Start + 1);
+		
+		return [.. columns];
 	}
 	
 	/// <summary>
