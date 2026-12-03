@@ -238,7 +238,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			foreach(var claim in plan.Claims)
 				file.Claims.Add((index, claim));
 			
-			outcomes[index] = new(index + 1, op, edit.FilePath, true, plan.Detail);
+			// Named as files[] names it. An edit that failed keeps the argument: it may have no file.
+			outcomes[index] = new(index + 1, op, file.Relative, true, plan.Detail);
 			places[index]   = plan.Places;
 			
 			if(plan.Caution is not null)
