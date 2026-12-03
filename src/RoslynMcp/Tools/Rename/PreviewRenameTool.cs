@@ -318,7 +318,9 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			
 			// Only a name that binds counts. A call that fits several overloads ('Amb(1, 1)') has candidates
 			// and no symbol, and taking one of them renamed an overload the code does not call.
-			var symbol   = Renamed(declared ?? info.Symbol);
+			// A use of an alias ('Text name') binds to the type it names; the name written is the alias's.
+			var alias    = declared is null && node is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax identifier ? model.GetAliasInfo(identifier, cancellationToken) : null;
+			var symbol   = Renamed(declared ?? alias ?? info.Symbol);
 			
 			if(symbol is null)
 				candidates.AddRange(info.CandidateSymbols);

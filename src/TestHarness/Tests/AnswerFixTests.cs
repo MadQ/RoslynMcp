@@ -220,9 +220,13 @@ static class AnswerFixTests
 				var num     = outline?["types"]?.AsArray().FirstOrDefault(type => type?["name"]?.GetValue<string>() == "Num");
 				var methods = Strings(num?["members"]?["method"]);
 				
-				return methods.Contains("static Num IAdd<Num>.operator +(Num a, Num b)")
-					? (true, "PASS  (static Num IAdd<Num>.operator +)")
-					: (false, $"FAIL  ([{string.Join("; ", methods)}])");
+				// The interface's own member says 'abstract': 'static' alone there is a member with a body.
+				var add      = outline?["types"]?.AsArray().FirstOrDefault(type => type?["name"]?.GetValue<string>().StartsWith("IAdd", StringComparison.Ordinal) == true);
+				var declared = Strings(add?["members"]?["method"]).Concat(Strings(add?["members"]?["operator"])).ToArray();
+				
+				return methods.Contains("static Num IAdd<Num>.operator +(Num a, Num b)") && declared.Any(signature => signature.EndsWith("static abstract T operator +(T a, T b)", StringComparison.Ordinal))
+					? (true, "PASS  (static Num IAdd<Num>.operator +, static abstract T operator +)")
+					: (false, $"FAIL  ([{string.Join("; ", methods)}]; [{string.Join("; ", declared)}])");
 			}),
 			
 			// A type named with a keyword: its constructor and finalizer, and a field named so, need the '@'.
@@ -289,6 +293,17 @@ static class AnswerFixTests
 				
 				return answer?["token"] is null && text.Contains("does not bind") && text.Contains("Amb(int, long)") && text.Contains("Amb(long, int)")
 					? (true, "PASS  (refused, both overloads listed)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// 'Text name' on line 5 of Alias.cs binds to System.String; the name written is the alias, which
+			// is in source, and a refusal as 'not in source' named the type it stands for.
+			new("answer fixes: a rename with the column on a use of an alias previews the alias", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "Text", newName = "Words", filePath = "App/Alias.cs", line = 5, column = 19, projectPath = solution });
+				
+				return answer?["token"]?.GetValue<string>() is { Length: > 0 }
+					? (true, "PASS  (previewed)")
 					: (false, $"FAIL  ({Show(answer)})");
 			}),
 			

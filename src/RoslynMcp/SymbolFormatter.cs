@@ -152,7 +152,9 @@ var parts = new List<string>();
 if(symbol.IsStatic)
 parts.Add("static");
 
-if(symbol.IsAbstract && symbol.ContainingType?.TypeKind != TypeKind.Interface)
+// An instance member of an interface is abstract without saying so; a static one says it, since
+// 'static' alone in an interface declares a member with a body.
+if(symbol.IsAbstract && (symbol.ContainingType?.TypeKind != TypeKind.Interface || symbol.IsStatic))
 parts.Add("abstract");
 
 if(symbol.IsVirtual)
