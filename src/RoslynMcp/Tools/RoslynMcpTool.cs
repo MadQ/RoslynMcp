@@ -1136,7 +1136,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		=> ex.IsSolution && activeScope.Value?.FileInNoProject is { } file
 			? new ErrorResult(
 				$"File '{file}' not found in any project of the solution.",
-				"Check the path: relative to the workspace root, or a unique trailing part of it. A file created since the workspace loaded becomes a document once the watcher has seen it.")
+				// With the root (#617), which for a solution is its directory: "the workspace root"
+				// alone left an agent to guess whether that was the project's folder.
+				// A call that landed from the root of several solutions gave its path from that root.
+				((CallLanding.Current?.ReportRoot ?? (Path.IsPathRooted(ex.RequestedPath) ? Path.GetDirectoryName(ex.RequestedPath) : null)) is { Length: > 0 } root && TakenFrom(file, root) is { } from
+					? from + " " : "Check the path: relative to the workspace root, or a unique trailing part of it. ")
+				+ "A file created since the workspace loaded becomes a document once the watcher has seen it.")
 			: ProjectChoiceError(ex)
 	;
 	
@@ -1250,12 +1255,34 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     (#575). A read is answered with that file; an edit is not, since it would write a file
 	///     the path does not name (<c>nosuchdir/appsettings.json</c> for the one <c>appsettings.json</c>).
 	/// </summary>
-	static PathErrorResult NamedElsewhereError(string filePath, string found)
+	static PathErrorResult NamedElsewhereError(string filePath, string found, string rootPath)
 		=> new($"File not found: {filePath}", ProvidedPath: filePath, FileName: Path.GetFileName(found), FoundIn: [found])
 		{
 			Error = NamedElsewhere,
 			Hint  = $"The only file named '{Path.GetFileName(found)}' is '{found}'. An edit takes a file by its path, or by its name alone; give that path if it is the file meant."
+				+ (TakenFrom(filePath, rootPath) is { } from ? " " + from : "")
 		};
+	
+	/// <summary>
+	///     The answer for a path that names no file, with the directory it was looked for in (#617).
+	///     An agent that took paths to be relative to the project's folder, or carried one over from a
+	///     call with another root, was told "not found" and nothing of the rule; where the hint named
+	///     the one file of that name, it fixed that call and taught nothing for the next.
+	/// </summary>
+	protected static ErrorResult FileNotFoundError(string filePath, string rootPath)
+		=> new($"File not found: {filePath}") { Hint = TakenFrom(filePath, rootPath) };
+	
+	/// <summary>Where a relative path was looked for, as a hint says it; null for a rooted path, which was looked for where it says.</summary>
+	protected static string? TakenFrom(string? filePath, string rootPath)
+		=> filePath is null || Path.IsPathRooted(filePath) ? null : $"A relative filePath is taken from the workspace root, '{rootPath}', or is the end of one file's path below it.";
+	
+	/// <summary>
+	///     The answer of a tool that reads a C# file from the compilation, for a path no document has;
+	///     with the root a relative path was looked for in, as <see cref="FileNotFoundError"/> says it
+	///     (#617). The root is the caller's own, the one its lookup of the file used.
+	/// </summary>
+	protected static ErrorResult NotInCompilationError(string? filePath, string rootPath)
+		=> new($"File '{filePath}' not found in the compilation.") { Hint = TakenFrom(filePath, rootPath) };
 	
 	/// <summary>
 	///     What a file path is resolved for (#575). A read takes a file that only shares the path's
@@ -1462,6 +1489,11 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	{
 		var wasOmitted = string.IsNullOrWhiteSpace(projectPath);
 		
+		// The path as the call gave it, for the answer when no project has the file: a landing in
+		// a set goes on by the file's full path, and an answer that quoted that path could not say
+		// what the path given was relative to (#617).
+		var asGiven = filePath;
+		
 		// Per file: a tool that resolves several files in one call must not carry one file's answer
 		// over to the next.
 		if(activeScope.Value is { } current)
@@ -1560,7 +1592,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// No project has the file: a new file, a non-source file, or a wrong name. The solution
 			// stays (see ToolScope.FileInNoProject).
 			else if(activeScope.Value is { } scope && ResolvedSolutionPath(defaultPath) is not null)
-				scope.FileInNoProject = filePath;
+				scope.FileInNoProject = asGiven;
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			
@@ -2107,7 +2139,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// directories named are not this file's.
 			if(nameHit is not null && use == PathUse.Edit) {
 				
-				failure = NamedElsewhereError(filePath, Path.GetRelativePath(rootPath, nameHit));
+				failure = NamedElsewhereError(filePath, Path.GetRelativePath(rootPath, nameHit), rootPath);
 				
 				return null;
 			}

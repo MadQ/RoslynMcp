@@ -91,7 +91,7 @@ internal sealed class GetTriviaTool : RoslynMcpTool
 
         if(tree is null)
 
-            return scope.Error(new ErrorResult($"File '{filePath}' not found in the compilation."));
+            return scope.Error(NotInCompilationError(filePath, rootPath));
 
         var root	   = await tree.GetRootAsync();
         var sourceText = await tree.GetTextAsync();

@@ -434,6 +434,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		scope.Record(DiagnosticPlace.GroupingNote(diagnostics));
 		
 		var succeeded = failedOutput is null;
+		var inherited = InheritedConfiguration();
 		
 		// When genuinely failed with no structured errors (locked file, linker, restore),
 		// surface the raw output tail so agents don't need to run dotnet build themselves. Asked
@@ -453,6 +454,15 @@ internal sealed class BuildTool : RoslynMcpTool
 			exitCode:     exitCode,
 			errorDetails: errorDetails
 		) with {
+			// What the session set; else the server's Configuration environment variable, which
+			// MSBuild takes for the property and the build is started with; else Debug, said to be
+			// the default it is: a project or a solution can name another, which only an
+			// evaluation would show.
+			Configuration       = settings.Configuration ?? inherited ?? "Debug",
+			ConfigurationSource = settings.Configuration is not null ? "the session's setting"
+				: inherited is not null ? "the server's Configuration environment variable, which a project or a solution can override"
+				: "MSBuild's default; a project or a solution can name another, which roslyn_get_project_info (properties: 'Configuration') shows for a project",
+			
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports
 			// hundreds of errors is otherwise baffling.
 			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration
@@ -614,6 +624,19 @@ internal sealed class BuildTool : RoslynMcpTool
 	
 	async Task<(string output, TimeSpan elapsed, int exitCode)> RunDotnetAsync(string[] args, string workingDirectory, ToolScope scope, CancellationToken cancellationToken)
 		=> await DotnetRunner.RunAsync(args, workingDirectory, scope.Record, cancellationToken);
+	
+	// The Configuration variable of the server's environment, which a build it starts inherits.
+	// By name without regard to case: MSBuild takes an environment variable for a property that
+	// way, and where the environment tells names apart by case, CONFIGURATION sets it as well.
+	static string? InheritedConfiguration()
+	{
+		foreach(System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables())
+			if(variable.Key is string name && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase) && variable.Value is string { Length: > 0 } value)
+				
+				return value;
+		
+		return null;
+	}
 	
 	// The errors and warnings of one compilation as places, each with the text of its line and
 	// the declaration it is in; the caller sorts them, once for all targets. With anywhere, those

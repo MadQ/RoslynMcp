@@ -65,7 +65,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			if(existing is null)
 				
-				return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}. Set createNew: true to create a new file."));
+				return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}. Set createNew: true to create a new file.") { Hint = TakenFrom(filePath, rootPath) });
 			
 			fullPath = existing;
 		}

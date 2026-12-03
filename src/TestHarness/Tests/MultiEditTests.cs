@@ -377,6 +377,41 @@ static class MultiEditTests
 					&& detail.Contains("roslyn_insert_lines") && Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
 			}),
 			
+			// A path that names no file says where it was looked for (#617). An agent that took paths
+			// to be relative to another folder was told "not found" and nothing of the rule, by the
+			// batch and by each tool it stands for.
+			new("multi edit: a file that is not found names the directory a relative path is taken from", async () => {
+				
+				var root   = Path.GetFileName(Path.GetDirectoryName(fx.Csproj)!);
+				var answer = await Batch(new { op = "roslyn_replace_in_file", filePath = "nowhere/Missing617.cs", pattern = "x", replacement = "y" });
+				var detail = answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "";
+				var single = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = "nowhere/Missing617.cs", text = "x", atLine = 1, projectPath = fx.Csproj });
+				var hint   = single?["hint"]?.GetValue<string>() ?? "";
+				
+				return Verdict(Ok(answer) is [false] && detail.Contains("taken from the workspace root") && detail.Contains(root)
+					&& hint.Contains("taken from the workspace root") && hint.Contains(root), answer, hint);
+			}),
+			
+			// The same from the tools that build the answer another way: a write without createNew, a
+			// read of a C# file, which is looked for in the compilation, and an edit whose path names
+			// no file while one file has its name. A rooted path was looked for where it says, so it
+			// gets no such hint.
+			new("multi edit: the tools that answer 'not found' their own way name the root too, and a rooted path gets no hint", async () => {
+				
+				var root = Path.GetFileName(Path.GetDirectoryName(fx.Csproj)!);
+				
+				string Hint(JsonNode? answer) => answer?["hint"]?.GetValue<string>() ?? "";
+				bool   Names(JsonNode? answer) => Hint(answer).Contains("taken from the workspace root") && Hint(answer).Contains(root);
+				
+				var written = await ctx.CallToolJsonAsync("roslyn_write_file", new { filePath = "nowhere/Missing617.cs", content = "x", projectPath = fx.Csproj });
+				var read    = await ctx.CallToolJsonAsync("roslyn_read_file", new { filePath = "nowhere/Missing617.cs", projectPath = fx.Csproj });
+				var named   = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = "nowhere/op_A.cs", pattern = "x", replacement = "y", projectPath = fx.Csproj });
+				var rooted  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = Path.Combine(Path.GetDirectoryName(fx.Csproj)!, "nowhere", "Missing617.cs"), text = "x", atLine = 1, projectPath = fx.Csproj });
+				
+				return Verdict(Names(written) && Names(read) && Names(named) && Hint(named).Contains("The only file named")
+					&& (rooted?["error"]?.GetValue<string>() ?? "").StartsWith("File not found", StringComparison.Ordinal) && !Hint(rooted).Contains("taken from"), written, $"{read?.ToJsonString()} / {named?.ToJsonString()} / {rooted?.ToJsonString()}");
+			}),
+			
 			// A null in the list is no entry that left its op out: it is told to be empty, so that
 			// nobody adds an op to something that has no fields at all.
 			new("multi edit: a null entry is told that it is empty", async () => {

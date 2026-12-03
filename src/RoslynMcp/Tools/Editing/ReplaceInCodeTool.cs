@@ -81,7 +81,7 @@ internal sealed class ReplaceInCodeTool : RoslynMcpTool
 		
 		if(fullPath is null)
 			
-			return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}"));
+			return scope.Failed("file not found", FileNotFoundError(filePath, rootPath));
 		
 		if(!IsCSharpSourcePath(fullPath))
 			

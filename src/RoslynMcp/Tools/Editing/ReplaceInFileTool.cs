@@ -78,7 +78,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		
 		if(fullPath is null)
 			
-			return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}"));
+			return scope.Failed("file not found", FileNotFoundError(filePath, rootPath));
 		
 		if(!TryResolveMatchMode(mode, useRegex, "useRegex", MatchMode.Regex, MatchMode.Literal, out var matchMode, out var modeCaution, out var modeError))
 			
