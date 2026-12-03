@@ -2127,8 +2127,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			// The root's reading names a file outside the workspace, and the workspace's reading none:
 			// the path is that file, and the lookup by its ending would answer it with another of the
-			// same name (#574).
-			if(own is not null && File.Exists(direct)) {
+			// same name (#574). Not a bare name: 'README.md' or 'global.json' at the root of a set of
+			// repositories is no file an agent names for a workspace that has its own.
+			if(own is not null && Path.GetDirectoryName(normalized) is { Length: > 0 } && File.Exists(direct)) {
 				
 				failure = OutsideWorkspaceError(filePath, direct, boundary);
 				
@@ -2403,6 +2404,16 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				if(!SecurityBoundary.PathComparer.Equals(inOwn, candidate) && boundary.IsPathAllowed(candidate) && File.Exists(candidate) && boundary.IsPathAllowed(inOwn) && File.Exists(inOwn)) {
 					
 					error = AmbiguousFileError(filePath, [Path.GetRelativePath(rootPath, candidate), Path.GetRelativePath(rootPath, inOwn)]);
+					
+					return false;
+				}
+				
+				// The root's reading is a file outside the workspace: a path with directories names
+				// that file, as a read of it is told (#574), and is not written in the workspace's
+				// own directory in its place. A bare name is the workspace's own file.
+				if(Path.GetDirectoryName(normalized) is { Length: > 0 } && !boundary.IsPathAllowed(candidate) && File.Exists(candidate)) {
+					
+					error = OutsideWorkspaceError(filePath, candidate, boundary);
 					
 					return false;
 				}
