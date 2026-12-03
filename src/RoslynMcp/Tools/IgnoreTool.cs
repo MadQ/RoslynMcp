@@ -74,8 +74,17 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		
 		// The rules and the config file are the workspace's own, and so are the paths the answer
 		// names: an entry is relative to the file it is written in, not to the root of a set above
-		// the workspace that other answers report from (#626).
+		// the workspace that other answers report from (#626). A path or entry given as those
+		// answers give it, from the set's root, is taken back to the workspace's directory.
+		var reportRoot = rootPath;
+		
 		rootPath = WalkRootOf(rootPath);
+		
+		if(!ReferenceEquals(rootPath, reportRoot)) {
+			
+			path  = FromReportRoot(path,  reportRoot, rootPath);
+			entry = FromReportRoot(entry, reportRoot, rootPath);
+		}
 		
 		object result = action?.Trim().ToLowerInvariant() switch {
 			
@@ -678,6 +687,45 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	}
 	
 	// ── paths ───────────────────────────────────────────────────────────────
+	
+	// A path or entry as the other tools give it, from the root of a set above the workspace
+	// (#626), taken back to the workspace's own directory, which the config file's entries are
+	// relative to. Left as given where that reading is not inside the workspace (a bare name, a
+	// path relative to the workspace already), and where the path names a directory from the
+	// workspace that the root's reading does not.
+	static string? FromReportRoot(string? value, string reportRoot, string ownRoot)
+	{
+		if(string.IsNullOrWhiteSpace(value))
+			
+			return value;
+		
+		var trimmed = value.Trim();
+		var negated = trimmed.StartsWith('!');
+		var body    = negated ? trimmed[1..] : trimmed;
+		
+		if(body.Length == 0 || Path.IsPathRooted(body))
+			
+			return value;
+		
+		try {
+			
+			var fromReport = Path.GetFullPath(Path.Combine(reportRoot, body));
+			var fromOwn    = Path.GetFullPath(Path.Combine(ownRoot, body));
+			
+			if(!SecurityBoundary.IsUnderDirectory(fromReport, ownRoot) || SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(fromReport), Path.TrimEndingDirectorySeparator(ownRoot))
+				|| Directory.Exists(fromOwn) && !Directory.Exists(fromReport))
+				
+				return value;
+			
+			var relative = Path.GetRelativePath(ownRoot, fromReport).Replace('\\', '/');
+			
+			return negated ? "!" + relative : relative;
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+			
+			return value;
+		}
+	}
 	
 	static string Relative(string rootPath, string fullPath)
 	{

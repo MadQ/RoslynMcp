@@ -90,6 +90,11 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult("No .csproj found — build is only available in MSBuildWorkspace mode."));
 		
+		// The directory dotnet runs in and git is asked in: the workspace's own, where paths are
+		// reported from the root of a set above it (#626). A relative path MSBuild prints is
+		// relative to it.
+		var buildDirectory = WalkRootOf(rootPath);
+		
 		var read = Reader(rootPath);
 		
 		// With changedOnly, the answer with the warnings of unchanged files counted (#603): a build
@@ -100,7 +105,7 @@ internal sealed class BuildTool : RoslynMcpTool
 				
 				return result;
 			
-			var (changed, caution) = await LoadErrors.ChangedFilesAsync(WalkRootOf(rootPath), cancellationToken);
+			var (changed, caution) = await LoadErrors.ChangedFilesAsync(buildDirectory, cancellationToken);
 			
 			if(changed is null)
 				
@@ -371,7 +376,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			foreach(var target in buildTargets) {
 				
-				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings), WalkRootOf(rootPath), scope, cancellationToken);
+				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings), buildDirectory, scope, cancellationToken);
 				
 				output  += text;
 				elapsed += took;
@@ -380,7 +385,7 @@ internal sealed class BuildTool : RoslynMcpTool
 				// "Build succeeded." would pass for another's failure. The first failure is the one
 				// reported; the projects after it are still built, as a solution build goes on past
 				// a project that fails.
-				if(failedOutput is null && !BuildSucceeded(text, code, rootPath)) {
+				if(failedOutput is null && !BuildSucceeded(text, code, rootPath, buildDirectory)) {
 					
 					failedOutput = text;
 					exitCode     = code;
@@ -429,7 +434,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		if(boundary is not null && !outsideWorkspace)
 			loaded = workspace.PeekSolution(projectPath);
 		
-		var diagnostics = await LocateAsync(ParseMSBuildDiagnostics(output, rootPath), boundary, loaded, rootPath, cancellationToken);
+		var diagnostics = await LocateAsync(ParseMSBuildDiagnostics(output, rootPath, buildDirectory), boundary, loaded, rootPath, cancellationToken);
 		
 		scope.Record(DiagnosticPlace.GroupingNote(diagnostics));
 		
@@ -439,7 +444,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		// When genuinely failed with no structured errors (locked file, linker, restore),
 		// surface the raw output tail so agents don't need to run dotnet build themselves. Asked
 		// of the failed build's own output: another project's errors do not explain this one.
-		var errorDetails = failedOutput is not null && !ParseMSBuildDiagnostics(failedOutput, rootPath).Any(d => d.Severity == "error")
+		var errorDetails = failedOutput is not null && !ParseMSBuildDiagnostics(failedOutput, rootPath, buildDirectory).Any(d => d.Severity == "error")
 			? TailLines(failedOutput, 30)
 			: null
 		;
@@ -546,10 +551,10 @@ internal sealed class BuildTool : RoslynMcpTool
 	///     code without emitting a parseable CS error line. The output text is trusted over the exit
 	///     code: "Build succeeded." with no structured error is a build that succeeded.
 	/// </summary>
-	static bool BuildSucceeded(string output, int exitCode, string rootPath)
+	static bool BuildSucceeded(string output, int exitCode, string rootPath, string buildDirectory)
 		=> exitCode == 0
 			|| (output.Contains("Build succeeded.", StringComparison.OrdinalIgnoreCase)
-				&& !ParseMSBuildDiagnostics(output, rootPath).Any(d => d.Severity == "error"))
+				&& !ParseMSBuildDiagnostics(output, rootPath, buildDirectory).Any(d => d.Severity == "error"))
 	;
 	
 	/// <summary>
@@ -788,7 +793,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		return (link, real);
 	}
 	
-	private static DiagnosticItem[] ParseMSBuildDiagnostics(string output, string rootPath)
+	private static DiagnosticItem[] ParseMSBuildDiagnostics(string output, string rootPath, string buildDirectory)
 	{
 		var results = new List<(DiagnosticItem Item, string? Context)>();
 		
@@ -805,6 +810,11 @@ internal sealed class BuildTool : RoslynMcpTool
 		string? Relative(string file)
 		{
 			try {
+				
+				// A relative path is relative to where the build ran, which is below the root of a
+				// set that paths are reported from (#626).
+				if(!Path.IsPathRooted(file) && !ReferenceEquals(buildDirectory, rootPath))
+					file = Path.GetFullPath(Path.Combine(buildDirectory, file));
 				
 				if(Path.IsPathRooted(file) && !SecurityBoundary.IsUnderDirectory(file, rootPath)
 				   && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(file, real))

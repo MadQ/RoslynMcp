@@ -75,7 +75,7 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 				
 				return scope.Error(rootError);
 			
-			if(ProjectConfig.EffectiveElicit(rootPath, logger))
+			if(ProjectConfig.EffectiveElicit(WalkRootOf(rootPath), logger))
 				symbol = await TryElicitSymbolChoice(server, candidates, methodName, rootPath, cancellationToken);
 			
 			if(symbol is null)

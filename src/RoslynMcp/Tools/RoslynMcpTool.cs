@@ -1578,13 +1578,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var solution = ResolveWithRetry("TryResolveProjectArg", () => workspace.GetSolution(defaultPath));
 			var rootPath = workspace.GetRootPath(defaultPath);
 			
-			// A path relative to the solution's own directory first, where paths are reported from
-			// the root of a set above it (#626), and then relative to that root.
+			// The path as answers give it first, from the root of a set above the solution where paths
+			// are reported from there (#626), and then relative to the solution's own directory.
 			var ownRoot  = WalkRootOf(rootPath);
-			var owner    = FindOwningProject(solution, filePath, ownRoot, out var candidates);
+			var owner    = FindOwningProject(solution, filePath, rootPath, out var candidates);
 			
 			if(owner is null && candidates.Length == 0 && !ReferenceEquals(ownRoot, rootPath))
-				owner = FindOwningProject(solution, filePath, rootPath, out candidates);
+				owner = FindOwningProject(solution, filePath, ownRoot, out candidates);
 			
 			if(candidates.Length > 0) {
 				
@@ -2070,32 +2070,48 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var direct     = Path.GetFullPath(Path.Combine(rootPath, normalized));
 			
 			// A workspace below the root of a solution set reports its paths from that root (#626),
-			// and a path given relative to the workspace's own directory still names its file: that
-			// directory is tried first, and the walk below stays inside it, where the set's root
+			// and a path given relative to the workspace's own directory still names its file: both
+			// readings are tried, and the walk below stays inside the workspace, where the set's root
 			// would find the same relative path in every repository under it.
 			var walkRoot   = WalkRootOf(rootPath);
 			var own        = SecurityBoundary.PathComparer.Equals(walkRoot, rootPath) ? null : walkRoot;
-			
-			if(own is not null && Path.GetFullPath(Path.Combine(own, normalized)) is var ownDirect && boundary.IsPathAllowed(ownDirect) && File.Exists(ownDirect))
-				
-				return ownDirect;
+			var ownDirect  = own is null ? null : Path.GetFullPath(Path.Combine(own, normalized));
 			
 			// A path the boundary refuses is refused, whether a file is there or not (behind a link
 			// whose target cannot be read, none is seen). The lookup below is for a path that names
 			// no file under the root, and would answer a refused one with another file of the same
 			// name: a read through a link that leads out served whatever file of that name lay
-			// inside, and an edit wrote it (#574). Against the root of a set, a path that names no
-			// file there is a path relative to the workspace's own directory, and is looked for in it.
-			if(!boundary.IsPathAllowed(direct) && (own is null || File.Exists(direct) || Directory.Exists(Path.GetDirectoryName(direct)))) {
+			// inside, and an edit wrote it (#574). Against the root of a set, a reading that lies
+			// outside the workspace is only the other reading of a path relative to the workspace,
+			// and refuses nothing; either reading inside the workspace refuses as it always did.
+			foreach(var reading in (ReadOnlySpan<string?>) [direct, ownDirect])
+				if(reading is not null && (own is null || SecurityBoundary.IsUnderDirectory(reading, own)) && !boundary.IsPathAllowed(reading)) {
+					
+					failure = OutsideWorkspaceError(filePath, reading, boundary);
+					
+					return null;
+				}
+			
+			var atRoot = boundary.IsPathAllowed(direct) && File.Exists(direct);
+			var atOwn  = ownDirect is not null && !SecurityBoundary.PathComparer.Equals(ownDirect, direct) && boundary.IsPathAllowed(ownDirect) && File.Exists(ownDirect);
+			
+			// A path that names a file from the root and another from the workspace's own directory
+			// ('App/README.md' where the solution 'App' has a project 'App') names neither for sure:
+			// answers give the first, an agent may well have meant the second.
+			if(atRoot && atOwn) {
 				
-				failure = OutsideWorkspaceError(filePath, direct, boundary);
+				failure = AmbiguousFileError(filePath, [Path.GetRelativePath(rootPath, direct), Path.GetRelativePath(rootPath, ownDirect!)]);
 				
 				return null;
 			}
 			
-			if(boundary.IsPathAllowed(direct) && File.Exists(direct))
+			if(atRoot)
 				
 				return direct;
+			
+			if(atOwn)
+				
+				return ownDirect;
 			
 			// The path as the lookup takes it, with '.' and '..' collapsed: './Foo.cs' and 'a/../Foo.cs'
 			// end what 'Foo.cs' ends, and kept as written they ended nothing and matched by the name
@@ -2353,14 +2369,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var normalized = NormalizePath(filePath);
 			var candidate  = Path.GetFullPath(Path.Combine(rootPath, normalized));
 			
-			// Where paths are reported from the root of a set above the workspace (#626), a path
-			// relative to the workspace's own directory places the file there: where that directory
-			// has the file's folder, or where the root's reading of the path lies outside the
-			// workspace. A path from the set's root is taken as such otherwise.
+			// Where paths are reported from the root of a set above the workspace (#626), the path is
+			// read from that root first, as answers give it: where that reading is allowed and has
+			// the file's folder. Otherwise it is a path relative to the workspace's own directory.
 			if(WalkRootOf(rootPath) is var own && !ReferenceEquals(own, rootPath)
-				&& Path.GetFullPath(Path.Combine(own, normalized)) is var inOwn
-				&& (Directory.Exists(Path.GetDirectoryName(inOwn)) || !boundary.IsPathAllowed(candidate)))
-				candidate = inOwn;
+				&& !(boundary.IsPathAllowed(candidate) && Directory.Exists(Path.GetDirectoryName(candidate))))
+				candidate = Path.GetFullPath(Path.Combine(own, normalized));
 			
 			// Under-root guard — prevent path traversal (e.g. ../../etc/passwd).
 			if(!boundary.IsPathAllowed(candidate)) {
@@ -2405,19 +2419,31 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		var fromRoot = ExactPath(rootPath, normalized);
 		
 		// Where paths are reported from the root of a set above the workspace (#626), a path given
-		// relative to the workspace's own directory names its file exactly too, and is what the
-		// boundary rule below is asked of: the same path from the set's root lies outside the
-		// workspace, and would be refused for every file of it.
-		var fromOwn  = WalkRootOf(rootPath) is var own && !ReferenceEquals(own, rootPath) ? ExactPath(own, normalized) : null;
-		var anchored = fromOwn ?? fromRoot;
+		// relative to the workspace's own directory names its file exactly too.
+		var own     = WalkRootOf(rootPath);
+		var hasOwn  = !ReferenceEquals(own, rootPath);
+		var fromOwn = hasOwn ? ExactPath(own, normalized) : null;
 		
 		// A path the boundary refuses names the document at that very path and no other (#575):
 		// one the workspace holds there (a link out of the root that it loaded) is what the path
 		// names, and one whose path only ends the same way is another file, which every tool that
-		// takes a C# file by its path answered with.
-		if(anchored is not null && RefusedBy(projectPath, anchored))
+		// takes a C# file by its path answered with. Against the root of a set, a reading outside
+		// the workspace is only the other reading of a path relative to it, and is no such path.
+		foreach(var reading in (ReadOnlySpan<string?>) [fromRoot, fromOwn])
+			if(reading is not null && (!hasOwn || SecurityBoundary.IsUnderDirectory(reading, own)) && RefusedBy(projectPath, reading))
+				
+				return TreeAt(compilation, reading);
+		
+		// Both readings name a document ('App/Program.cs' where the solution 'App' has a project
+		// 'App'): the path names neither for sure, and taking the first in compilation order
+		// would be a guess the answer does not show.
+		if(fromOwn is not null && fromRoot is not null && !SecurityBoundary.PathComparer.Equals(fromOwn, fromRoot)
+			&& TreeAt(compilation, fromRoot) is { } atRoot && TreeAt(compilation, fromOwn) is { } atOwn) {
 			
-			return TreeAt(compilation, anchored);
+			ambiguous = [TryMakeRelative(atRoot.FilePath, rootPath) ?? atRoot.FilePath, TryMakeRelative(atOwn.FilePath, rootPath) ?? atOwn.FilePath];
+			
+			return null;
+		}
 		
 		SyntaxTree?       first = null;
 		List<SyntaxTree>? more  = null;

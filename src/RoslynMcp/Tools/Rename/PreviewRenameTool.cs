@@ -200,7 +200,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 					
 					return scope.Error(rootError);
 				
-				if(ProjectConfig.EffectiveElicit(rootPath, logger))
+				if(ProjectConfig.EffectiveElicit(WalkRootOf(rootPath), logger))
 					symbol = await TryElicitSymbolChoice(server, candidates, symbolName, rootPath, cancellationToken);
 				
 				if(symbol is null)

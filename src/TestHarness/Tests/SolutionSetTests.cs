@@ -53,6 +53,10 @@ static class SolutionSetTests
 		fx.Write(".gitignore", "Alpha/\nBeta/\nGamma/\n");
 		fx.Write("Loose/keep.txt", "kept\n");
 		
+		// A path that names a file from the root and another from Alpha's own directory (#626).
+		fx.Write("Alpha/Twice626.txt", "root reading\n");
+		fx.Write("Alpha/Alpha/Twice626.txt", "own reading\n");
+		
 		// Five levels down, one past where solutions are looked for: no member of the set.
 		fx.Write("Deep/a/b/c/d/Deep.slnx", "<Solution />\n");
 		
@@ -392,6 +396,12 @@ static class SolutionSetTests
 				// solution's directory, and answered from the root. Not a source file, so no reload.
 				var created  = await Call("roslyn_write_file", new { filePath = "App/notes626.txt", content = "made\n", createNew = true, projectPath = "Alpha/Alpha.slnx" });
 				
+				// A path both readings name a file for is neither picked: answers give the root's, an
+				// agent may have meant the solution's. And roslyn_ignore takes a directory as the other
+				// answers name it, explained relative to the config file it would be written in.
+				var twice    = await Call("roslyn_read_file", new { filePath = "Alpha/Twice626.txt", projectPath = "Alpha/Alpha.slnx" });
+				var ignore   = await Call("roslyn_ignore", new { action = "list", path = "Alpha/App", projectPath = "Alpha/Alpha.slnx" });
+				
 				static string[] Listed(JsonNode? answer) => [..(answer?["files"]?.AsArray() ?? []).Select(file => Slashed(file?.GetValue<string>()))];
 				
 				var hits = FilesOf(found, "files");
@@ -402,8 +412,10 @@ static class SolutionSetTests
 					&& hits.Contains("Alpha/App/Greeter.cs") && hits.All(file => file.StartsWith("Alpha/", StringComparison.Ordinal))
 					&& Slashed(own?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs" && Slashed(rooted?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs"
 					&& outline?["error"] is null
-					&& File.Exists(fx.PathOf("Alpha/App/notes626.txt")) && Slashed(created?["file"]?.GetValue<string>()) == "Alpha/App/notes626.txt",
-					$"expected root-relative paths from Alpha only, Greeter.cs read by either path, and the new file in Alpha/App; created {created?.ToJsonString() ?? "null"}; got {listed?.ToJsonString() ?? "null"} / {fromRoot?.ToJsonString() ?? "null"} / {all?.ToJsonString() ?? "null"} / {found?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {rooted?.ToJsonString() ?? "null"} / {outline?.ToJsonString() ?? "null"}", sw);
+					&& File.Exists(fx.PathOf("Alpha/App/notes626.txt")) && Slashed(created?["file"]?.GetValue<string>()) == "Alpha/App/notes626.txt"
+					&& twice?["error"] is not null && twice.ToJsonString().Replace("\\\\", "/").Contains("Alpha/Alpha/Twice626.txt")
+					&& ignore?["path"]?.GetValue<string>() == "App" && ignore?["exists"]?.GetValue<bool>() == true,
+					$"expected root-relative paths from Alpha only, Greeter.cs read by either path, the new file in Alpha/App, Twice626.txt ambiguous and Alpha/App explained as App; created {created?.ToJsonString() ?? "null"}; twice {twice?.ToJsonString() ?? "null"}; ignore {ignore?.ToJsonString() ?? "null"}; got {listed?.ToJsonString() ?? "null"} / {fromRoot?.ToJsonString() ?? "null"} / {all?.ToJsonString() ?? "null"} / {found?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {rooted?.ToJsonString() ?? "null"} / {outline?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// Loading stays lazy to the end: Gamma was listed, searched and counted among the
