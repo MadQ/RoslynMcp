@@ -112,7 +112,8 @@ internal sealed class GetUsingsTool : RoslynMcpTool
 			: (model.GetDeclaredSymbol(u) as IAliasSymbol)?.Target
 		;
 		
-		return isStatic || names is ITypeSymbol
+		// A target that does not bind is an error type, which says nothing about what was meant.
+		return isStatic || names is ITypeSymbol { TypeKind: not TypeKind.Error }
 			? new UsingDirective(null, target, alias, isStatic ? true : null)
 			: new UsingDirective(target, null, alias, null)
 		;

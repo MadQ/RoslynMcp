@@ -75,6 +75,11 @@ internal sealed class SymbolInfoTool : RoslynMcpTool
 		var token = (await tree.GetRootAsync()).FindToken(position);
 		var node  = token.Parent;
 		
+		// The text between the holes of an interpolated string is a part of the string, with no type
+		// of its own: the string is what the position is on (#624).
+		if(node is InterpolatedStringTextSyntax { Parent: InterpolatedStringExpressionSyntax whole })
+			node = whole;
+		
 		if(node is null)
 			
 			return scope.Error(new ErrorResult("No node at that position."));

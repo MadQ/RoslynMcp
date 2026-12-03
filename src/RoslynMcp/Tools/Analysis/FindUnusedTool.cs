@@ -72,10 +72,14 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 		// The path the call resolved to: a solution loaded from an .slnx has no Solution.FilePath.
 		var solutionDirectory = (ResolvedSolutionPath(projectPath) ?? solution.FilePath) is { } solutionFile ? Path.GetDirectoryName(Path.GetFullPath(solutionFile)) : null;
 		
+		// The repository the solution is in, where there is one: a solution file in build/ or src/ lists
+		// the projects of its own repository from beside its directory, and those are no one else's.
+		var home = solutionDirectory is null ? null : GitWorktrees.RepositoryRootOf(solutionDirectory) ?? solutionDirectory;
+		
 		foreach(var (compilation, project) in targets)
 			if(project?.FilePath is not { } projectFile || searched.Add(projectFile))
 				await CollectUnusedAsync(compilation, several && project?.FilePath is { } file ? Path.GetFileNameWithoutExtension(file) : null,
-					solutionDirectory is not null && project?.FilePath is { } path && !SecurityBoundary.IsUnderDirectory(path, solutionDirectory),
+					home is not null && project?.FilePath is { } path && !SecurityBoundary.IsUnderDirectory(path, home),
 					solution, rootPath, unused, cancellationToken);
 		
 		var unusedSymbols = unused

@@ -103,19 +103,33 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			// A column that misses the name (on 'var', on the indentation) resolved to another symbol or
 			// none, and the name given says which one was meant: the identifier of that name on the line
 			// is taken (#624).
-			if(symbol?.Name != symbolName && await ColumnOfNameAsync(tree, line, symbolName, cancellationToken) is > 0 and var named)
+			var named = 0;
+			
+			if(symbol?.Name != symbolName && (named = await ColumnOfNameAsync(tree, line, symbolName, cancellationToken)) > 0) {
+				
+				var atColumn = symbol;
+				
 				symbol = await FindSymbolAtPosition(compilation, tree, line, named, cancellationToken);
+				
+				// The diff then renames another symbol than the column was on, which the answer says.
+				if(named != column)
+					scope.AddCaution($"Column {column} of line {line} is on {(atColumn is null ? "no symbol" : $"'{atColumn.Name}'")}; '{symbolName}' at column {named} was taken.");
+			}
 			
 			// Roslyn's renamer throws for a symbol of a referenced assembly ('var' is System.String).
-			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource))
+			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource)) {
+				
+				var what = $"'{symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', declared in {symbol.ContainingAssembly?.Name ?? "a referenced assembly"}";
 				
 				return scope.Failed("not in source", new PreviewRenameResult(
 					null, null,
-					$"The position {line}:{column} is on '{symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', declared in {symbol.ContainingAssembly?.Name ?? "a referenced assembly"}, " +
-					$"not in source, and no identifier '{symbolName}' is on line {line}. Only a symbol declared in the solution can be renamed: " +
-					"pass the column of the name to rename, or omit line to find the symbol by name.",
+					(named > 0
+						? $"'{symbolName}' on line {line} is {what}, not in source. "
+						: $"The position {line}:{column} is on {what}, not in source, and no identifier '{symbolName}' is on line {line}. ") +
+					"Only a symbol declared in the solution can be renamed: pass the column of the name to rename, or omit line to find the symbol by name.",
 					false
 				));
+			}
 		}
 		else {
 			

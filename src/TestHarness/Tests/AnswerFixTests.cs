@@ -41,6 +41,23 @@ static class AnswerFixTests
 		/* 22 */ "}",
 	];
 	
+	// What the first round of review found (#624): an alias that does not bind, a call into the framework
+	// on a line a rename names, the text of an interpolated string, an operator implemented explicitly.
+	static readonly string[] Calls = [
+		/*  1 */ "using Gone = Missing.Nowhere;",
+		/*  2 */ "",
+		/*  3 */ "namespace App;",
+		/*  4 */ "",
+		/*  5 */ "class Calls",
+		/*  6 */ "{",
+		/*  7 */ "\tvoid Go() { System.Console.WriteLine(1); }",
+		/*  8 */ "\tstring Say(int n) => $\"n is {n}\";",
+		/*  9 */ "}",
+		/* 10 */ "",
+		/* 11 */ "interface IAdd<T> where T : IAdd<T> { static abstract T operator +(T a, T b); }",
+		/* 12 */ "struct Num : IAdd<Num> { static Num IAdd<Num>.operator +(Num a, Num b) => a; }",
+	];
+	
 	/// <param name="ctx">The harness server.</param>
 	internal static TestGroup Build(TestContext ctx)
 	{
@@ -55,6 +72,16 @@ static class AnswerFixTests
 		o.Write("App/Shapes.cs", string.Join("\n", Shapes) + "\n");
 		o.Write("App/Spare.cs", "namespace App;\n\ninternal class LocalSpare { }\n");
 		s.Write("Spare.cs", "internal class SpareThing { }\n");
+		o.Write("App/Calls.cs", string.Join("\n", Calls) + "\n");
+		
+		// Fixture H is a repository whose solution file is in build/ and lists its project from src/: the
+		// project is outside the solution's directory and still the repository's own.
+		var h = TestFixtures.NewAdhocDir("AnswerFixH");
+		
+		h.Write(".git/HEAD", "ref: refs/heads/main\n");
+		h.Write("build/Home.slnx", "<Solution>\n  <Project Path=\"../src/Lib/Lib.csproj\" />\n</Solution>\n");
+		h.Write("src/Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+		h.Write("src/Lib/Spare.cs", "internal class HomeSpare { }\n");
 		
 		Task<JsonNode?> Call(string tool, object args) => ctx.CallToolJsonAsync(tool, args);
 		
@@ -176,6 +203,61 @@ static class AnswerFixTests
 					: (false, $"FAIL  ({Show(answer)})");
 			}),
 			
+			// A static abstract operator implemented explicitly has the kind ExplicitInterfaceImplementation,
+			// and its name is the interface's and op_Addition.
+			new("answer fixes: an operator implemented explicitly is written as declared", async () =>
+			{
+				var outline = await Call("roslyn_get_file_outline", new { filePath = "App/Calls.cs", projectPath = solution });
+				var num     = outline?["types"]?.AsArray().FirstOrDefault(type => type?["name"]?.GetValue<string>() == "Num");
+				var methods = Strings(num?["members"]?["method"]);
+				
+				return methods.Contains("static Num IAdd<Num>.operator +(Num a, Num b)")
+					? (true, "PASS  (static Num IAdd<Num>.operator +)")
+					: (false, $"FAIL  ([{string.Join("; ", methods)}])");
+			}),
+			
+			// Missing.Nowhere binds to nothing: an error type, which says nothing about a type being meant.
+			new("answer fixes: an alias that does not bind stays under namespace", async () =>
+			{
+				var answer = await Call("roslyn_get_usings", new { filePath = "App/Calls.cs", projectPath = solution });
+				var gone   = answer?["usings"]?.AsArray().FirstOrDefault(item => item?["alias"]?.GetValue<string>() == "Gone");
+				
+				return gone?["namespace"]?.GetValue<string>() == "Missing.Nowhere" && gone["type"] is null
+					? (true, "PASS  (under namespace)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// Column 27 of line 8 is the 'i' of "n is ", text of the interpolated string between no holes.
+			new("answer fixes: the text of an interpolated string is a literal", async () =>
+			{
+				var answer = await Call("roslyn_get_symbol_info", new { filePath = "App/Calls.cs", line = 8, column = 27, projectPath = solution });
+				
+				return answer?["kind"]?.GetValue<string>() == "literal" && answer["type"]?.GetValue<string>() == "string"
+					? (true, "PASS  (kind literal, type string)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// Column 2 of line 7 is 'void'; WriteLine is on the line, and is the framework's.
+			new("answer fixes: a rename of a framework member named on the line says it is not in source", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "WriteLine", newName = "Write2", filePath = "App/Calls.cs", line = 7, column = 2, projectPath = solution });
+				
+				return answer?["token"] is null && answer?["message"]?.GetValue<string>().StartsWith("'WriteLine' on line 7 is", StringComparison.Ordinal) == true
+					? (true, "PASS  (named, and not in source)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// The solution file in build/ lists the repository's own project from src/: not another repository's.
+			new("answer fixes: a project of the solution's own repository is not marked outside", async () =>
+			{
+				var answer = await Call("roslyn_find_unused", new { projectPath = h.PathOf("build/Home.slnx") });
+				var spare  = answer?["unused"]?.AsArray().FirstOrDefault(item => item?["name"]?.GetValue<string>().Contains("HomeSpare") == true);
+				
+				return spare is not null && spare["outside_solution"] is null
+					? (true, "PASS  (listed, not marked)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
 			// Column 3 of line 19 is 'var', which binds to System.String: the renamer threw for it. With a
 			// name that is not on the line, the answer says what the position is; with the name of the
 			// local, the local is taken.
@@ -196,6 +278,11 @@ static class AnswerFixTests
 					
 					return (false, $"FAIL  (no preview: {Show(preview)})");
 				
+				// The answer says that the name, not the column, chose the symbol.
+				if(preview["_caution"]?.GetValue<string>().Contains("'text' at column 7 was taken") != true)
+					
+					return (false, $"FAIL  (no caution naming the column taken: {Show(preview)})");
+				
 				var applied = await Call("roslyn_apply_rename", new { token, approval = "y", projectPath = solution });
 				var after   = File.ReadAllText(o.PathOf("App/Shapes.cs"));
 				
@@ -209,6 +296,7 @@ static class AnswerFixTests
 			
 			o.Dispose();
 			s.Dispose();
+			h.Dispose();
 			
 			return Task.CompletedTask;
 		});

@@ -59,10 +59,24 @@ return method.MethodKind switch {
 MethodKind.Constructor         => $"{modifiers}{method.ContainingType.Name}({parameters})",
 MethodKind.StaticConstructor   => $"static {method.ContainingType.Name}()",
 MethodKind.Destructor          => $"~{method.ContainingType.Name}()",
-MethodKind.Conversion          => $"{modifiers}{(method.Name.EndsWith("Implicit", StringComparison.Ordinal) ? "implicit" : "explicit")} operator {(SyntaxFacts.IsCheckedOperator(method.MetadataName) ? "checked " : "")}{returnType}({parameters})",
+MethodKind.Conversion          => $"{modifiers}{Conversion(method)} operator {Checked(method)}{returnType}({parameters})",
 MethodKind.UserDefinedOperator => $"{modifiers}{returnType} operator {OperatorToken(method)}({parameters})",
+
+// An operator of a static abstract interface member, implemented explicitly: 'static T I<T>.operator +(T a, T b)'.
+// An explicit implementation takes no access modifier.
+MethodKind.ExplicitInterfaceImplementation when method.ExplicitInterfaceImplementations is [{ MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } implemented]
+=> implemented.MethodKind == MethodKind.UserDefinedOperator
+? $"static {returnType} {Owner(implemented)}.operator {OperatorToken(implemented)}({parameters})"
+: $"static {Conversion(implemented)} {Owner(implemented)}.operator {Checked(implemented)}{returnType}({parameters})",
+
 _                              => $"{modifiers}{returnType} {method.Name}({parameters})"
 };
+
+static string Owner(IMethodSymbol member) => member.ContainingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+static string Checked(IMethodSymbol member) => SyntaxFacts.IsCheckedOperator(member.MetadataName) ? "checked " : "";
+
+static string Conversion(IMethodSymbol member) => member.MetadataName.EndsWith("Implicit", StringComparison.Ordinal) ? "implicit" : "explicit";
 }
 
 /// <summary>
