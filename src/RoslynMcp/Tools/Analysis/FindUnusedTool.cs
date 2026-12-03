@@ -22,7 +22,9 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 		"roslyn_read_file to read the whole declaration) and at ('112:2': the line and column roslyn_replace_in_code takes, with an empty " +
 		"replacement to remove it). A field declared together with others ('int used, spare;') has neither: they would be the whole statement's. " +
 		"Dynamic or reflection-based usage cannot be detected. " +
-		"For a solution (projectPath omitted with a solution as default workspace, or a .sln/.slnx given) the symbols of every project are checked, and each result names its project.")]
+		"For a solution (projectPath omitted with a solution as default workspace, or a .sln/.slnx given) the symbols of every project are checked, and each result names its project. " +
+		"A result from a project outside the solution's directory (a sibling repository's project the solution builds from source) is marked outside_solution: true, " +
+		"since that repository's own solution and tests, which are not searched, may use it.")]
 	public async Task<object> FindUnused(
 		CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
@@ -64,9 +66,26 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 		// under another framework would only be searched again to be dropped below.
 		var searched = new HashSet<string>(SecurityBoundary.PathComparer);
 		
+		// A solution can hold projects of a sibling repository (a shared library built from source). Their
+		// internals are used by that repository's own tests and solution, which this search does not see,
+		// so such results are marked rather than left to read like dead code (#624).
+		// The path the call resolved to: a solution loaded from an .slnx has no Solution.FilePath.
+		var solutionDirectory = (ResolvedSolutionPath(projectPath) ?? solution.FilePath) is { } solutionFile ? Path.GetDirectoryName(Path.GetFullPath(solutionFile)) : null;
+		
+		// The repository the solution is in, where there is one: a solution file in build/ or src/ lists
+		// the projects of its own repository from beside its directory, and those are no one else's.
+		// A repository at the home directory or a drive root (a dotfiles repository) holds everything, and
+		// counts as no repository here, as the boundary counts it (SecurityBoundary.MayBeTrusted).
+		var home = solutionDirectory is null
+			? null
+			: GitWorktrees.RepositoryRootOf(solutionDirectory) is { } repository && SecurityBoundary.MayBeTrusted(repository) ? repository : solutionDirectory
+		;
+		
 		foreach(var (compilation, project) in targets)
 			if(project?.FilePath is not { } projectFile || searched.Add(projectFile))
-				await CollectUnusedAsync(compilation, several && project?.FilePath is { } file ? Path.GetFileNameWithoutExtension(file) : null, solution, rootPath, unused, cancellationToken);
+				await CollectUnusedAsync(compilation, several && project?.FilePath is { } file ? Path.GetFileNameWithoutExtension(file) : null,
+					home is not null && project?.FilePath is { } path && !SecurityBoundary.IsUnderDirectory(path, home),
+					solution, rootPath, unused, cancellationToken);
 		
 		var unusedSymbols = unused
 			.Select(u => u.Symbol)
@@ -86,7 +105,11 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 		
 		// A symbol whose only uses are in a project that lost its references looks unused here. In the
 		// page shape, so that a later page cut from the kept result says it too.
-		var shape  = PageShape(JoinCautions(BuildCaution(projectPath), IncompleteLoadCaution(projectPath)));
+		var outside = allResults.Count(e => e.OutsideSolution is true);
+		var shape   = PageShape(JoinCautions(
+			JoinCautions(BuildCaution(projectPath), IncompleteLoadCaution(projectPath)),
+			outside == 0 ? null : $"{outside} of the {allResults.Length} result(s) are in projects outside the solution's directory (outside_solution: true), " +
+				"another repository's, whose own solution and tests may use them: judge those in that solution."));
 		var result = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		return scope.Outcome($"{result.Items.Length}/{result.Total} unused symbol(s)", shape(result));
@@ -96,7 +119,7 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 	///     Adds the unused symbols of one compilation. <paramref name="projectName"/> is set where
 	///     the call covers several projects, and goes on each entry.
 	/// </summary>
-	static async Task CollectUnusedAsync(Compilation compilation, string? projectName, Solution solution, string rootPath, List<UnusedCandidate> unused, CancellationToken cancellationToken)
+	static async Task CollectUnusedAsync(Compilation compilation, string? projectName, bool outsideSolution, Solution solution, string rootPath, List<UnusedCandidate> unused, CancellationToken cancellationToken)
 	{
 		var hasFriendAssemblies = HasFriendAssemblies(compilation.Assembly);
 		var candidates          = new List<ISymbol>();
@@ -125,7 +148,8 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 				Reason:        GetReason(symbol, hasFriendAssemblies),
 				File:          declared.File,
 				Line:          declared.Line) {
-					Project = projectName,
+					Project         = projectName,
+					OutsideSolution = outsideSolution ? true : null,
 					Lines   = declared.Lines,
 					At      = declared.At
 				}));

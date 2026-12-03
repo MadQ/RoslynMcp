@@ -99,6 +99,90 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 				return scope.Error(AmbiguousSourceFileError(filePath!, ambiguous));
 			
 			symbol = await FindSymbolAtPosition(compilation, tree, line, column, cancellationToken);
+			
+			// A column that misses the name (on 'var', on the indentation) resolved to another symbol or
+			// none, and the name given says which one was meant: the identifier of that name on the line
+			// is taken (#624). Only where every identifier of the name on the line is one symbol: in
+			// 'left.Value = right.Value;' the name alone does not say which Value, and a rename of the
+			// wrong one is written as surely as one of the right one.
+			// Whether the column is on the name is a question about the text there, not about the name
+			// of what it resolved to: 'var' in 'var String = ...' resolves to System.String. Each
+			// identifier of the name is resolved by itself, never by the declaration around it: an
+			// unbound name ('Missing()') would otherwise be the method it is called in.
+			var named    = 0;
+			var atColumn = symbol;
+			var (onName, atName, onLine, candidates) = await NameOnLineAsync(compilation, tree, line, column, symbolName, cancellationToken);
+			
+			// What the name could have been, where it fits several overloads: the one meant is renamed by
+			// its declaration.
+			var couldBe = candidates.Length == 0 ? "" :
+				" It could be any of: " + string.Join("; ", candidates.Select(candidate => $"'{candidate.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'")) +
+				"; pass the line and column of the declaration to rename."
+			;
+			
+			// On the name itself, the name's own symbol: walking up from one that does not bind reached
+			// the method it is in, and previewed a rename of that.
+			if(onName && atName is null)
+				
+				return scope.Failed("unbound", new PreviewRenameResult(
+					null, null,
+					$"'{symbolName}' at {line}:{column} does not bind to a symbol (the code there does not compile, or names something that does not exist). " +
+					"Only a symbol declared in the solution can be renamed." + couldBe,
+					false
+				));
+			
+			if(onName)
+				symbol = atName;
+			
+			else if(onLine.Length > 0) {
+				
+				if(onLine.Any(entry => entry.Symbol is null))
+					
+					return scope.Failed("unbound on line", new PreviewRenameResult(
+						null, null,
+						$"Column {column} of line {line} is not on '{symbolName}', and '{symbolName}' on that line does not bind to a symbol " +
+						"(the code there does not compile, or names something that does not exist). Pass the column of a name that binds, " +
+						"or omit line to find the symbol by name." + couldBe,
+						false
+					));
+				
+				var distinct = onLine.DistinctBy(entry => entry.Symbol, SymbolEqualityComparer.Default).ToArray();
+				
+				if(distinct.Length > 1)
+					
+					return scope.Failed("ambiguous on line", new PreviewRenameResult(
+						null, null,
+						$"Column {column} of line {line} is not on '{symbolName}', and the line holds {distinct.Length} different symbols of that name: " +
+						string.Join("; ", distinct.Select(entry => $"column {entry.Column}: '{entry.Symbol!.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'")) +
+						". Pass the column of the one to rename.",
+						false
+					));
+				
+				(named, symbol) = distinct[0];
+			}
+			
+			// The line holds the name: either the column is on it, or it was taken from the line.
+			var nameOnLine = onName || named > 0;
+			
+			// Roslyn's renamer throws for a symbol of a referenced assembly ('var' is System.String).
+			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource)) {
+				
+				var what = $"'{symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', declared in {symbol.ContainingAssembly?.Name ?? "a referenced assembly"}";
+				
+				return scope.Failed("not in source", new PreviewRenameResult(
+					null, null,
+					(nameOnLine
+						? $"'{symbolName}' on line {line} is {what}, not in source. "
+						: $"The position {line}:{column} is on {what}, not in source, and no identifier '{symbolName}' is on line {line}. ") +
+					"Only a symbol declared in the solution can be renamed: pass the column of the name to rename, or omit line to find the symbol by name.",
+					false
+				));
+			}
+			
+			// The diff renames another symbol than the column was on, which the answer says. After the
+			// check above, so that a refusal does not say a symbol was taken.
+			if(named > 0 && named != column)
+				scope.AddCaution($"Column {column} of line {line} is on {(atColumn is null ? "no symbol" : $"'{atColumn.Name}'")}; '{symbolName}' at column {named} was taken.");
 		}
 		else {
 			
@@ -187,6 +271,81 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			preConfirmed
 		), diff);
 	}
+	
+	/// <summary>
+	///     Whether the token at the column is the identifier <paramref name="name"/>, and each identifier of
+	///     that name on the line with its 1-based column and the symbol it is: the one it declares where it
+	///     is a declaration's name, else the one it refers to, and null where it binds to nothing. Never the
+	///     declaration around it, which <see cref="RoslynMcpTool.FindSymbolAtPosition"/> walks up to.
+	/// </summary>
+	private static async Task<(bool OnName, ISymbol? AtName, (int Column, ISymbol? Symbol)[] OnLine, ISymbol[] Candidates)> NameOnLineAsync(
+		Compilation compilation, SyntaxTree? tree, int line, int column, string name, CancellationToken cancellationToken)
+	{
+		if(tree is null || string.IsNullOrEmpty(name))
+			
+			return (false, null, [], []);
+		
+		var text = await tree.GetTextAsync(cancellationToken);
+		
+		if(line < 1 || line > text.Lines.Count)
+			
+			return (false, null, [], []);
+		
+		var span   = text.Lines[line - 1].Span;
+		var root   = await tree.GetRootAsync(cancellationToken);
+		var model  = compilation.GetSemanticModel(tree);
+		var at     = span.Start + column - 1;
+		var onName = false;
+		var onLine = new List<(int Column, ISymbol? Symbol)>();
+		
+		ISymbol? atName = null;
+		var candidates  = new List<ISymbol>();
+		
+		foreach(var token in root.DescendantTokens(span)) {
+			
+			if(!token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) || token.ValueText != name || !span.Contains(token.SpanStart))
+				continue;
+			
+			// An identifier whose parent is a declaration is that declaration's name.
+			// An alias's name is an IdentifierName inside the using directive's 'Alias =', which binds to
+			// nothing: the alias is the directive's declared symbol.
+			var node     = token.Parent is { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.NameEqualsSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax directive } }
+				? directive
+				: token.Parent!
+			;
+			var declared = model.GetDeclaredSymbol(node, cancellationToken);
+			var info     = declared is null ? model.GetSymbolInfo(node, cancellationToken) : default;
+			
+			// Only a name that binds counts. A call that fits several overloads ('Amb(1, 1)') has candidates
+			// and no symbol, and taking one of them renamed an overload the code does not call.
+			// A use of an alias ('Text name') binds to the type it names; the name written is the alias's.
+			var alias    = declared is null && node is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax identifier ? model.GetAliasInfo(identifier, cancellationToken) : null;
+			var symbol   = Renamed(declared ?? alias ?? info.Symbol);
+			
+			if(symbol is null)
+				candidates.AddRange(info.CandidateSymbols);
+			
+			if(token.Span.Contains(at))
+				(onName, atName) = (true, symbol);
+			
+			onLine.Add((token.SpanStart - span.Start + 1, symbol));
+		}
+		
+		return (onName, atName, [.. onLine], [.. candidates.Distinct(SymbolEqualityComparer.Default)]);
+	}
+	
+	/// <summary>
+	///     The symbol a rename of <paramref name="symbol"/> renames, so that two identifiers of one name
+	///     that are one rename count as one symbol: a constructor or finalizer is its type's name
+	///     (<c>class Foo { Foo() { } }</c>), a constructed generic method or type its definition
+	///     (<c>Id&lt;int&gt;(1)</c> beside <c>Id&lt;T&gt;</c>), an extension method called as one its declaration.
+	/// </summary>
+	private static ISymbol? Renamed(ISymbol? symbol) => symbol switch {
+		IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor } method => method.ContainingType.OriginalDefinition,
+		IMethodSymbol method => (method.ReducedFrom ?? method).OriginalDefinition,
+		null                 => null,
+		_                    => symbol.OriginalDefinition,
+	};
 	
 	/// <summary>
 	///     Returns the file rename plan for a symbol if the current file stem matches the symbol's

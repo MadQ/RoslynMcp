@@ -15,6 +15,7 @@ internal sealed class GetUsingsTool : RoslynMcpTool
 		"Use this to inspect what namespaces and types a file imports — both explicit using directives declared in the file " +
 		"and implicit global usings contributed by the project (via <ImplicitUsings> or global using directives in other files). " +
 		"Returns two lists: file-level usings (with optional alias, e.g. 'using Alias = Type') and project-level global usings. " +
+		"Each file-level using names its target under namespace, or under type for a static import (static: true) or an alias of a type. " +
 		"Prefer this over roslyn_read_file when you only need import information — it is more structured and includes globals " +
 		"that do not appear in the file source. " +
 		"Global usings are found by scanning every source tree of the compilation: in a loaded MSBuild project that includes the " +
@@ -48,17 +49,15 @@ internal sealed class GetUsingsTool : RoslynMcpTool
 			
 			return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 		
-		var root = await tree.GetRootAsync();
+		var root  = await tree.GetRootAsync();
+		var model = compilation.GetSemanticModel(tree);
 		
 		// Extract using directives from the file.
 		UsingDirective[] usings = [..
 			root.DescendantNodes()
 				.OfType<UsingDirectiveSyntax>()
-				.Select(u => new UsingDirective(
-					Namespace: u.Name?.ToString(),
-					Alias:     u.Alias?.Name.ToString()
-				))
-				.Where(u => u.Namespace is not null || u.Alias is not null)
+				.Where(u => u.NamespaceOrType is not null)
+				.Select(u => Describe(u, model))
 		]
 		;
 		
@@ -96,5 +95,29 @@ internal sealed class GetUsingsTool : RoslynMcpTool
 		return [.. globalUsings.Order()];
 	}
 	
-	internal sealed record UsingDirective(string? Namespace, string? Alias);
+	/// <summary>
+	///     One using directive, with its target under <c>namespace</c> or <c>type</c> by what it names:
+	///     an alias of a type and a static import name a type, and filing them under <c>namespace</c>
+	///     read as an import of a namespace that does not exist (#624). An alias whose target does not
+	///     bind stays under <c>namespace</c>, as before.
+	/// </summary>
+	private static UsingDirective Describe(UsingDirectiveSyntax u, SemanticModel model)
+	{
+		var target = u.NamespaceOrType!.ToString();
+		var alias  = u.Alias?.Name.ToString();
+		var isStatic = u.StaticKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StaticKeyword);
+		
+		var names = alias is null
+			? model.GetSymbolInfo(u.NamespaceOrType).Symbol
+			: (model.GetDeclaredSymbol(u) as IAliasSymbol)?.Target
+		;
+		
+		// A target that does not bind is an error type, which says nothing about what was meant.
+		return isStatic || names is ITypeSymbol { TypeKind: not TypeKind.Error }
+			? new UsingDirective(null, target, alias, isStatic ? true : null)
+			: new UsingDirective(target, null, alias, null)
+		;
+	}
+	
+	internal sealed record UsingDirective(string? Namespace, string? Type, string? Alias, bool? Static);
 }
