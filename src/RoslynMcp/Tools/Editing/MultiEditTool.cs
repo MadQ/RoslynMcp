@@ -189,7 +189,12 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				files[physical] = file = new() {
 					
-					Relative    = edit.FilePath,
+					// From the workspace root, as every answer names a file, and not as the edit
+					// named it (#622): the end of a path does not say which file was written. An
+					// edit with a projectPath of its own has a root of its own, which the answer
+					// does not name, so its file is named in full: 'notes.txt' twice, for two
+					// workspaces, would not say which backup token is whose.
+					Relative    = string.IsNullOrWhiteSpace(edit.ProjectPath) ? TryMakeRelative(fullPath, rootPath) ?? edit.FilePath : fullPath,
 					FullPath    = fullPath,
 					Physical    = physical,
 					ProjectPath = fileProject,
@@ -236,7 +241,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			foreach(var claim in plan.Claims)
 				file.Claims.Add((index, claim));
 			
-			outcomes[index] = new(index + 1, op, edit.FilePath, true, plan.Detail);
+			// Named as files[] names it. An edit that failed keeps the argument: it may have no file.
+			outcomes[index] = new(index + 1, op, file.Relative, true, plan.Detail);
 			places[index]   = plan.Places;
 			
 			if(plan.Caution is not null)

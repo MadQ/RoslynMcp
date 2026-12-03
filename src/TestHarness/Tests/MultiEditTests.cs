@@ -33,6 +33,12 @@ static class MultiEditTests
 			fx.Write($"{name}_A.cs", CodeOf(name));
 		
 		fx.Write("tail.txt", "alpha");
+		
+		// A second workspace with a file of the same name, for a batch across the two.
+		var beside = TestFixtures.NewAdhocDir("MultiEditBeside");
+		
+		beside.Write("tail.txt", "alpha");
+		fx.Write("nested/Deep622.cs", "class Deep622 { } // Deep622\n");
 		fx.Write("halves.props", Props);
 		fx.Write("lost.props", Props);
 		fx.Write("adjacent.cs", "class Adjacent\n{\n\tint One() => 1;\n\tint Two() => 2;\n}\n");
@@ -377,6 +383,38 @@ static class MultiEditTests
 					&& detail.Contains("roslyn_insert_lines") && Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
 			}),
 			
+			// A batch's files[].file is the path from the workspace root, as every answer names a
+			// file, and not the edit's own argument (#622): an edit that names a file by the end of
+			// its path was answered with that end, which does not say which file was written. The
+			// file sits in a folder so that the two differ; a dry run, since only the name is asked.
+			// The edit changes two places, which is what makes the answer name it under edits[] as
+			// well: one answer must not name one file two ways.
+			new("multi edit: a file named by the end of its path is answered with its path from the root", async () => {
+				
+				var answer = await DryBatch(new { op = "roslyn_replace_in_file", filePath = "Deep622.cs", pattern = "Deep622", replacement = "Deeper622", replaceAll = true });
+				var file   = answer?["files"]?[0]?["file"]?.GetValue<string>();
+				var named  = answer?["edits"]?[0]?["file"]?.GetValue<string>();
+				
+				return Verdict(answer?["error"] is null && file?.Replace('\\', '/') == "nested/Deep622.cs" && named == file, answer, $"{file} / {named}");
+			}),
+			
+			// An edit may name a workspace of its own (#605), and two workspaces can each have a
+			// 'tail.txt'. Named from their roots, both files were 'tail.txt' in one answer, which
+			// names no root: nothing said which backup token, or which failed write, was whose.
+			// So the file of an edit with its own projectPath is named in full, and the one that
+			// has the call's stays relative. A dry run: only the names are asked.
+			new("multi edit: files of the same name in two workspaces are told apart", async () => {
+				
+				var answer = await DryBatch(
+					new { op = "roslyn_replace_in_file", filePath = "tail.txt", pattern = "alpha", replacement = "beta" },
+					new { op = "roslyn_replace_in_file", filePath = "tail.txt", pattern = "alpha", replacement = "gamma", projectPath = beside.ProjectPath });
+				
+				var files = answer?["files"]?.AsArray().Select(file => file?["file"]?.GetValue<string>() ?? "").ToArray() ?? [];
+				
+				return Verdict(answer?["error"] is null && files is ["tail.txt", var other]
+					&& Path.IsPathRooted(other) && Path.GetFullPath(other) == Path.GetFullPath(beside.PathOf("tail.txt")), answer, string.Join(" | ", files));
+			}),
+			
 			// A path that names no file says where it was looked for (#617). An agent that took paths
 			// to be relative to another folder was told "not found" and nothing of the rule, by the
 			// batch and by each tool it stands for.
@@ -423,6 +461,6 @@ static class MultiEditTests
 			}),
 		};
 		
-		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); return Task.CompletedTask; });
+		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); beside.Dispose(); return Task.CompletedTask; });
 	}
 }
