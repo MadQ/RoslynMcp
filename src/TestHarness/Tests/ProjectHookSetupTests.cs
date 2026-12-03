@@ -37,6 +37,9 @@ static class ProjectHookSetupTests
 	// final line break. Not the serializer's output on Windows, which has CRLF.
 	const string Committed = "{\n  \"version\": 1,\n  \"hooks\": {\n    \"postToolUse\": [\n      {\n        \"type\": \"command\",\n        \"powershell\": \"madq-roslynmcp hook\",\n        \"bash\": \"madq-roslynmcp hook\",\n        \"timeoutSec\": 5\n      }\n    ]\n  }\n}\n";
 	
+	// A skill text that is not this build's, to stamp as another version's file.
+	const string OtherText = "---\nname: roslynmcp\ndescription: \"Another version's text.\"\n---\n\nAnother body.\n";
+	
 	internal static TestGroup Build(TestContext ctx)
 	{
 		var dir = Path.Combine(TestFixtures.TempRoot, $"ProjectHookSetup.{Guid.NewGuid():N}");
@@ -184,7 +187,8 @@ static class ProjectHookSetupTests
 		
 		// The whole command, as a user reruns it, on a repository that has both of its files
 		// committed: the hook file, and a server config written by hand, with a comment and without
-		// a final line break. Every prompt is answered with Enter. Neither file may change by a
+		// a final line break. Every prompt is answered with Enter, which for the skill (#619) is
+		// no: a repository without one must not get a new file from such a run. Neither file may change by a
 		// byte and no backup may appear, since that is exactly the state `git status` reports as
 		// modified. The config file is the reason this runs the process: its prompts read the
 		// console, so its logic cannot be called by reflection as InstallHook is.
@@ -206,8 +210,9 @@ static class ProjectHookSetupTests
 				&& File.ReadAllText(hookPath) == Committed
 				&& File.ReadAllText(configPath) == config
 				&& Directory.GetFiles(repo, "*.bak", SearchOption.AllDirectories).Length == 0
+				&& !Directory.Exists(Path.Combine(repo, ".claude"))
 				? null
-				: $"exit code {exitCode}; hook: {File.ReadAllText(hookPath)}; config: {File.ReadAllText(configPath)}; backups: {string.Join(", ", Directory.GetFiles(repo, "*.bak", SearchOption.AllDirectories))}";
+				: $"exit code {exitCode}; .claude there: {Directory.Exists(Path.Combine(repo, ".claude"))}; hook: {File.ReadAllText(hookPath)}; config: {File.ReadAllText(configPath)}; backups: {string.Join(", ", Directory.GetFiles(repo, "*.bak", SearchOption.AllDirectories))}";
 		}));
 		
 		// The other side for the config file: one that lacks a setting the command always writes
@@ -237,6 +242,138 @@ static class ProjectHookSetupTests
 				&& File.ReadAllText(backup) == config
 				? null
 				: $"exit code {exitCode}; config: {text}";
+		}));
+		
+		// The skill for Claude Code (#619), .claude/skills/roslynmcp/SKILL.md, is a committed file
+		// too. A new one must be what Claude Code can load: front matter with the name and a
+		// one-line description, then the body. The description is what an agent picks the skill
+		// by, so it is checked for the files it must name and against the 1,024 characters a
+		// skill's description may have.
+		tests.Add(Case("a new skill file has front matter with the name and a description that names the files it is for", () => {
+			
+			var path    = Path.Combine(dir, "skill-fresh", "SKILL.md");
+			var outcome = InstallSkill(ctx, path);
+			var lines   = File.ReadAllText(path).Split('\n');
+			
+			var description = lines.Length > 2 && lines[2].StartsWith("description: \"") && lines[2].EndsWith('"') ? lines[2]["description: \"".Length..^1] : "";
+			
+			return outcome == "Created"
+				&& lines is ["---", "name: roslynmcp", _, "---", "", ..]
+				&& description.Length is > 0 and <= 1024 && !description.Contains('"') && !description.Contains('\\')
+				&& description.Contains(".cs") && description.Contains(".csproj") && description.Contains(".slnx") && description.Contains("dotnet build")
+				? null
+				: $"outcome {outcome}; first lines: {string.Join(" | ", lines.Take(5))}";
+		}));
+		
+		// A rerun on the file a run wrote leaves it byte for byte. So does one on the same file
+		// as git checks it out on Windows, with CRLF, and with blank lines added at its end: the file is told from an edited one by a
+		// hash of its text, and a hash over the raw bytes would call every such checkout edited
+		// and never update it again.
+		tests.Add(Case("a rerun leaves the skill file as it is, also with other line endings", () => {
+			
+			var path = Path.Combine(dir, "skill-rerun", "SKILL.md");
+			
+			InstallSkill(ctx, path);
+			
+			var written = File.ReadAllBytes(path);
+			var again   = InstallSkill(ctx, path);
+			
+			if(again != "Unchanged" || !File.ReadAllBytes(path).AsSpan().SequenceEqual(written))
+				return $"as written: outcome {again}";
+			
+			var crlf = File.ReadAllText(path).Replace("\n", "\r\n");
+			
+			File.WriteAllText(path, crlf);
+			
+			var checkedOut = InstallSkill(ctx, path);
+			
+			if(checkedOut != "Unchanged" || File.ReadAllText(path) != crlf)
+				return $"with CRLF: outcome {checkedOut}";
+			
+			// Blank lines after the stamp, which an editor's or a formatter's rule for the end of
+			// a file adds: read as an edit, the file would never be updated again.
+			File.WriteAllText(path, crlf + "\r\n\r\n");
+			
+			var padded = InstallSkill(ctx, path);
+			
+			return padded == "Unchanged" && File.ReadAllText(path) == crlf + "\r\n\r\n" ? null : $"with blank lines at the end: outcome {padded}";
+		}));
+		
+		// The two states a rerun must tell apart. A file an earlier version wrote and nobody
+		// touched (made here with the server's own stamp over another text) is replaced by this
+		// version's. A file somebody edited, here the current text with a line added above the
+		// stamp, and a file that was never the command's, are theirs: both come back byte for
+		// byte. An overwrite there would undo a team's own wording in a committed file.
+		tests.Add(Case("a skill file of an earlier version is rewritten, an edited one and a foreign one are left alone", () => {
+			
+			var skill   = ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!;
+			var current = (string) skill.GetProperty("Text", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+			var earlier = (string) skill.GetMethod("Stamp", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [OtherText, 0])!;
+			
+			var path = Path.Combine(dir, "skill-states", "SKILL.md");
+			
+			Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+			File.WriteAllText(path, earlier);
+			
+			var updated = InstallSkill(ctx, path);
+			
+			if(updated != "Updated" || File.ReadAllText(path) != current)
+				return $"earlier version: outcome {updated}, content: {File.ReadAllText(path)}";
+			
+			var stampAt = current.LastIndexOf("<!--", StringComparison.Ordinal);
+			var edited  = current[..stampAt] + "Our team also runs the formatter.\n" + current[stampAt..];
+			
+			File.WriteAllText(path, edited);
+			
+			var left = InstallSkill(ctx, path);
+			
+			if(left != "LeftEdited" || File.ReadAllText(path) != edited)
+				return $"edited: outcome {left}";
+			
+			const string foreign = "---\nname: roslynmcp\ndescription: Somebody's own skill.\n---\n";
+			
+			File.WriteAllText(path, foreign);
+			
+			var kept = InstallSkill(ctx, path);
+			
+			return kept == "LeftEdited" && File.ReadAllText(path) == foreign ? null : $"foreign: outcome {kept}";
+		}));
+		
+		// Contributors run different versions of the tool. A hash says that two texts differ, not
+		// which is the later, so the stamp counts the texts: a file with a higher revision than
+		// this build's, untouched, belongs to a later version and must come back byte for byte.
+		// Without that, a rerun by whoever has the older version put the older text back into the
+		// committed file, and the next rerun the newer. Revision 99 stands for any later one.
+		tests.Add(Case("a skill file of a later version is left alone", () => {
+			
+			var later = (string) ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!
+				.GetMethod("Stamp", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [OtherText, 99])!;
+			
+			var path = Path.Combine(dir, "skill-later", "SKILL.md");
+			
+			Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+			File.WriteAllText(path, later);
+			
+			var outcome = InstallSkill(ctx, path);
+			
+			return outcome == "LeftNewer" && File.ReadAllText(path) == later ? null : $"outcome {outcome}, content: {File.ReadAllText(path)}";
+		}));
+		
+		// The revision only works when it goes up with every change of the text, and nothing in
+		// the server can know that a text changed. So the pair is written down here: the revision
+		// and the hash the stamp holds for this build's text. When this fails because the text was
+		// changed, raise AgentSkill.Revision by one and put the new pair here; a hash that changes
+		// under an unchanged revision is the file two versions would rewrite in turn.
+		tests.Add(Case("the skill's revision goes with its text", () => {
+			
+			const string pair = "r1 357180bc6c8a78eb";
+			
+			var current = (string) ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!
+				.GetProperty("Text", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+			
+			var stamped = System.Text.RegularExpressions.Regex.Match(current, @"\[text (r\d+ [0-9a-f]{16})\] -->\n$").Groups[1].Value;
+			
+			return stamped == pair ? null : $"the stamp says '{stamped}', this test '{pair}': after a change of the text, raise AgentSkill.Revision and update the pair here";
 		}));
 		
 		return new TestGroup($"Project Hook Setup ({tests.Count} tests)", tests, Teardown: () => {
@@ -274,6 +411,16 @@ static class ProjectHookSetupTests
 		
 		return (result[0]!.ToString()!, (string?) result[1]);
 	}
+	
+	// Runs SetupProjectCommand.InstallSkill on the file and returns the outcome's name. The
+	// directory is the method's to create, as in a repository that has no .claude yet.
+	static string InstallSkill(TestContext ctx, string path)
+		=> ServerAssembly.Load(ctx)
+			.GetType("RoslynMcp.Cli.SetupProjectCommand", throwOnError: true)!
+			.GetMethod("InstallSkill", BindingFlags.Static | BindingFlags.NonPublic)!
+			.Invoke(null, [path])!
+			.ToString()!
+	;
 	
 	// The entries of one hook event in the file, or null when the event is not there.
 	static JsonArray? Entries(string path, string eventName) => JsonNode.Parse(File.ReadAllText(path))?["hooks"]?[eventName] as JsonArray;

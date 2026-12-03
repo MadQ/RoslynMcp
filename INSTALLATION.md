@@ -528,6 +528,21 @@ Independent of the hook, the server sends its clients instructions when a sessio
 
 `madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear.
 
+### A skill for Claude Code
+
+Claude Code loads most MCP tools by name only: an agent sees `roslyn_replace_in_code` in a list, and reads its description only after loading it. The server's instructions and the hook above name the tool for one operation. What spans several tools (which edit tool for which change, preview and apply, how to check an edit) is in a skill:
+
+```bash
+madq-roslynmcp setup-project   # answer y to "Write the skill…"
+```
+
+It writes `.claude/skills/roslynmcp/SKILL.md` in the repository. Commit it, and every Claude Code session in the repository lists the skill's one-line description and loads the page when it starts on C# or project files. A few points:
+
+- **Per project, and asked for.** Enter at the prompt is no. There is no user-level skill: it would name the tools in sessions that have no RoslynMcp server.
+- **Kept current.** A later `setup-project` replaces a file it wrote with that version's text, without asking. The last line of the file holds a revision and a hash of the text above it, which is how the command knows the file is still its own. A file written by a later version than the one installed is left as it is, so contributors on different versions do not rewrite it in turn.
+- **Yours once edited.** A file edited by hand is never overwritten; the command says so. Delete it and rerun to get the shipped text back.
+- **Where `.claude/` is ignored by git**, the file stays local to the checkout. To share it, the ignore rule has to let git into the directory: a negation below an ignored directory does nothing, so replace `.claude/` in `.gitignore` with `.claude/*` followed by `!.claude/skills/`.
+
 ### Project-local server settings
 
 `madq-roslynmcp setup-project` can additionally write a committable `.madq_roslynmcp.json` at the repo root, so a team shares server preferences per project instead of every contributor hand-setting them in their global agent config:

@@ -68,7 +68,7 @@ static int PrintHelp()
 
         Commands:
           setup         Configure AI agent clients (Copilot, Claude, Cursor, ...)
-          setup-project Write per-project hook + server config files (git repo required)
+          setup-project Write per-project hook, server config and Claude Code skill files (git repo required)
           hook          Handle tool-use hook events from stdin (used by hook runners)
           list          List configured AI agent clients
           verify        Verify agent configuration paths
