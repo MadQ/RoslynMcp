@@ -2410,8 +2410,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				// The root's reading is a file outside the workspace: a path with directories names
 				// that file, as a read of it is told (#574), and is not written in the workspace's
-				// own directory in its place. A bare name is the workspace's own file.
-				if(Path.GetDirectoryName(normalized) is { Length: > 0 } && !boundary.IsPathAllowed(candidate) && File.Exists(candidate)) {
+				// own directory in its place, unless that directory has the file too, which a read
+				// serves. A bare name is the workspace's own file.
+				if(Path.GetDirectoryName(normalized) is { Length: > 0 } && !boundary.IsPathAllowed(candidate) && File.Exists(candidate) && !(boundary.IsPathAllowed(inOwn) && File.Exists(inOwn))) {
 					
 					error = OutsideWorkspaceError(filePath, candidate, boundary);
 					

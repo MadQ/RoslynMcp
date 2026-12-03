@@ -738,9 +738,15 @@ internal sealed class IgnoreTool : RoslynMcpTool
 				// What picks each: the first as the config file has it, which read from the root lies
 				// outside the workspace and is kept; the second as the root has it, which the workspace's
 				// directory does not have, and which is taken back to it.
-				var fromRoot = Path.GetRelativePath(reportRoot, fromOwn).Replace('\\', '/');
+				// An entry keeps its '!', and an entry of one part is a name, every directory so called,
+				// so the first of the two is not offered as one.
+				var mark     = isEntry && negated ? "!" : "";
+				var fromRoot = mark + Path.GetRelativePath(reportRoot, fromOwn).Replace('\\', '/');
+				var both     = $"'{value}' names two directories: '{relative}' in the solution's directory, read from the root of the solution set as other answers name paths, and '{Path.GetRelativePath(ownRoot, fromOwn).Replace('\\', '/')}' in it, read from the solution's directory.";
 				
-				refusal = $"'{value}' names two directories: '{relative}' in the solution's directory, read from the root of the solution set as other answers name paths, and '{Path.GetRelativePath(ownRoot, fromOwn).Replace('\\', '/')}' in it, read from the solution's directory. Pass '{relative}' for the first or '{fromRoot}' for the second.";
+				refusal = isEntry && !relative.Contains('/')
+					? $"{both} Pass '{fromRoot}' for the second; the first, directly in the solution's directory, cannot be named apart from every other directory called '{relative}'."
+					: $"{both} Pass '{mark}{relative}' for the first or '{fromRoot}' for the second.";
 				
 				return null;
 			}
