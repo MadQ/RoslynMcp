@@ -402,6 +402,11 @@ static class SolutionSetTests
 				var twice    = await Call("roslyn_read_file", new { filePath = "Alpha/Twice626.txt", projectPath = "Alpha/Alpha.slnx" });
 				var ignore   = await Call("roslyn_ignore", new { action = "list", path = "Alpha/App", projectPath = "Alpha/Alpha.slnx" });
 				
+				// An overwrite of that path is no less ambiguous. And an entry from the root that is one
+				// part in the solution's config file would be a name hiding every 'App': refused.
+				var over     = await Call("roslyn_write_file", new { filePath = "Alpha/Twice626.txt", content = "x\n", createNew = true, projectPath = "Alpha/Alpha.slnx" });
+				var widened  = await Call("roslyn_ignore", new { action = "add", entry = "Alpha/App", projectPath = "Alpha/Alpha.slnx" });
+				
 				static string[] Listed(JsonNode? answer) => [..(answer?["files"]?.AsArray() ?? []).Select(file => Slashed(file?.GetValue<string>()))];
 				
 				var hits = FilesOf(found, "files");
@@ -413,9 +418,11 @@ static class SolutionSetTests
 					&& Slashed(own?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs" && Slashed(rooted?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs"
 					&& outline?["error"] is null
 					&& File.Exists(fx.PathOf("Alpha/App/notes626.txt")) && Slashed(created?["file"]?.GetValue<string>()) == "Alpha/App/notes626.txt"
-					&& twice?["error"] is not null && twice.ToJsonString().Replace("\\\\", "/").Contains("Alpha/Alpha/Twice626.txt")
+					&& twice?["error"]?.GetValue<string>() == "ambiguous_file" && twice.ToJsonString().Replace("\\\\", "/") is var both && both.Contains("\"Alpha/Twice626.txt\"") && both.Contains("Alpha/Alpha/Twice626.txt")
+					&& over?["error"]?.GetValue<string>() == "ambiguous_file" && File.ReadAllText(fx.PathOf("Alpha/Twice626.txt")) == "root reading\n"
+					&& widened?["error"]?.GetValue<string>() == "invalid_entry" && !File.Exists(fx.PathOf("Alpha/.madq_roslynmcp.json"))
 					&& ignore?["path"]?.GetValue<string>() == "App" && ignore?["exists"]?.GetValue<bool>() == true,
-					$"expected root-relative paths from Alpha only, Greeter.cs read by either path, the new file in Alpha/App, Twice626.txt ambiguous and Alpha/App explained as App; created {created?.ToJsonString() ?? "null"}; twice {twice?.ToJsonString() ?? "null"}; ignore {ignore?.ToJsonString() ?? "null"}; got {listed?.ToJsonString() ?? "null"} / {fromRoot?.ToJsonString() ?? "null"} / {all?.ToJsonString() ?? "null"} / {found?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {rooted?.ToJsonString() ?? "null"} / {outline?.ToJsonString() ?? "null"}", sw);
+					$"expected root-relative paths from Alpha only, Greeter.cs read by either path, the new file in Alpha/App, Twice626.txt ambiguous and Alpha/App explained as App; created {created?.ToJsonString() ?? "null"}; twice {twice?.ToJsonString() ?? "null"}; ignore {ignore?.ToJsonString() ?? "null"}; over {over?.ToJsonString() ?? "null"}; widened {widened?.ToJsonString() ?? "null"}; got {listed?.ToJsonString() ?? "null"} / {fromRoot?.ToJsonString() ?? "null"} / {all?.ToJsonString() ?? "null"} / {found?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {rooted?.ToJsonString() ?? "null"} / {outline?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// Loading stays lazy to the end: Gamma was listed, searched and counted among the

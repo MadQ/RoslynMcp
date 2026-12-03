@@ -82,8 +82,13 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		
 		if(!ReferenceEquals(rootPath, reportRoot)) {
 			
-			path  = FromReportRoot(path,  reportRoot, rootPath);
-			entry = FromReportRoot(entry, reportRoot, rootPath);
+			path  = FromReportRoot(path,  reportRoot, rootPath, isEntry: false, out var pathRefusal);
+			entry = FromReportRoot(entry, reportRoot, rootPath, isEntry: true,  out var entryRefusal);
+			
+			if((pathRefusal ?? entryRefusal) is { } refusal)
+				
+				return scope.Error(new IgnoreRefusal("invalid_entry", entryRefusal is null ? refusal : $"{refusal} Nothing was written.",
+					"An entry is a directory name ('generated': every directory of that name), a path below the directory of the config file ('docs/api', 'samples/*'), or an exception for one directory ('!Packages/Wanted')."));
 		}
 		
 		object result = action?.Trim().ToLowerInvariant() switch {
@@ -692,9 +697,13 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	// (#626), taken back to the workspace's own directory, which the config file's entries are
 	// relative to. Left as given where that reading is not inside the workspace (a bare name, a
 	// path relative to the workspace already), and where the path names a directory from the
-	// workspace that the root's reading does not.
-	static string? FromReportRoot(string? value, string reportRoot, string ownRoot)
+	// workspace that the root's reading does not. Refused, with the reason in refusal, where both
+	// readings name a directory, and for an entry that would lose its path: 'Alpha/Docs' taken back
+	// is 'Docs', which as an entry is a name and hides every directory called that.
+	static string? FromReportRoot(string? value, string reportRoot, string ownRoot, bool isEntry, out string? refusal)
 	{
+		refusal = null;
+		
 		if(string.IsNullOrWhiteSpace(value))
 			
 			return value;
@@ -718,6 +727,20 @@ internal sealed class IgnoreTool : RoslynMcpTool
 				return value;
 			
 			var relative = Path.GetRelativePath(ownRoot, fromReport).Replace('\\', '/');
+			
+			if(Directory.Exists(fromOwn) && Directory.Exists(fromReport)) {
+				
+				refusal = $"'{value}' names a directory from the root of the solution set ('{relative}' in the solution's directory) and another from the solution's directory itself. Give the path relative to '{ownRoot}', where the config file is.";
+				
+				return null;
+			}
+			
+			if(isEntry && !relative.Contains('/')) {
+				
+				refusal = $"'{value}' is '{relative}' directly in the solution's directory, and an entry of one part is a name: it would hide every directory called '{relative}'. Add '{relative}' as a name if that is meant.";
+				
+				return null;
+			}
 			
 			return negated ? "!" + relative : relative;
 		}

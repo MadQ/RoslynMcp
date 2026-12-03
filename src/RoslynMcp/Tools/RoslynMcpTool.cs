@@ -1580,11 +1580,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			// The path as answers give it first, from the root of a set above the solution where paths
 			// are reported from there (#626), and then relative to the solution's own directory.
+			// Both exact readings before the lookup by the path's ending, which would call a path
+			// ambiguous that one reading names exactly.
 			var ownRoot  = WalkRootOf(rootPath);
-			var owner    = FindOwningProject(solution, filePath, rootPath, out var candidates);
+			var owner    = ReferenceEquals(ownRoot, rootPath) ? null : ExactOwner(solution, filePath, rootPath) ?? ExactOwner(solution, filePath, ownRoot);
+			var candidates = Array.Empty<string>();
 			
-			if(owner is null && candidates.Length == 0 && !ReferenceEquals(ownRoot, rootPath))
-				owner = FindOwningProject(solution, filePath, ownRoot, out candidates);
+			owner ??= FindOwningProject(solution, filePath, rootPath, out candidates);
 			
 			if(candidates.Length > 0) {
 				
@@ -1710,13 +1712,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	{
 		candidates = [];
 		
-		var fullPath = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, filePath))
-		;
-		
-		foreach(var id in solution.GetDocumentIdsWithFilePath(fullPath))
-			if(solution.GetProject(id.ProjectId)?.FilePath is { } exact)
-				
-				return exact;
+		if(ExactOwner(solution, filePath, rootPath) is { } exact)
+			
+			return exact;
 		
 		var suffix = Path.DirectorySeparatorChar + NormalizePath(filePath).TrimStart(Path.DirectorySeparatorChar);
 		
@@ -1743,6 +1741,20 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		}
 		
 		return owners.FirstOrDefault();
+	}
+	
+	// The project of the document at the path read from rootPath, exactly; null when none is there.
+	static string? ExactOwner(Solution solution, string filePath, string rootPath)
+	{
+		var fullPath = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, filePath))
+		;
+		
+		foreach(var id in solution.GetDocumentIdsWithFilePath(fullPath))
+			if(solution.GetProject(id.ProjectId)?.FilePath is { } exact)
+				
+				return exact;
+		
+		return null;
 	}
 	
 	/// <summary>
@@ -2113,6 +2125,16 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				return ownDirect;
 			
+			// The root's reading names a file outside the workspace, and the workspace's reading none:
+			// the path is that file, and the lookup by its ending would answer it with another of the
+			// same name (#574).
+			if(own is not null && File.Exists(direct)) {
+				
+				failure = OutsideWorkspaceError(filePath, direct, boundary);
+				
+				return null;
+			}
+			
 			// The path as the lookup takes it, with '.' and '..' collapsed: './Foo.cs' and 'a/../Foo.cs'
 			// end what 'Foo.cs' ends, and kept as written they ended nothing and matched by the name
 			// alone, which an edit no longer takes (#575). One that climbs above the root is kept.
@@ -2372,9 +2394,22 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// Where paths are reported from the root of a set above the workspace (#626), the path is
 			// read from that root first, as answers give it: where that reading is allowed and has
 			// the file's folder. Otherwise it is a path relative to the workspace's own directory.
-			if(WalkRootOf(rootPath) is var own && !ReferenceEquals(own, rootPath)
-				&& !(boundary.IsPathAllowed(candidate) && Directory.Exists(Path.GetDirectoryName(candidate))))
-				candidate = Path.GetFullPath(Path.Combine(own, normalized));
+			if(WalkRootOf(rootPath) is var own && !ReferenceEquals(own, rootPath)) {
+				
+				var inOwn = Path.GetFullPath(Path.Combine(own, normalized));
+				
+				// A file at both places is the ambiguity the other file tools refuse: an overwrite
+				// would pick one without saying which.
+				if(!SecurityBoundary.PathComparer.Equals(inOwn, candidate) && boundary.IsPathAllowed(candidate) && File.Exists(candidate) && boundary.IsPathAllowed(inOwn) && File.Exists(inOwn)) {
+					
+					error = AmbiguousFileError(filePath, [Path.GetRelativePath(rootPath, candidate), Path.GetRelativePath(rootPath, inOwn)]);
+					
+					return false;
+				}
+				
+				if(!(boundary.IsPathAllowed(candidate) && Directory.Exists(Path.GetDirectoryName(candidate))))
+					candidate = inOwn;
+			}
 			
 			// Under-root guard — prevent path traversal (e.g. ../../etc/passwd).
 			if(!boundary.IsPathAllowed(candidate)) {
