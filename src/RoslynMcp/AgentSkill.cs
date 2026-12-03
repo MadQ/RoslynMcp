@@ -42,7 +42,7 @@ internal static partial class AgentSkill
 	const string Body = """
 		# C# and .NET work with the roslyn_* tools
 		
-		The MadQ.RoslynMcp server answers from the Roslyn compiler: a symbol is what the compiler resolves it to, diagnostics need no build, and an edit that adds a syntax error is refused before it is written. For `.cs` files, and for solution, project and props files, use its tools instead of Read, Grep, Glob, Edit and the shell.
+		The MadQ.RoslynMcp server answers from the Roslyn compiler: a symbol is what the compiler resolves it to, diagnostics need no build, and a replacement that adds a syntax error is refused before it is written. For `.cs` files, and for solution, project and props files, use its tools instead of Read, Grep, Glob, Edit and the shell.
 		
 		`projectPath` is optional on most tools: it defaults to the solution of the session's root, and a tool that names a file or a symbol finds the project itself. Paths are relative to the workspace root, or the unique end of a file's path.
 		
@@ -71,9 +71,9 @@ internal static partial class AgentSkill
 		- A few lines: `roslyn_replace_in_file`, quoting the old lines. A literal snippet that matches several times replaces nothing and lists the places; say which with `inMember`, or set `replaceAll`.
 		- A whole member or type: `roslyn_replace_in_code`, by `nodeKind` and name, with nothing of the old text to quote. It keeps the comments and blank lines around the node.
 		- New lines at a place: `roslyn_insert_lines`. A new file, or a file rewritten whole: `roslyn_write_file`.
-		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and all edits are written or none.
+		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and nothing is written when any edit cannot be made. A write that fails after others succeeded is reported file by file: go on from those states and their backup tokens, do not send the batch again.
 		
-		An edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. A write answers a `backup_token`, a batch one for each file; `roslyn_local_history` restores a file from its token.
+		The two replace tools and a batch check the C# they leave, and an edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. `roslyn_write_file` and `roslyn_insert_lines` alone write what they are given: check new code with `roslyn_check_syntax` first, or with `roslyn_get_diagnostics` after. A write answers a `backup_token`, a batch one for each file; `roslyn_local_history` restores a file from its token.
 		
 		## Before retyping code
 		
