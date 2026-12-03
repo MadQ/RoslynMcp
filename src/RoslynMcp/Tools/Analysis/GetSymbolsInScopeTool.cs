@@ -48,7 +48,7 @@ internal sealed class GetSymbolsInScopeTool : RoslynMcpTool
 		
 		if(tree is null)
 			
-			return scope.Failed("file not found", NotInCompilationError(filePath, projectPath));
+			return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 		
 		var text     = await tree.GetTextAsync();
 		var position = GetPosition(text, line, column);

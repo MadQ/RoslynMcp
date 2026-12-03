@@ -490,7 +490,9 @@ static class LoadErrorsTests
 				// Configuration variable says, which the build inherits.
 				return answer?["build_skipped"]?.GetValue<bool>() != true && answer?["source"]?.GetValue<string>() != "roslyn"
 					&& Files(answer).Any(file => file.Replace('\\', '/').EndsWith("Lib/Lib.cs", StringComparison.Ordinal))
-					&& (Environment.GetEnvironmentVariable("Configuration") is { Length: > 0 } inherited
+					&& (Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+							.Where(variable => "Configuration".Equals(variable.Key as string, StringComparison.OrdinalIgnoreCase))
+							.Select(variable => variable.Value as string).FirstOrDefault(value => value is { Length: > 0 }) is { } inherited
 						? Text(answer, "configuration") == inherited && Text(answer, "configuration_source").Contains("environment")
 						: Text(answer, "configuration") == "Debug" && Text(answer, "configuration_source").Contains("MSBuild's default"))
 					? (true, "PASS  (built under Debug; the build's error is in Lib/Lib.cs)")

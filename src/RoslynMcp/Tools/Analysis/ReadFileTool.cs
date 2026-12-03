@@ -140,7 +140,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 				
 				if(tree is null)
 					
-					return scope.Failed("file not found", NotInCompilationError(filePath, projectPath));
+					return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 			}
 			
 			sourceText    = await tree.GetTextAsync();

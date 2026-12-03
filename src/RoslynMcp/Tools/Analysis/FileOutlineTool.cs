@@ -53,7 +53,7 @@ internal sealed class FileOutlineTool : RoslynMcpTool
 		
 		if(tree is null)
 			
-			return scope.Failed("file not found", NotInCompilationError(filePath, projectPath));
+			return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 		
 		var root     = await tree.GetRootAsync();
 		var model    = compilation.GetSemanticModel(tree);

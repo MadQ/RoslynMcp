@@ -161,7 +161,7 @@ internal sealed class AnnotateSourceTool : RoslynMcpTool
 			
 			if(tree is null)
 				
-				return scope.Failed("file not found", NotInCompilationError(filePath, projectPath));
+				return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 			
 			var lineCount = (await tree.GetTextAsync(cancellationToken)).Lines.Count;
 			

@@ -61,7 +61,7 @@ internal sealed partial class AnalyzeRegionTool : RoslynMcpTool
 		
 		if(tree is null)
 			
-			return scope.Error(NotInCompilationError(filePath, projectPath));
+			return scope.Error(NotInCompilationError(filePath, rootPath));
 		
 		var text      = await tree.GetTextAsync(cancellationToken);
 		var lineCount = text.Lines.Count;

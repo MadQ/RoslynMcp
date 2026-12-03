@@ -409,7 +409,7 @@ static class MultiEditTests
 				var rooted  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = Path.Combine(Path.GetDirectoryName(fx.Csproj)!, "nowhere", "Missing617.cs"), text = "x", atLine = 1, projectPath = fx.Csproj });
 				
 				return Verdict(Names(written) && Names(read) && Names(named) && Hint(named).Contains("The only file named")
-					&& rooted?["error"] is not null && !Hint(rooted).Contains("taken from"), written, $"{read?.ToJsonString()} / {named?.ToJsonString()} / {rooted?.ToJsonString()}");
+					&& (rooted?["error"]?.GetValue<string>() ?? "").StartsWith("File not found", StringComparison.Ordinal) && !Hint(rooted).Contains("taken from"), written, $"{read?.ToJsonString()} / {named?.ToJsonString()} / {rooted?.ToJsonString()}");
 			}),
 			
 			// A null in the list is no entry that left its op out: it is told to be empty, so that
