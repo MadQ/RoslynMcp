@@ -474,6 +474,26 @@ static class LoadErrorsTests
 					: (false, $"FAIL  (expected a skipped build with Lib.csproj named in the hint: {answer?.ToJsonString()})");
 			}),
 			
+			// Through a solution of several projects, a C# file that no project has is answered before
+			// any compilation is asked (#617): that answer names the directory the path was looked for
+			// in too, the solution's, where it said "the workspace root" and left which one to guess.
+			new("a file in no project of a solution is answered with the directory its path was looked for in", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				var root    = Path.GetFileName(Path.GetDirectoryName(builtOn.PathOf("BuiltOn.slnx"))!);
+				var outline = await ctx.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = "App/Missing617.cs", projectPath = builtOn.PathOf("BuiltOn.slnx") });
+				var read    = await ctx.CallToolJsonAsync("roslyn_read_file", new { filePath = "App/Missing617.cs", projectPath = builtOn.PathOf("BuiltOn.slnx") });
+				
+				bool Names(JsonNode? answer) => Text(answer, "error").Contains("Missing617.cs") && Text(answer, "hint").Contains("taken from the workspace root") && Text(answer, "hint").Contains(root);
+				
+				return Names(outline) && Names(read)
+					? (true, "PASS  (the outline and the read both name the solution's directory)")
+					: (false, $"FAIL  (expected the root in both hints: {outline?.ToJsonString()} / {read?.ToJsonString()})");
+			}),
+			
 			// A project with no error of its own is not held back by the check: what it is built on
 			// is looked at only to explain errors the check found, and here it found none. The build
 			// runs, fails in Lib, and names the file itself.

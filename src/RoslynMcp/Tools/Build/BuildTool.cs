@@ -460,7 +460,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			// evaluation would show.
 			Configuration       = settings.Configuration ?? inherited ?? "Debug",
 			ConfigurationSource = settings.Configuration is not null ? "the session's setting"
-				: inherited is not null ? "the server's Configuration environment variable"
+				: inherited is not null ? "the server's Configuration environment variable, which a project or a solution can override"
 				: "MSBuild's default; a project or a solution can name another, which roslyn_get_project_info (properties: 'Configuration') shows for a project",
 			
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports

@@ -1136,7 +1136,11 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		=> ex.IsSolution && activeScope.Value?.FileInNoProject is { } file
 			? new ErrorResult(
 				$"File '{file}' not found in any project of the solution.",
-				"Check the path: relative to the workspace root, or a unique trailing part of it. A file created since the workspace loaded becomes a document once the watcher has seen it.")
+				// With the root (#617), which for a solution is its directory: "the workspace root"
+				// alone left an agent to guess whether that was the project's folder.
+				(Path.IsPathRooted(ex.RequestedPath) && Path.GetDirectoryName(ex.RequestedPath) is { Length: > 0 } root && TakenFrom(file, root) is { } from
+					? from + " " : "Check the path: relative to the workspace root, or a unique trailing part of it. ")
+				+ "A file created since the workspace loaded becomes a document once the watcher has seen it.")
 			: ProjectChoiceError(ex)
 	;
 	
