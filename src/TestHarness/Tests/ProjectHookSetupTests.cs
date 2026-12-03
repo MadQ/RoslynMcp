@@ -37,6 +37,9 @@ static class ProjectHookSetupTests
 	// final line break. Not the serializer's output on Windows, which has CRLF.
 	const string Committed = "{\n  \"version\": 1,\n  \"hooks\": {\n    \"postToolUse\": [\n      {\n        \"type\": \"command\",\n        \"powershell\": \"madq-roslynmcp hook\",\n        \"bash\": \"madq-roslynmcp hook\",\n        \"timeoutSec\": 5\n      }\n    ]\n  }\n}\n";
 	
+	// A skill text that is not this build's, to stamp as another version's file.
+	const string OtherText = "---\nname: roslynmcp\ndescription: \"Another version's text.\"\n---\n\nAnother body.\n";
+	
 	internal static TestGroup Build(TestContext ctx)
 	{
 		var dir = Path.Combine(TestFixtures.TempRoot, $"ProjectHookSetup.{Guid.NewGuid():N}");
@@ -263,7 +266,7 @@ static class ProjectHookSetupTests
 		}));
 		
 		// A rerun on the file a run wrote leaves it byte for byte. So does one on the same file
-		// as git checks it out on Windows, with CRLF: the file is told from an edited one by a
+		// as git checks it out on Windows, with CRLF, and with blank lines added at its end: the file is told from an edited one by a
 		// hash of its text, and a hash over the raw bytes would call every such checkout edited
 		// and never update it again.
 		tests.Add(Case("a rerun leaves the skill file as it is, also with other line endings", () => {
@@ -284,7 +287,16 @@ static class ProjectHookSetupTests
 			
 			var checkedOut = InstallSkill(ctx, path);
 			
-			return checkedOut == "Unchanged" && File.ReadAllText(path) == crlf ? null : $"with CRLF: outcome {checkedOut}";
+			if(checkedOut != "Unchanged" || File.ReadAllText(path) != crlf)
+				return $"with CRLF: outcome {checkedOut}";
+			
+			// Blank lines after the stamp, which an editor's or a formatter's rule for the end of
+			// a file adds: read as an edit, the file would never be updated again.
+			File.WriteAllText(path, crlf + "\r\n\r\n");
+			
+			var padded = InstallSkill(ctx, path);
+			
+			return padded == "Unchanged" && File.ReadAllText(path) == crlf + "\r\n\r\n" ? null : $"with blank lines at the end: outcome {padded}";
 		}));
 		
 		// The two states a rerun must tell apart. A file an earlier version wrote and nobody
@@ -296,7 +308,7 @@ static class ProjectHookSetupTests
 			
 			var skill   = ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!;
 			var current = (string) skill.GetProperty("Text", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-			var earlier = (string) skill.GetMethod("Stamp", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, ["---\nname: roslynmcp\ndescription: \"An earlier text.\"\n---\n\nOld body.\n"])!;
+			var earlier = (string) skill.GetMethod("Stamp", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [OtherText, 0])!;
 			
 			var path = Path.Combine(dir, "skill-states", "SKILL.md");
 			
@@ -325,6 +337,43 @@ static class ProjectHookSetupTests
 			var kept = InstallSkill(ctx, path);
 			
 			return kept == "LeftEdited" && File.ReadAllText(path) == foreign ? null : $"foreign: outcome {kept}";
+		}));
+		
+		// Contributors run different versions of the tool. A hash says that two texts differ, not
+		// which is the later, so the stamp counts the texts: a file with a higher revision than
+		// this build's, untouched, belongs to a later version and must come back byte for byte.
+		// Without that, a rerun by whoever has the older version put the older text back into the
+		// committed file, and the next rerun the newer. Revision 99 stands for any later one.
+		tests.Add(Case("a skill file of a later version is left alone", () => {
+			
+			var later = (string) ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!
+				.GetMethod("Stamp", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [OtherText, 99])!;
+			
+			var path = Path.Combine(dir, "skill-later", "SKILL.md");
+			
+			Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+			File.WriteAllText(path, later);
+			
+			var outcome = InstallSkill(ctx, path);
+			
+			return outcome == "LeftNewer" && File.ReadAllText(path) == later ? null : $"outcome {outcome}, content: {File.ReadAllText(path)}";
+		}));
+		
+		// The revision only works when it goes up with every change of the text, and nothing in
+		// the server can know that a text changed. So the pair is written down here: the revision
+		// and the hash the stamp holds for this build's text. When this fails because the text was
+		// changed, raise AgentSkill.Revision by one and put the new pair here; a hash that changes
+		// under an unchanged revision is the file two versions would rewrite in turn.
+		tests.Add(Case("the skill's revision goes with its text", () => {
+			
+			const string pair = "r1 3ad8a497284b7c76";
+			
+			var current = (string) ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!
+				.GetProperty("Text", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+			
+			var stamped = System.Text.RegularExpressions.Regex.Match(current, @"\[text (r\d+ [0-9a-f]{16})\] -->\n$").Groups[1].Value;
+			
+			return stamped == pair ? null : $"the stamp says '{stamped}', this test '{pair}': after a change of the text, raise AgentSkill.Revision and update the pair here";
 		}));
 		
 		return new TestGroup($"Project Hook Setup ({tests.Count} tests)", tests, Teardown: () => {

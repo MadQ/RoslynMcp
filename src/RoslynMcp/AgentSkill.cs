@@ -59,7 +59,7 @@ internal static partial class AgentSkill
 		## Finding
 		
 		- Text: `roslyn_search_files` (regex). Each hit comes under the declaration it is in, with the `lines` to read that member and the `at` to edit it. C# source by default; name other files in `filePattern` (`*.csproj`, `Directory.Build.*`, `*.md`, `*`).
-		- A symbol: `roslyn_get_symbol_definition` for where it is declared, `roslyn_find_references` and `roslyn_find_callers` for its uses, `roslyn_find_implementations` and `roslyn_get_type_hierarchy` for what implements or derives. Several names go in one call (`symbolName: "A|B"`); `containingType` picks one of several symbols of a name.
+		- A symbol: `roslyn_get_symbol_definition` for where it is declared, `roslyn_find_references` and `roslyn_find_callers` for its uses, `roslyn_find_implementations` for what implements it, each by `symbolName`, with `containingType` to pick one of several symbols of a name. The first two take several names in one call (`symbolName: "A|B"`). `roslyn_get_type_hierarchy` answers a type's bases and derived types by `typeName`.
 		- Only in comments, strings or identifiers: `roslyn_semantic_search`; string values: `roslyn_find_string_literal`.
 		- What a referenced package offers: `roslyn_search_metadata`.
 		- Files by name: `roslyn_list_files`.
@@ -73,7 +73,7 @@ internal static partial class AgentSkill
 		- New lines at a place: `roslyn_insert_lines`. A new file, or a file rewritten whole: `roslyn_write_file`.
 		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and all edits are written or none.
 		
-		An edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. Every write answers a `backup_token`; `roslyn_local_history` restores the file from it.
+		An edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. A write answers a `backup_token`, a batch one for each file; `roslyn_local_history` restores a file from its token.
 		
 		## Before retyping code
 		
@@ -109,15 +109,25 @@ internal static partial class AgentSkill
 	// source file is saved with.
 	static readonly string Unstamped = ($"---\nname: {Name}\ndescription: \"{Description}\"\n---\n\n" + Body).ReplaceLineEndings("\n");
 	
+	/// <summary>
+	///     Counts the texts this file has had, and goes up by one with every change to
+	///     <see cref="Description"/> or <see cref="Body"/>. The stamp carries it, because a hash says
+	///     that two texts differ and not which is the later: contributors run different versions of
+	///     the tool, and without it a rerun by the one with the older version put the older text
+	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
+	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
+	/// </summary>
+	internal const int Revision = 1;
+	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
-	internal static string Text { get; } = Stamp(Unstamped);
+	internal static string Text { get; } = Stamp(Unstamped, Revision);
 	
 	/// <summary>
-	///     <paramref name="unstamped"/> with the line that says who wrote it and holds its hash.
-	///     Internal so that a test can write the file an earlier version would have left.
+	///     <paramref name="unstamped"/> with the line that says who wrote it and holds its revision
+	///     and hash. Internal so that a test can write the file another version would have left.
 	/// </summary>
-	internal static string Stamp(string unstamped)
-		=> unstamped + $"<!-- Written by madq-roslynmcp setup-project, which rewrites this file when a later version brings another text. A file edited by hand is left alone. [text {HashOf(unstamped)}] -->\n";
+	internal static string Stamp(string unstamped, int revision)
+		=> unstamped + $"<!-- Written by madq-roslynmcp setup-project, which rewrites this file when a later version brings another text. A file edited by hand is left alone. [text r{revision} {HashOf(unstamped)}] -->\n";
 	
 	/// <summary>What a file at the skill's path is to a run of <c>setup-project</c>.</summary>
 	internal enum FileState
@@ -125,8 +135,11 @@ internal static partial class AgentSkill
 		/// <summary>The text this version writes.</summary>
 		Current,
 		
-		/// <summary>Written by another version and not edited since: to be rewritten.</summary>
+		/// <summary>Written by an earlier version and not edited since: to be rewritten.</summary>
 		Outdated,
+		
+		/// <summary>Written by a later version than this one and not edited since: left alone.</summary>
+		Newer,
 		
 		/// <summary>Edited by hand, or not written by <c>setup-project</c> at all: left alone.</summary>
 		Edited,
@@ -143,10 +156,13 @@ internal static partial class AgentSkill
 		var text = existing.ReplaceLineEndings("\n").TrimEnd('\n');
 		var cut  = text.LastIndexOf('\n') + 1;
 		
-		if(StampPattern().Match(text, cut) is not { Success: true } stamp || stamp.Groups[1].Value != HashOf(text[..cut]))
+		if(StampPattern().Match(text, cut) is not { Success: true } stamp || stamp.Groups[2].Value != HashOf(text[..cut]))
 			return FileState.Edited;
 		
-		return text[..cut] == Unstamped ? FileState.Current : FileState.Outdated;
+		if(text[..cut] == Unstamped)
+			return FileState.Current;
+		
+		return int.Parse(stamp.Groups[1].Value) > Revision ? FileState.Newer : FileState.Outdated;
 	}
 	
 	// Sixteen hex digits of SHA-256: enough to tell an edited file from an untouched one, which is
@@ -154,6 +170,6 @@ internal static partial class AgentSkill
 	// rewrite.
 	static string HashOf(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
 	
-	[GeneratedRegex(@"\G<!-- Written by madq-roslynmcp setup-project.*\[text ([0-9a-f]{16})\] -->$")]
+	[GeneratedRegex(@"\G<!-- Written by madq-roslynmcp setup-project.*\[text r([0-9]{1,6}) ([0-9a-f]{16})\] -->$")]
 	private static partial Regex StampPattern();
 }

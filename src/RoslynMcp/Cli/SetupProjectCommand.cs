@@ -491,7 +491,7 @@ internal class SetupProjectCommand : CliCommand
 	}
 	
 	// What a run did to the skill file.
-	enum SkillFileOutcome { Created, Updated, Unchanged, LeftEdited }
+	enum SkillFileOutcome { Created, Updated, Unchanged, LeftEdited, LeftNewer }
 	
 	// The skill for Claude Code (#619). A repository that has the file is kept current without a
 	// question; one that has none is asked, and Enter is no, so a rerun with every answer left as
@@ -522,9 +522,11 @@ internal class SetupProjectCommand : CliCommand
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 			
 			Console.WriteLine();
-			Console.WriteLine($"  ⚠ Could not write the skill to {relative} ({ex.Message})");
+			Console.WriteLine($"  ⚠ Could not read or write the skill at {relative} ({ex.Message})");
 			
-			return File.Exists(skillFile);
+			// Not counted as there: the closing lines would ask for a commit of a file this run
+			// could not vouch for.
+			return false;
 		}
 		
 		Console.WriteLine();
@@ -533,6 +535,7 @@ internal class SetupProjectCommand : CliCommand
 			SkillFileOutcome.Created    => $"  ✓ Wrote Claude Code skill: {relative}",
 			SkillFileOutcome.Updated    => $"  ✓ Updated Claude Code skill to this version's text: {relative}",
 			SkillFileOutcome.LeftEdited => $"  ✓ Claude Code skill was edited by hand and is left as it is: {relative}",
+			SkillFileOutcome.LeftNewer  => $"  ✓ Claude Code skill was written by a later version of {ToolCommand.Name} and is left as it is: {relative}",
 			_                           => $"  ✓ Claude Code skill is up to date: {relative}",
 		});
 		
@@ -547,7 +550,9 @@ internal class SetupProjectCommand : CliCommand
 	///     of the hook file holds (#505): one that already says what the run would write is not
 	///     written again, whatever its line endings. One that somebody edited is theirs and is
 	///     never overwritten; one an earlier version wrote and nobody touched is replaced without
-	///     a backup, since the text it held is that version's own (<see cref="AgentSkill.StateOf"/>).
+	///     a backup, since the text it held is that version's own (<see cref="AgentSkill.StateOf"/>);
+	///     and one a later version wrote is left to that version, or contributors with different
+	///     versions installed would each put their own text back.
 	/// </summary>
 	static SkillFileOutcome InstallSkill(string skillFile)
 	{
@@ -559,6 +564,7 @@ internal class SetupProjectCommand : CliCommand
 				
 				case AgentSkill.FileState.Current: return SkillFileOutcome.Unchanged;
 				case AgentSkill.FileState.Edited:  return SkillFileOutcome.LeftEdited;
+				case AgentSkill.FileState.Newer:   return SkillFileOutcome.LeftNewer;
 			}
 		}
 		else

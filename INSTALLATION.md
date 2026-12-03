@@ -539,7 +539,7 @@ madq-roslynmcp setup-project   # answer y to "Write the skill…"
 It writes `.claude/skills/roslynmcp/SKILL.md` in the repository. Commit it, and every Claude Code session in the repository lists the skill's one-line description and loads the page when it starts on C# or project files. A few points:
 
 - **Per project, and asked for.** Enter at the prompt is no. There is no user-level skill: it would name the tools in sessions that have no RoslynMcp server.
-- **Kept current.** A later `setup-project` replaces a file it wrote with that version's text, without asking. The last line of the file holds a hash of the text above it, which is how the command knows the file is still its own.
+- **Kept current.** A later `setup-project` replaces a file it wrote with that version's text, without asking. The last line of the file holds a revision and a hash of the text above it, which is how the command knows the file is still its own. A file written by a later version than the one installed is left as it is, so contributors on different versions do not rewrite it in turn.
 - **Yours once edited.** A file edited by hand is never overwritten; the command says so. Delete it and rerun to get the shipped text back.
 - **Where `.claude/` is ignored by git**, the file stays local to the checkout; un-ignore `.claude/skills/` to share it.
 
