@@ -140,7 +140,8 @@ static class AcrossSolutionsTests
 				var answer = await Call("roslyn_find_references", new { symbolName = "Tool", projectPath = "Shared/Shared.slnx" });
 				var files  = FilesOf(answer, "references");
 				
-				return Verdict(files.SequenceEqual(["Lib/Local.cs"]) && answer?["solutions"] is null
+				// From the set's root, though the call named Shared's solution (#626).
+				return Verdict(files.SequenceEqual(["Shared/Lib/Local.cs"]) && answer?["solutions"] is null
 					&& (answer?["_caution"]?.GetValue<string>() ?? "").Contains("allSolutions: true"),
 					$"expected the one reference in Shared, no solutions[] and a caution naming allSolutions; got {answer?.ToJsonString() ?? "null"}", sw);
 			}),

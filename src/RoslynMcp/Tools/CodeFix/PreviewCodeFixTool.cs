@@ -326,7 +326,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		if(!TryResolveWorkspaceInfo(projectPath, out var workspaceRoot, out var isMSBuild, out var csprojPath, out var wsInfoError))
 			
 			return scope.Error(wsInfoError);
-		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
+		var workspaceBinding = WorkspaceBinding.Create(WalkRootOf(workspaceRoot), isMSBuild, csprojPath);
 		var token = approvals.Register(document.Project.Solution, newSolution, operationKey, ApprovalWorkflow.CodeFix, null, fileStates, workspaceBinding);
 		var selectedAction = choices[selectedIndex];
 		

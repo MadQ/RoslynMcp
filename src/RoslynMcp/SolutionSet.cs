@@ -251,6 +251,12 @@ internal sealed class CallLanding
 	/// <summary>The root of the set, which the call's paths are relative to.</summary>
 	public string? ReportRoot { get; set; }
 	
+	/// <summary>
+	///     The workspace's own root where paths are reported from the set's (#626): a relative path
+	///     a call gives is looked for there first, and a walk for a file stays inside it.
+	/// </summary>
+	public string? WorkspaceRoot { get; set; }
+	
 	/// <summary>The symbol the call, or this part of it, asked for by name: for a note that names it.</summary>
 	public string? Symbol { get; set; }
 	
@@ -263,5 +269,5 @@ internal sealed class CallLanding
 	public bool AllSolutions { get; set; }
 	
 	/// <summary>Forgets all of it, before the next file or name of a call that names several.</summary>
-	public void Clear() => (Solution, ReportRoot, Symbol) = (null, null, null);
+	public void Clear() => (Solution, ReportRoot, WorkspaceRoot, Symbol) = (null, null, null, null);
 }

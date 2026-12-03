@@ -72,6 +72,30 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		
 		var isSet = workspace.SolutionSetContext(projectPath) is not null;
 		
+		// The rules and the config file are the workspace's own, and so are the paths the answer
+		// names: an entry is relative to the file it is written in, not to the root of a set above
+		// the workspace that other answers report from (#626). A path or entry given as those
+		// answers give it, from the set's root, is taken back to the workspace's directory.
+		var reportRoot = rootPath;
+		
+		rootPath = WalkRootOf(rootPath);
+		
+		if(!ReferenceEquals(rootPath, reportRoot)) {
+			
+			path  = FromReportRoot(path,  reportRoot, rootPath, isEntry: false, out var pathRefusal);
+			entry = FromReportRoot(entry, reportRoot, rootPath, isEntry: true,  out var entryRefusal);
+			
+			if(entryRefusal is not null)
+				
+				return scope.Error(new IgnoreRefusal("invalid_entry", $"{entryRefusal} Nothing was written.",
+					"An entry is a directory name ('generated': every directory of that name), a path below the directory of the config file ('docs/api', 'samples/*'), or an exception for one directory ('!Packages/Wanted')."));
+			
+			if(pathRefusal is not null)
+				
+				return scope.Error(new IgnoreRefusal("ambiguous_path", $"{pathRefusal} Nothing was written.",
+					"A path is a directory relative to the root of the solution set, as other answers name it, or relative to the solution's directory, where the config file is."));
+		}
+		
 		object result = action?.Trim().ToLowerInvariant() switch {
 			
 			"list" when string.IsNullOrWhiteSpace(path) => ListRules(rootPath, isSet),
@@ -674,6 +698,76 @@ internal sealed class IgnoreTool : RoslynMcpTool
 	
 	// ── paths ───────────────────────────────────────────────────────────────
 	
+	// A path or entry as the other tools give it, from the root of a set above the workspace
+	// (#626), taken back to the workspace's own directory, which the config file's entries are
+	// relative to. Left as given where that reading is not inside the workspace (a bare name, a
+	// path relative to the workspace already), and where the path names a directory from the
+	// workspace that the root's reading does not. Refused, with the reason in refusal, where both
+	// readings name a directory, and for an entry that would lose its path: 'Alpha/Docs' taken back
+	// is 'Docs', which as an entry is a name and hides every directory called that.
+	static string? FromReportRoot(string? value, string reportRoot, string ownRoot, bool isEntry, out string? refusal)
+	{
+		refusal = null;
+		
+		if(string.IsNullOrWhiteSpace(value))
+			
+			return value;
+		
+		var trimmed = value.Trim();
+		var negated = trimmed.StartsWith('!');
+		var body    = negated ? trimmed[1..] : trimmed;
+		
+		if(body.Length == 0 || Path.IsPathRooted(body))
+			
+			return value;
+		
+		try {
+			
+			var fromReport = Path.GetFullPath(Path.Combine(reportRoot, body));
+			var fromOwn    = Path.GetFullPath(Path.Combine(ownRoot, body));
+			
+			if(!SecurityBoundary.IsUnderDirectory(fromReport, ownRoot) || SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(fromReport), Path.TrimEndingDirectorySeparator(ownRoot))
+				|| Directory.Exists(fromOwn) && !Directory.Exists(fromReport))
+				
+				return value;
+			
+			var relative = Path.GetRelativePath(ownRoot, fromReport).Replace('\\', '/');
+			
+			if(Directory.Exists(fromOwn) && Directory.Exists(fromReport)) {
+				
+				// What picks each: the first as the config file has it, which read from the root lies
+				// outside the workspace and is kept; the second as the root has it, which the workspace's
+				// directory does not have, and which is taken back to it.
+				// An entry keeps its '!', and an entry of one part is a name, every directory so called,
+				// so the first of the two is not offered as one.
+				var mark     = isEntry && negated ? "!" : "";
+				var fromRoot = mark + Path.GetRelativePath(reportRoot, fromOwn).Replace('\\', '/');
+				var both     = $"'{value}' names two directories: '{relative}' in the solution's directory, read from the root of the solution set as other answers name paths, and '{Path.GetRelativePath(ownRoot, fromOwn).Replace('\\', '/')}' in it, read from the solution's directory.";
+				
+				refusal = isEntry && !relative.Contains('/')
+					? $"{both} Pass '{fromRoot}' for the second; the first, directly in the solution's directory, cannot be named apart from every other directory called '{relative}'."
+					: $"{both} Pass '{mark}{relative}' for the first or '{fromRoot}' for the second.";
+				
+				return null;
+			}
+			
+			if(isEntry && !relative.Contains('/')) {
+				
+				refusal = relative == "*"
+					? $"'{value}' is every directory directly in the solution's directory, which no entry says: '*' alone is not an entry."
+					: $"'{value}' is '{relative}' directly in the solution's directory, and an entry of one part is a name, every directory called '{relative}' at any depth; one directory directly in the solution's directory cannot be named apart from the others. Pass the name '{relative}' if every such directory is meant.";
+				
+				return null;
+			}
+			
+			return negated ? "!" + relative : relative;
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+			
+			return value;
+		}
+	}
+	
 	static string Relative(string rootPath, string fullPath)
 	{
 		var relative = Path.GetRelativePath(rootPath, fullPath).Replace('\\', '/');
@@ -729,7 +823,8 @@ internal sealed record IgnoreChangeResult(bool Applied, string Action, string En
 ///     A change that was refused. <c>error</c> is a code an agent can tell the reasons apart by,
 ///     as the other structured refusals have it (<c>ignore_overridden</c>, <c>invalid_entry</c>,
 ///     <c>config_above_root</c>, <c>config_outside_workspace</c>, <c>config_is_link</c>,
-///     <c>config_unreadable</c>, <c>not_in_config</c>, <c>too_many_entries</c>), and
+///     <c>config_unreadable</c>, <c>not_in_config</c>, <c>too_many_entries</c>, and for a path of
+///     <c>list</c> that names two directories, <c>ambiguous_path</c>), and
 ///     <c>message</c> says what happened.
 /// </summary>
 internal sealed record IgnoreRefusal : ErrorResult

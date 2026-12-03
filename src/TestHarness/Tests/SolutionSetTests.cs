@@ -53,6 +53,23 @@ static class SolutionSetTests
 		fx.Write(".gitignore", "Alpha/\nBeta/\nGamma/\n");
 		fx.Write("Loose/keep.txt", "kept\n");
 		
+		// A path that names a file from the root and another from Alpha's own directory (#626).
+		fx.Write("Alpha/Twice626.txt", "root reading\n");
+		fx.Write("Alpha/Alpha/Twice626.txt", "own reading\n");
+		
+		// A bare name the root also has a file of (README.md, above), which Alpha has below its own
+		// directory only.
+		fx.Write("Alpha/App/README.md", "# app\n");
+		
+		// A path whose root reading is a file outside every solution while Alpha's own reading is
+		// a file of Alpha's: an overwrite writes Alpha's, as a read serves it.
+		fx.Write("Docs626/Shadow626.txt", "outside\n");
+		fx.Write("Alpha/Docs626/Shadow626.txt", "alpha\n");
+		
+		// A directory named by both readings, one of them directly in Alpha's directory.
+		fx.Write("Alpha/Nest626/keep.txt", "kept\n");
+		fx.Write("Alpha/Alpha/Nest626/keep.txt", "kept\n");
+		
 		// Five levels down, one past where solutions are looked for: no member of the set.
 		fx.Write("Deep/a/b/c/d/Deep.slnx", "<Solution />\n");
 		
@@ -327,8 +344,8 @@ static class SolutionSetTests
 				var picked  = await Call("roslyn_find_references", new { symbolName = "Lib.Twin", projectPath = libTwin?["solution"]?.GetValue<string>() ?? "" });
 				
 				if(libTwin is null || Slashed(libTwin["solution"]?.GetValue<string>()) != "Beta/src/Beta.slnx" || picked?["error"] is not null
-					// Relative to Beta's directory: the call named that solution.
-					|| !FilesOf(picked, "declarations").SequenceEqual(["Lib/Twin.cs"])
+					// Relative to the set's root, though the call named Beta's solution (#626).
+					|| !FilesOf(picked, "declarations").SequenceEqual(["Beta/src/Lib/Twin.cs"])
 					|| two?["candidates"]?.AsArray().Any(candidate => candidate?["solution"] is null) != false)
 					
 					return Verdict(false, $"expected each Twin candidate with its solution, and Lib.Twin picked through Beta's; got {two?.ToJsonString() ?? "null"} / {picked?.ToJsonString() ?? "null"}", sw);
@@ -369,6 +386,69 @@ static class SolutionSetTests
 				return Verdict(code?["error"] is null && text?["error"] is null && onDisk && inWorkspace?["total_matches"]?.GetValue<int>() == 1
 					&& loose?["error"] is null && File.Exists(fx.PathOf("Loose/Gen.cs")) && drift?["reload_pending"]?.GetValue<bool>() != true,
 					$"expected both edits on disk, the new text in Alpha's workspace, and a loose file written with no reload flagged; got {code?.ToJsonString() ?? "null"} / {text?.ToJsonString() ?? "null"} / on disk {onDisk} / workspace {inWorkspace?.ToJsonString() ?? "null"} / loose {loose?.ToJsonString() ?? "null"} / drift {drift?.ToJsonString() ?? "null"}", sw);
+			}),
+			
+			// #626. A call that names a solution of the set answers its paths from the set's root, as
+			// one that landed there by itself does: an agent that mixes the two kinds of answer must
+			// not have to know which base each one used. A path is still taken relative to the
+			// solution's own directory as well as to the root, and a listing or a search of files
+			// that named the solution stays inside its directory: the root as the base of the walk
+			// would cover every repository beside it, and find 'App/Greeter.cs' wherever it is.
+			new("solution set: a solution named outright answers paths from the set's root and still lists and searches only itself", async () => {
+				
+				var sw       = Stopwatch.StartNew();
+				var listed   = await Call("roslyn_list_files", new { pattern = "App/*.cs", projectPath = "Alpha/Alpha.slnx" });
+				var fromRoot = await Call("roslyn_list_files", new { pattern = "Alpha/App/*.cs", projectPath = "Alpha/Alpha.slnx" });
+				var all      = await Call("roslyn_list_files", new { pattern = "**/*.cs", projectPath = "Alpha/Alpha.slnx" });
+				var found    = await Call("roslyn_search_files", new { pattern = "Greet", filePattern = "*", projectPath = "Alpha/Alpha.slnx" });
+				var own      = await Call("roslyn_read_file", new { filePath = "App/Greeter.cs", projectPath = "Alpha/Alpha.slnx" });
+				var rooted   = await Call("roslyn_read_file", new { filePath = "Alpha/App/Greeter.cs", projectPath = "Alpha/Alpha.slnx" });
+				var outline  = await Call("roslyn_get_file_outline", new { filePath = "App/Greeter.cs", projectPath = "Alpha/Alpha.slnx" });
+				
+				// A new file has no path to look up: one relative to the solution is put in the
+				// solution's directory, and answered from the root. Not a source file, so no reload.
+				var created  = await Call("roslyn_write_file", new { filePath = "App/notes626.txt", content = "made\n", createNew = true, projectPath = "Alpha/Alpha.slnx" });
+				
+				// A path both readings name a file for is neither picked: answers give the root's, an
+				// agent may have meant the solution's. And roslyn_ignore takes a directory as the other
+				// answers name it, explained relative to the config file it would be written in.
+				var twice    = await Call("roslyn_read_file", new { filePath = "Alpha/Twice626.txt", projectPath = "Alpha/Alpha.slnx" });
+				var ignore   = await Call("roslyn_ignore", new { action = "list", path = "Alpha/App", projectPath = "Alpha/Alpha.slnx" });
+				
+				// An overwrite of that path is no less ambiguous. And an entry from the root that is one
+				// part in the solution's config file would be a name hiding every 'App': refused.
+				var over     = await Call("roslyn_write_file", new { filePath = "Alpha/Twice626.txt", content = "x\n", createNew = true, projectPath = "Alpha/Alpha.slnx" });
+				var widened  = await Call("roslyn_ignore", new { action = "add", entry = "Alpha/App", projectPath = "Alpha/Alpha.slnx" });
+				
+				// A bare name is the solution's own file, found by its name, though the root has one.
+				var bare     = await Call("roslyn_read_file", new { filePath = "README.md", projectPath = "Alpha/Alpha.slnx" });
+				
+				// The root's reading outside every solution does not refuse a write Alpha's own reading
+				// names a file for. And an exception that names two directories keeps its '!' in the
+				// advice, which offers no one-part name for the one directly in Alpha's directory.
+				var shadow   = await Call("roslyn_write_file", new { filePath = "Docs626/Shadow626.txt", content = "written\n", projectPath = "Alpha/Alpha.slnx" });
+				var nested   = await Call("roslyn_ignore", new { action = "add", entry = "!Alpha/Nest626", projectPath = "Alpha/Alpha.slnx" });
+				var advice   = nested?["message"]?.GetValue<string>() ?? nested?.ToJsonString() ?? "";
+				
+				static string[] Listed(JsonNode? answer) => [..(answer?["files"]?.AsArray() ?? []).Select(file => Slashed(file?.GetValue<string>()))];
+				
+				var hits = FilesOf(found, "files");
+				
+				return Verdict(
+					Listed(listed).SequenceEqual(["Alpha/App/Greeter.cs"]) && Listed(fromRoot).SequenceEqual(["Alpha/App/Greeter.cs"])
+					&& Listed(all).Contains("Alpha/App/Greeter.cs") && Listed(all).All(file => file.StartsWith("Alpha/", StringComparison.Ordinal))
+					&& hits.Contains("Alpha/App/Greeter.cs") && hits.All(file => file.StartsWith("Alpha/", StringComparison.Ordinal))
+					&& Slashed(own?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs" && Slashed(rooted?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs"
+					&& outline?["error"] is null
+					&& File.Exists(fx.PathOf("Alpha/App/notes626.txt")) && Slashed(created?["file"]?.GetValue<string>()) == "Alpha/App/notes626.txt"
+					&& twice?["error"]?.GetValue<string>() == "ambiguous_file" && twice.ToJsonString().Replace("\\\\", "/") is var both && both.Contains("\"Alpha/Twice626.txt\"") && both.Contains("Alpha/Alpha/Twice626.txt")
+					&& over?["error"]?.GetValue<string>() == "ambiguous_file" && File.ReadAllText(fx.PathOf("Alpha/Twice626.txt")) == "root reading\n"
+					&& widened?["error"]?.GetValue<string>() == "invalid_entry" && !File.Exists(fx.PathOf("Alpha/.madq_roslynmcp.json"))
+					&& Slashed(bare?["file"]?.GetValue<string>()) == "Alpha/App/README.md"
+					&& shadow?["error"] is null && File.ReadAllText(fx.PathOf("Alpha/Docs626/Shadow626.txt")) == "written\n" && File.ReadAllText(fx.PathOf("Docs626/Shadow626.txt")) == "outside\n"
+					&& nested?["error"]?.GetValue<string>() == "invalid_entry" && advice.Contains("'!Alpha/Alpha/Nest626'") && !advice.Contains("Pass '!Nest626'") && !advice.Contains("Pass 'Nest626'") && !File.Exists(fx.PathOf("Alpha/.madq_roslynmcp.json"))
+					&& ignore?["path"]?.GetValue<string>() == "App" && ignore?["exists"]?.GetValue<bool>() == true,
+					$"expected root-relative paths from Alpha only, Greeter.cs read by either path, the new file in Alpha/App, Twice626.txt ambiguous and Alpha/App explained as App; created {created?.ToJsonString() ?? "null"}; twice {twice?.ToJsonString() ?? "null"}; ignore {ignore?.ToJsonString() ?? "null"}; over {over?.ToJsonString() ?? "null"}; widened {widened?.ToJsonString() ?? "null"}; bare {bare?.ToJsonString() ?? "null"}; shadow {shadow?.ToJsonString() ?? "null"}; nested {advice}; got {listed?.ToJsonString() ?? "null"} / {fromRoot?.ToJsonString() ?? "null"} / {all?.ToJsonString() ?? "null"} / {found?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {rooted?.ToJsonString() ?? "null"} / {outline?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// Loading stays lazy to the end: Gamma was listed, searched and counted among the

@@ -200,7 +200,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 					
 					return scope.Error(rootError);
 				
-				if(ProjectConfig.EffectiveElicit(rootPath, logger))
+				if(ProjectConfig.EffectiveElicit(WalkRootOf(rootPath), logger))
 					symbol = await TryElicitSymbolChoice(server, candidates, symbolName, rootPath, cancellationToken);
 				
 				if(symbol is null)
@@ -258,7 +258,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			return scope.Error(wsInfoError);
 		
 		var diff             = await SolutionDiff.BuildAsync(solution, newSolution, workspaceRoot, cancellationToken);
-		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
+		var workspaceBinding = WorkspaceBinding.Create(WalkRootOf(workspaceRoot), isMSBuild, csprojPath);
 		var token        = approvals.Register(solution, newSolution, symbolKey, ApprovalWorkflow.Rename, fileRename, fileStates, workspaceBinding);
 		var preConfirmed = approvals.IsSessionApproved(symbolKey);
 		

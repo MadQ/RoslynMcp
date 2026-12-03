@@ -123,7 +123,9 @@ internal abstract partial class RoslynMcpTool
 			
 			return (resolved, SymbolNotFoundError(symbolName, resolved, typesOnly: sought == SymbolSought.Type));
 		
-		if(server is not null && ProjectConfig.EffectiveElicit(rootPath, logger)) {
+		// The solution's own config file, not one above the root of a set its paths are reported
+		// from (#626).
+		if(server is not null && ProjectConfig.EffectiveElicit(WalkRootOf(rootPath), logger)) {
 			
 			ISymbol[] symbols = [..candidates.Select(candidate => candidate.Symbol)];
 			

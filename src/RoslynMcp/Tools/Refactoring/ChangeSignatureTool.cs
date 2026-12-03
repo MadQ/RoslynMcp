@@ -75,7 +75,7 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 				
 				return scope.Error(rootError);
 			
-			if(ProjectConfig.EffectiveElicit(rootPath, logger))
+			if(ProjectConfig.EffectiveElicit(WalkRootOf(rootPath), logger))
 				symbol = await TryElicitSymbolChoice(server, candidates, methodName, rootPath, cancellationToken);
 			
 			if(symbol is null)
@@ -151,7 +151,7 @@ internal sealed class ChangeSignatureTool : RoslynMcpTool
 			
 			return scope.Error(wsInfoError);
 		
-		var workspaceBinding = WorkspaceBinding.Create(workspaceRoot, isMSBuild, csprojPath);
+		var workspaceBinding = WorkspaceBinding.Create(WalkRootOf(workspaceRoot), isMSBuild, csprojPath);
 		var diff  = await SolutionDiff.BuildAsync(result.BaseSolution, newSolution, workspaceRoot, cancellationToken);
 		var token = approvals.Register(result.BaseSolution, newSolution,
 			$"{method.ContainingType?.ToDisplayString()}::{method.Name}({string.Join(",", method.Parameters.Select(p => p.Type.ToDisplayString()))})",

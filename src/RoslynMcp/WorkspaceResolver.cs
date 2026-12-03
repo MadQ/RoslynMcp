@@ -174,9 +174,18 @@ internal sealed class WorkspaceResolver
 		
 		var info = manager.GetWorkspaceInfo(resolved);
 		
-		// A call that landed in a solution of a set without naming it takes and reports paths
-		// relative to the root of the set (#501, see CallLanding).
-		return CallLanding.Current?.ReportRoot is { } root ? info with { RootPath = root } : info;
+		// A workspace below the root of a solution set takes and reports paths relative to that
+		// root, whether the call landed there by itself (#501, see CallLanding) or named its
+		// solution or project (#626). Its own root is kept on the landing for the lookup of a path
+		// given relative to it, and for a walk that must stay inside it.
+		var root = CallLanding.Current?.ReportRoot ?? manager.SolutionSetRootAbove(info.RootPath);
+		
+		// Set or cleared on every lookup: a call that resolves several workspaces (a batch of edits)
+		// must not walk one of them from another's root.
+		if(CallLanding.Current is { } landing)
+			landing.WorkspaceRoot = root is null ? null : info.RootPath;
+		
+		return root is null ? info : info with { RootPath = root };
 	}
 	
 	/// <summary>
