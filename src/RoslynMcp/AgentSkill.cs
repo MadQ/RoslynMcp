@@ -87,7 +87,7 @@ internal static partial class AgentSkill
 		## Checking
 		
 		- After an edit: `roslyn_get_diagnostics`. It says whether the code compiles, without a build. In a project with standing warnings add `changedOnly: true`, which lists warnings only for the files the git working tree changes; errors are always listed.
-		- `roslyn_build_project` only when the binaries are needed, such as before running tests: one call without `projectPath`, never one per project, and not `dotnet build` in the shell. `roslyn_restore_packages` restores.
+		- `roslyn_build_project` only when the binaries are needed, such as before running tests: one call for the solution, never one per project, and not `dotnet build` in the shell. Without `projectPath` that is the session's solution; for code in another solution, or where the session's root holds several, pass that solution's `.sln` or `.slnx`. `roslyn_restore_packages` restores.
 		- A project's properties as MSBuild evaluates them, and where each is set: `roslyn_get_project_info`.
 		
 		## Paging
