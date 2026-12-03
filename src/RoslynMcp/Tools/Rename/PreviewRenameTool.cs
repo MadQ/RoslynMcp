@@ -318,7 +318,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			
 			// Only a name that binds counts. A call that fits several overloads ('Amb(1, 1)') has candidates
 			// and no symbol, and taking one of them renamed an overload the code does not call.
-			var symbol   = declared ?? info.Symbol;
+			var symbol   = Renamed(declared ?? info.Symbol);
 			
 			if(symbol is null)
 				candidates.AddRange(info.CandidateSymbols);
@@ -331,6 +331,19 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		
 		return (onName, atName, [.. onLine], [.. candidates.Distinct(SymbolEqualityComparer.Default)]);
 	}
+	
+	/// <summary>
+	///     The symbol a rename of <paramref name="symbol"/> renames, so that two identifiers of one name
+	///     that are one rename count as one symbol: a constructor or finalizer is its type's name
+	///     (<c>class Foo { Foo() { } }</c>), a constructed generic method or type its definition
+	///     (<c>Id&lt;int&gt;(1)</c> beside <c>Id&lt;T&gt;</c>), an extension method called as one its declaration.
+	/// </summary>
+	private static ISymbol? Renamed(ISymbol? symbol) => symbol switch {
+		IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor } method => method.ContainingType.OriginalDefinition,
+		IMethodSymbol method => (method.ReducedFrom ?? method).OriginalDefinition,
+		null                 => null,
+		_                    => symbol.OriginalDefinition,
+	};
 	
 	/// <summary>
 	///     Returns the file rename plan for a symbol if the current file stem matches the symbol's

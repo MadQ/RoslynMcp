@@ -62,6 +62,8 @@ static class AnswerFixTests
 		/* 16 */ "class Unbound { void Go() { var value = 1; Missing(); } }",
 		/* 17 */ "class Shadow { void Go() { var String = \"x\"; } }",
 		/* 18 */ "class Overloads { void Amb(int a, long b) { } void Amb(long a, int b) { } void Go() { Amb(1, 1); } }",
+		/* 19 */ "class Twice { Twice() { } }",
+		/* 20 */ "class Ids { static T Id<T>(T x) => x; int Go() => Id<int>(1); }",
 	];
 	
 	/// <param name="ctx">The harness server.</param>
@@ -288,6 +290,18 @@ static class AnswerFixTests
 				return answer?["token"] is null && text.Contains("does not bind") && text.Contains("Amb(int, long)") && text.Contains("Amb(long, int)")
 					? (true, "PASS  (refused, both overloads listed)")
 					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// Line 19 names Twice as the type and as its constructor, line 20 Id as the generic method and as
+			// Id<int> called: one rename each, which a comparison of the symbols as bound took for two.
+			new("answer fixes: a type and its constructor, a generic method and its call, are one symbol on the line", async () =>
+			{
+				var type   = await Call("roslyn_preview_rename", new { symbolName = "Twice", newName = "Once", filePath = "App/Calls.cs", line = 19, column = 1, projectPath = solution });
+				var method = await Call("roslyn_preview_rename", new { symbolName = "Id", newName = "Same", filePath = "App/Calls.cs", line = 20, column = 1, projectPath = solution });
+				
+				return type?["token"]?.GetValue<string>() is { Length: > 0 } && method?["token"]?.GetValue<string>() is { Length: > 0 }
+					? (true, "PASS  (both previewed)")
+					: (false, $"FAIL  (type: {Show(type)}; method: {Show(method)})");
 			}),
 			
 			// The alias's name in 'using Text = System.String;' is an identifier that binds to nothing by
