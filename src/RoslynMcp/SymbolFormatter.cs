@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace RoslynMcp;
 
@@ -51,7 +52,31 @@ $"{p.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} {p.Name
 
 var modifiers = FormatModifiers(method);
 
-return $"{modifiers}{returnType} {method.Name}({parameters})";
+// A constructor, a finalizer, an operator and a conversion have metadata names (.ctor,
+// op_Addition) that are no C# an agent can read or write; they are given as declared (#624).
+return method.MethodKind switch {
+
+MethodKind.Constructor         => $"{modifiers}{method.ContainingType.Name}({parameters})",
+MethodKind.StaticConstructor   => $"static {method.ContainingType.Name}()",
+MethodKind.Destructor          => $"~{method.ContainingType.Name}()",
+MethodKind.Conversion          => $"{modifiers}{(method.Name.EndsWith("Implicit", StringComparison.Ordinal) ? "implicit" : "explicit")} operator {(SyntaxFacts.IsCheckedOperator(method.MetadataName) ? "checked " : "")}{returnType}({parameters})",
+MethodKind.UserDefinedOperator => $"{modifiers}{returnType} operator {OperatorToken(method)}({parameters})",
+_                              => $"{modifiers}{returnType} {method.Name}({parameters})"
+};
+}
+
+/// <summary>
+///     The token of a user-defined operator, from its metadata name (op_Addition: +), with
+///     <c>checked</c> before it for a checked operator; the metadata name where C# has no token for it.
+/// </summary>
+private static string OperatorToken(IMethodSymbol method)
+{
+var token = SyntaxFacts.GetText(SyntaxFacts.GetOperatorKind(method.MetadataName));
+
+if(token.Length == 0)
+return method.Name;
+
+return SyntaxFacts.IsCheckedOperator(method.MetadataName) ? $"checked {token}" : token;
 }
 
 public static string FormatFullMethodSignature(IMethodSymbol method)
@@ -66,7 +91,7 @@ var accessors = new List<string>();
 if(property.GetMethod is not null)
 accessors.Add("get");
 if(property.SetMethod is not null)
-accessors.Add("set");
+accessors.Add(property.SetMethod.IsInitOnly ? "init" : "set");
 
 var accessorStr = accessors.Count > 0 ? $" {{ {string.Join("; ", accessors)}; }}" : string.Empty;
 

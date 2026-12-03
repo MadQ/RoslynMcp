@@ -157,6 +157,11 @@ internal sealed record UnusedSymbolEntry(
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? Project { get; init; }
 	
+	/// <summary>Set when the project lies outside the solution's directory: its own solution may use the symbol (#624).</summary>
+	[JsonPropertyName("outside_solution")]
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public bool? OutsideSolution { get; init; }
+	
 	/// <summary>The lines the declaration takes, from its attached comment to its end: what to read to see it, or to remove (#487).</summary>
 	[JsonPropertyName("lines")]
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -340,7 +345,12 @@ internal sealed record TypeMembersResult(
 	[property: JsonPropertyName("members")]       object    Members,
 	[property: JsonPropertyName("page_token")]    string?   PageToken,
 	[property: JsonPropertyName("has_more")]      bool      HasMore
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>The type's base class, unless it is object, ValueType or Enum (#624).</summary>
+	[JsonPropertyName("base_type")]
+	public string? BaseType { get; init; }
+}
 
 // Headers of the source-returning tools (#328). The source itself is not a property: it follows
 // the header as raw text blocks — see ToolScope.Outcome(detail, header, source).

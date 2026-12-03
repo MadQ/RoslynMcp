@@ -15,7 +15,7 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 		"with full signatures, modifiers, parameter types, return types, and XML doc summaries, listed by kind (members.method, members.property, …). " +
 		"This is the right first tool when you need to understand what a type can do before generating code that uses it. " +
 		"By default returns only members declared directly on the type; set includeInherited=true to also include " +
-		"members from base types (up to but not including System.Object). " +
+		"members from base types (up to but not including System.Object). base_type names the type's base class, where it has one other than object. " +
 		"Property accessors (get/set) and event accessors (add/remove) are excluded — properties and events themselves appear. " +
 		"Results are returned in declaration order, paged with default take=50 and max take=200. " +
 		"For the full source code of a specific member, use roslyn_get_member_body. " +
@@ -88,9 +88,18 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 		]
 		;
 		
+		// A type that declares little (a request deriving from another, with one constructor) said
+		// nothing of where the rest comes from, and for a type of a referenced assembly there is no
+		// source to read it from (#624). The implicit bases (object, ValueType, Enum) say nothing.
+		var baseType = type.BaseType is { SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) } declaredBase
+			? declaredBase.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
+			: null
+		;
+		
 		var shape  = PageShape(
 			type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
 			type.TypeKind.ToString().ToLowerInvariant(),
+			baseType,
 			AdhocCaution(projectPath));
 		var result = PaginateAndStore(allMembers, ref skip, take, shape);
 		
@@ -99,7 +108,7 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 	
 	// Builds every page of one query, first and cached alike. A static factory taking plain values, so
 	// the function the pagination cache holds never captures a symbol or the compilation.
-	static Func<PaginatedResult<object?>, object> PageShape(string typeName, string typeKind, string? caution)
+	static Func<PaginatedResult<object?>, object> PageShape(string typeName, string typeKind, string? baseType, string? caution)
 		=> page => new TypeMembersResult(
 			TypeName:     typeName,
 			TypeKind:     typeKind,
@@ -109,7 +118,8 @@ internal sealed class TypeMembersTool : RoslynMcpTool
 			PageToken: page.PageToken,
 			HasMore:   page.HasMore)
 		{
-			Caution = caution
+			BaseType = baseType,
+			Caution  = caution
 		}
 	;
 	

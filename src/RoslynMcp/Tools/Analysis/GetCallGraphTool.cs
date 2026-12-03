@@ -14,7 +14,8 @@ internal sealed class GetCallGraphTool : RoslynMcpTool
 	[Description(
 		"Returns all methods directly invoked within the named method body — answers 'what does this method depend on?' without reading it. " +
 		"Walks the Roslyn IOperation tree for precise semantic results: finds actual invocations, not text patterns. " +
-		"Includes constructors, extension methods, property accessor calls, and event member references made within the body. " +
+		"Includes constructors, extension methods, property accessor calls, and event member references made within the body; " +
+		"includeAccessors: false leaves out the property, indexer and event references, which in most methods are the bulk of the list. " +
 		"The answer names the method's file, its lines ('108-158': pass them to roslyn_read_file to read the whole method) and where its node starts " +
 		"('112:2': the line and column roslyn_replace_in_code takes) once, and each call as the fully qualified callee, the 1-based line and the text of that line, " +
 		"so a call can be judged without reading the method. " +
@@ -28,9 +29,10 @@ internal sealed class GetCallGraphTool : RoslynMcpTool
 		[Description("Optional containing type to disambiguate when multiple methods share the same name, e.g. 'WorkspaceManager'.")] string? containingType = null,
 		[Description("Number of call sites to skip. Default: 0.")] int skip = 0,
 		[Description("Maximum number of call sites to return. Default: 50, max: 200.")] int take = 50,
-		[Description(PageTokenDescription)] string? page_token = null)
+		[Description(PageTokenDescription)] string? page_token = null,
+		[Description("Whether property, indexer and event references count as calls. A getter can do real work, so they are listed by default; false lists only methods and constructors. Default: true.")] bool includeAccessors = true)
 	{
-		using var scope = BeginTool("roslyn_get_call_graph", symbolName, new { containingType, skip, take, projectPath });
+		using var scope = BeginTool("roslyn_get_call_graph", symbolName, new { containingType, skip, take, projectPath, includeAccessors });
 		
 		if(!TryStripChatSymbolRef(ref symbolName, out var refError) || !TryStripChatSymbolRefOptional(ref containingType, out refError))
 			
@@ -109,8 +111,8 @@ internal sealed class GetCallGraphTool : RoslynMcpTool
 					
 					IInvocationOperation inv             => inv.TargetMethod,
 					IObjectCreationOperation ctor        => ctor.Constructor,
-					IPropertyReferenceOperation prop     => prop.Property,
-					IEventReferenceOperation evt         => evt.Event,
+					IPropertyReferenceOperation prop when includeAccessors => prop.Property,
+					IEventReferenceOperation evt when includeAccessors     => evt.Event,
 					_ => null
 				};
 				

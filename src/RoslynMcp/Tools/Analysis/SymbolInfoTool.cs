@@ -28,7 +28,7 @@ internal sealed class SymbolInfoTool : RoslynMcpTool
 		"nullable_flow is NotNull or MaybeNull, per the compiler's flow analysis at this point; it applies to references and " +
 		"nullable values. nullable_context is 'disabled' where nullable analysis is off, so a missing nullable_flow there does not " +
 		"mean not-null. converted_type and conversion appear when an implicit conversion applies, and constant_value when the " +
-		"expression is a compile-time constant. " +
+		"expression is a compile-time constant. A literal answers kind 'literal', named by its text, with its type and constant_value. " +
 		"On failed overload resolution, candidates and candidate_reason list what the compiler considered. The compiler does not " +
 		"say why a successful overload won; set includeOverloads=true to see the others on a method name in code. " +
 		"Fields that do not apply are omitted. " +
@@ -99,8 +99,12 @@ internal sealed class SymbolInfoTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult("No symbol resolved at that position."));
 		
+		// A literal is a value, not a use of its type: 'kind: type, name: string' on "MessageId" read as
+		// a reference to System.String (#624). Its type and constant value come with the expression facts.
 		var result = symbol is null
-			? new SymbolInfoResult("type", anyType!.ToDisplayString(), null, null)
+			? node is LiteralExpressionSyntax or InterpolatedStringExpressionSyntax
+				? new SymbolInfoResult("literal", LiteralText(node.ToString()), null, null)
+				: new SymbolInfoResult("type", anyType!.ToDisplayString(), null, null)
 			: new SymbolInfoResult(
 				symbol.Kind.ToString().ToLowerInvariant(),
 				symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
@@ -128,6 +132,13 @@ internal sealed class SymbolInfoTool : RoslynMcpTool
 			Caution         = AdhocCaution(projectPath)
 		});
 	}
+	
+	/// <summary>
+	///     A literal as written, cut after 100 characters: a raw string can run for pages, and its
+	///     value is in constant_value already.
+	/// </summary>
+	static string LiteralText(string text)
+		=> text.Length <= 100 ? text : string.Concat(text.AsSpan(0, 100), "...");
 	
 	/// <summary>
 	///     Climbs from the node under the position to the expression an agent means by it. A method

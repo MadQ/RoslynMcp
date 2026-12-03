@@ -99,6 +99,23 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 				return scope.Error(AmbiguousSourceFileError(filePath!, ambiguous));
 			
 			symbol = await FindSymbolAtPosition(compilation, tree, line, column, cancellationToken);
+			
+			// A column that misses the name (on 'var', on the indentation) resolved to another symbol or
+			// none, and the name given says which one was meant: the identifier of that name on the line
+			// is taken (#624).
+			if(symbol?.Name != symbolName && await ColumnOfNameAsync(tree, line, symbolName, cancellationToken) is > 0 and var named)
+				symbol = await FindSymbolAtPosition(compilation, tree, line, named, cancellationToken);
+			
+			// Roslyn's renamer throws for a symbol of a referenced assembly ('var' is System.String).
+			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource))
+				
+				return scope.Failed("not in source", new PreviewRenameResult(
+					null, null,
+					$"The position {line}:{column} is on '{symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}', declared in {symbol.ContainingAssembly?.Name ?? "a referenced assembly"}, " +
+					$"not in source, and no identifier '{symbolName}' is on line {line}. Only a symbol declared in the solution can be renamed: " +
+					"pass the column of the name to rename, or omit line to find the symbol by name.",
+					false
+				));
 		}
 		else {
 			
@@ -186,6 +203,35 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 				: $"Review the diff below, then call roslyn_apply_rename with token '{token}' and approval 'y' or 'session'.",
 			preConfirmed
 		), diff);
+	}
+	
+	/// <summary>
+	///     The 1-based column of the first identifier named <paramref name="name"/> on the line, or 0
+	///     when the line has none.
+	/// </summary>
+	private static async Task<int> ColumnOfNameAsync(SyntaxTree? tree, int line, string name, CancellationToken cancellationToken)
+	{
+		if(tree is null || string.IsNullOrEmpty(name))
+			
+			return 0;
+		
+		var text = await tree.GetTextAsync(cancellationToken);
+		
+		if(line < 1 || line > text.Lines.Count)
+			
+			return 0;
+		
+		var span = text.Lines[line - 1].Span;
+		var root = await tree.GetRootAsync(cancellationToken);
+		
+		foreach(var token in root.DescendantTokens(span)) {
+			
+			if(token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) && token.ValueText == name && span.Contains(token.SpanStart))
+				
+				return token.SpanStart - span.Start + 1;
+		}
+		
+		return 0;
 	}
 	
 	/// <summary>
