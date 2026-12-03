@@ -242,8 +242,21 @@ static class AnswerFixTests
 			{
 				var answer = await Call("roslyn_preview_rename", new { symbolName = "WriteLine", newName = "Write2", filePath = "App/Calls.cs", line = 7, column = 2, projectPath = solution });
 				
+				// A refusal says nothing of a symbol taken from the line.
 				return answer?["token"] is null && answer?["message"]?.GetValue<string>().StartsWith("'WriteLine' on line 7 is", StringComparison.Ordinal) == true
+					&& answer["_caution"] is null
 					? (true, "PASS  (named, and not in source)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// Column 29 of line 7 is WriteLine itself: the name is on the line, and the answer must not deny it.
+			new("answer fixes: a rename with the column on a framework member names it, not in source", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "WriteLine", newName = "Write2", filePath = "App/Calls.cs", line = 7, column = 29, projectPath = solution });
+				
+				return answer?["token"] is null && answer?["message"]?.GetValue<string>().StartsWith("'WriteLine' on line 7 is", StringComparison.Ordinal) == true
+					&& answer["_caution"] is null
+					? (true, "PASS  (named, not in source, no caution)")
 					: (false, $"FAIL  ({Show(answer)})");
 			}),
 			

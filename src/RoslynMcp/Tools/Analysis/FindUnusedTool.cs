@@ -74,7 +74,12 @@ internal sealed class FindUnusedTool : RoslynMcpTool
 		
 		// The repository the solution is in, where there is one: a solution file in build/ or src/ lists
 		// the projects of its own repository from beside its directory, and those are no one else's.
-		var home = solutionDirectory is null ? null : GitWorktrees.RepositoryRootOf(solutionDirectory) ?? solutionDirectory;
+		// A repository at the home directory or a drive root (a dotfiles repository) holds everything, and
+		// counts as no repository here, as the boundary counts it (SecurityBoundary.MayBeTrusted).
+		var home = solutionDirectory is null
+			? null
+			: GitWorktrees.RepositoryRootOf(solutionDirectory) is { } repository && SecurityBoundary.MayBeTrusted(repository) ? repository : solutionDirectory
+		;
 		
 		foreach(var (compilation, project) in targets)
 			if(project?.FilePath is not { } projectFile || searched.Add(projectFile))

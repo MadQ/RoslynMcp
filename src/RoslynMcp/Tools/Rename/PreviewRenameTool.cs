@@ -103,18 +103,14 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			// A column that misses the name (on 'var', on the indentation) resolved to another symbol or
 			// none, and the name given says which one was meant: the identifier of that name on the line
 			// is taken (#624).
-			var named = 0;
+			var named    = 0;
+			var atColumn = symbol;
 			
-			if(symbol?.Name != symbolName && (named = await ColumnOfNameAsync(tree, line, symbolName, cancellationToken)) > 0) {
-				
-				var atColumn = symbol;
-				
+			if(symbol?.Name != symbolName && (named = await ColumnOfNameAsync(tree, line, symbolName, cancellationToken)) > 0)
 				symbol = await FindSymbolAtPosition(compilation, tree, line, named, cancellationToken);
-				
-				// The diff then renames another symbol than the column was on, which the answer says.
-				if(named != column)
-					scope.AddCaution($"Column {column} of line {line} is on {(atColumn is null ? "no symbol" : $"'{atColumn.Name}'")}; '{symbolName}' at column {named} was taken.");
-			}
+			
+			// The line holds the name: either the column found it, or it was taken from the line.
+			var nameOnLine = named > 0 || symbol?.Name == symbolName;
 			
 			// Roslyn's renamer throws for a symbol of a referenced assembly ('var' is System.String).
 			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource)) {
@@ -123,13 +119,18 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 				
 				return scope.Failed("not in source", new PreviewRenameResult(
 					null, null,
-					(named > 0
+					(nameOnLine
 						? $"'{symbolName}' on line {line} is {what}, not in source. "
 						: $"The position {line}:{column} is on {what}, not in source, and no identifier '{symbolName}' is on line {line}. ") +
 					"Only a symbol declared in the solution can be renamed: pass the column of the name to rename, or omit line to find the symbol by name.",
 					false
 				));
 			}
+			
+			// The diff renames another symbol than the column was on, which the answer says. After the
+			// check above, so that a refusal does not say a symbol was taken.
+			if(named > 0 && named != column)
+				scope.AddCaution($"Column {column} of line {line} is on {(atColumn is null ? "no symbol" : $"'{atColumn.Name}'")}; '{symbolName}' at column {named} was taken.");
 		}
 		else {
 			
