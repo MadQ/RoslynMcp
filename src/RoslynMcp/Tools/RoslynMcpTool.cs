@@ -1138,7 +1138,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				$"File '{file}' not found in any project of the solution.",
 				// With the root (#617), which for a solution is its directory: "the workspace root"
 				// alone left an agent to guess whether that was the project's folder.
-				(Path.IsPathRooted(ex.RequestedPath) && Path.GetDirectoryName(ex.RequestedPath) is { Length: > 0 } root && TakenFrom(file, root) is { } from
+				// A call that landed from the root of several solutions gave its path from that root.
+				((CallLanding.Current?.ReportRoot ?? (Path.IsPathRooted(ex.RequestedPath) ? Path.GetDirectoryName(ex.RequestedPath) : null)) is { Length: > 0 } root && TakenFrom(file, root) is { } from
 					? from + " " : "Check the path: relative to the workspace root, or a unique trailing part of it. ")
 				+ "A file created since the workspace loaded becomes a document once the watcher has seen it.")
 			: ProjectChoiceError(ex)
@@ -1488,6 +1489,11 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	{
 		var wasOmitted = string.IsNullOrWhiteSpace(projectPath);
 		
+		// The path as the call gave it, for the answer when no project has the file: a landing in
+		// a set goes on by the file's full path, and an answer that quoted that path could not say
+		// what the path given was relative to (#617).
+		var asGiven = filePath;
+		
 		// Per file: a tool that resolves several files in one call must not carry one file's answer
 		// over to the next.
 		if(activeScope.Value is { } current)
@@ -1586,7 +1592,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// No project has the file: a new file, a non-source file, or a wrong name. The solution
 			// stays (see ToolScope.FileInNoProject).
 			else if(activeScope.Value is { } scope && ResolvedSolutionPath(defaultPath) is not null)
-				scope.FileInNoProject = filePath;
+				scope.FileInNoProject = asGiven;
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			

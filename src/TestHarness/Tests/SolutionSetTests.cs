@@ -278,6 +278,22 @@ static class SolutionSetTests
 					$"expected no reference in Worker.cs from Alpha, landed or named, and one from Beta; got {landed?.ToJsonString() ?? "null"} / {named?.ToJsonString() ?? "null"} / {consumer?.ToJsonString() ?? "null"}", sw);
 			}),
 			
+			// A relative path that lands in a solution of the set and names no file of it was
+			// answered without the directory it had been looked for in (#617): the path is
+			// replaced by a full one on the way to the solution, and a full path gets no such
+			// hint. The path as the caller gave it is relative to the set's root, so that root is
+			// the one to name, not the root of the solution the call landed in.
+			new("solution set: a file in no project of the solution it lands in names the set's root", async () => {
+				
+				var sw      = Stopwatch.StartNew();
+				var missing = await Call("roslyn_get_file_outline", new { filePath = "Beta/src/Missing617.cs" });
+				var hint    = missing?["hint"]?.GetValue<string>() ?? "";
+				
+				return Verdict(missing?["error"] is not null
+					&& hint.Contains("taken from the workspace root") && hint.Contains(Path.GetFileName(fx.Dir.TrimEnd('/', '\\')) + "'"),
+					$"expected an error whose hint names the set's root as where the path was taken from; got {missing?.ToJsonString() ?? "null"}", sw);
+			}),
+			
 			// Three solutions are loaded now. A name one of them declares lands there. A name two
 			// projects declare is answered with both candidates. And a name declared in the
 			// project Alpha and Beta share is refused with those two solutions: its references
