@@ -111,7 +111,14 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			// unbound name ('Missing()') would otherwise be the method it is called in.
 			var named    = 0;
 			var atColumn = symbol;
-			var (onName, atName, onLine) = await NameOnLineAsync(compilation, tree, line, column, symbolName, cancellationToken);
+			var (onName, atName, onLine, candidates) = await NameOnLineAsync(compilation, tree, line, column, symbolName, cancellationToken);
+			
+			// What the name could have been, where it fits several overloads: the one meant is renamed by
+			// its declaration.
+			var couldBe = candidates.Length == 0 ? "" :
+				" It could be any of: " + string.Join("; ", candidates.Select(candidate => $"'{candidate.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'")) +
+				"; pass the line and column of the declaration to rename."
+			;
 			
 			// On the name itself, the name's own symbol: walking up from one that does not bind reached
 			// the method it is in, and previewed a rename of that.
@@ -120,7 +127,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 				return scope.Failed("unbound", new PreviewRenameResult(
 					null, null,
 					$"'{symbolName}' at {line}:{column} does not bind to a symbol (the code there does not compile, or names something that does not exist). " +
-					"Only a symbol declared in the solution can be renamed.",
+					"Only a symbol declared in the solution can be renamed." + couldBe,
 					false
 				));
 			
@@ -135,7 +142,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 						null, null,
 						$"Column {column} of line {line} is not on '{symbolName}', and '{symbolName}' on that line does not bind to a symbol " +
 						"(the code there does not compile, or names something that does not exist). Pass the column of a name that binds, " +
-						"or omit line to find the symbol by name.",
+						"or omit line to find the symbol by name." + couldBe,
 						false
 					));
 				
@@ -271,18 +278,18 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 	///     is a declaration's name, else the one it refers to, and null where it binds to nothing. Never the
 	///     declaration around it, which <see cref="RoslynMcpTool.FindSymbolAtPosition"/> walks up to.
 	/// </summary>
-	private static async Task<(bool OnName, ISymbol? AtName, (int Column, ISymbol? Symbol)[] OnLine)> NameOnLineAsync(
+	private static async Task<(bool OnName, ISymbol? AtName, (int Column, ISymbol? Symbol)[] OnLine, ISymbol[] Candidates)> NameOnLineAsync(
 		Compilation compilation, SyntaxTree? tree, int line, int column, string name, CancellationToken cancellationToken)
 	{
 		if(tree is null || string.IsNullOrEmpty(name))
 			
-			return (false, null, []);
+			return (false, null, [], []);
 		
 		var text = await tree.GetTextAsync(cancellationToken);
 		
 		if(line < 1 || line > text.Lines.Count)
 			
-			return (false, null, []);
+			return (false, null, [], []);
 		
 		var span   = text.Lines[line - 1].Span;
 		var root   = await tree.GetRootAsync(cancellationToken);
@@ -292,6 +299,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		var onLine = new List<(int Column, ISymbol? Symbol)>();
 		
 		ISymbol? atName = null;
+		var candidates  = new List<ISymbol>();
 		
 		foreach(var token in root.DescendantTokens(span)) {
 			
@@ -299,10 +307,21 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 				continue;
 			
 			// An identifier whose parent is a declaration is that declaration's name.
-			var node     = token.Parent!;
+			// An alias's name is an IdentifierName inside the using directive's 'Alias =', which binds to
+			// nothing: the alias is the directive's declared symbol.
+			var node     = token.Parent is { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.NameEqualsSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax directive } }
+				? directive
+				: token.Parent!
+			;
 			var declared = model.GetDeclaredSymbol(node, cancellationToken);
 			var info     = declared is null ? model.GetSymbolInfo(node, cancellationToken) : default;
-			var symbol   = declared ?? info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
+			
+			// Only a name that binds counts. A call that fits several overloads ('Amb(1, 1)') has candidates
+			// and no symbol, and taking one of them renamed an overload the code does not call.
+			var symbol   = declared ?? info.Symbol;
+			
+			if(symbol is null)
+				candidates.AddRange(info.CandidateSymbols);
 			
 			if(token.Span.Contains(at))
 				(onName, atName) = (true, symbol);
@@ -310,7 +329,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			onLine.Add((token.SpanStart - span.Start + 1, symbol));
 		}
 		
-		return (onName, atName, [.. onLine]);
+		return (onName, atName, [.. onLine], [.. candidates.Distinct(SymbolEqualityComparer.Default)]);
 	}
 	
 	/// <summary>

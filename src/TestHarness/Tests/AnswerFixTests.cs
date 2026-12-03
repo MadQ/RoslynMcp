@@ -61,6 +61,7 @@ static class AnswerFixTests
 		/* 15 */ "class Other { public int Value; }",
 		/* 16 */ "class Unbound { void Go() { var value = 1; Missing(); } }",
 		/* 17 */ "class Shadow { void Go() { var String = \"x\"; } }",
+		/* 18 */ "class Overloads { void Amb(int a, long b) { } void Amb(long a, int b) { } void Go() { Amb(1, 1); } }",
 	];
 	
 	/// <param name="ctx">The harness server.</param>
@@ -78,6 +79,7 @@ static class AnswerFixTests
 		o.Write("App/Spare.cs", "namespace App;\n\ninternal class LocalSpare { }\n");
 		s.Write("Spare.cs", "internal class SpareThing { }\n");
 		o.Write("App/Calls.cs", string.Join("\n", Calls) + "\n");
+		o.Write("App/Alias.cs", "using Text = System.String;\n\nnamespace App;\n\nclass UsesAlias { Text name = \"\"; }\n");
 		
 		// Fixture H is a repository whose solution file is in build/ and lists its project from src/: the
 		// project is outside the solution's directory and still the repository's own.
@@ -269,6 +271,30 @@ static class AnswerFixTests
 			{
 				var answer = await Call("roslyn_preview_rename", new { symbolName = "String", newName = "Text", filePath = "App/Calls.cs", line = 17,
 					column = Calls[16].IndexOf("var", StringComparison.Ordinal) + 1, projectPath = solution });
+				
+				return answer?["token"]?.GetValue<string>() is { Length: > 0 }
+					? (true, "PASS  (previewed)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// Amb(1, 1) of line 18 fits both overloads equally: no symbol, two candidates. Taking the first
+			// candidate previewed a rename of an overload the call does not choose.
+			new("answer fixes: a rename of an ambiguous call is refused and lists the overloads", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "Amb", newName = "Picked", filePath = "App/Calls.cs", line = 18,
+					column = Calls[17].IndexOf("Amb(1", StringComparison.Ordinal) + 1, projectPath = solution });
+				var text   = answer?["message"]?.GetValue<string>() ?? "";
+				
+				return answer?["token"] is null && text.Contains("does not bind") && text.Contains("Amb(int, long)") && text.Contains("Amb(long, int)")
+					? (true, "PASS  (refused, both overloads listed)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// The alias's name in 'using Text = System.String;' is an identifier that binds to nothing by
+			// itself; the alias is what the using directive declares, and it is in source.
+			new("answer fixes: a rename with the column on an alias's name previews the alias", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "Text", newName = "Words", filePath = "App/Alias.cs", line = 1, column = 7, projectPath = solution });
 				
 				return answer?["token"]?.GetValue<string>() is { Length: > 0 }
 					? (true, "PASS  (previewed)")
