@@ -189,7 +189,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				files[physical] = file = new() {
 					
-					Relative    = edit.FilePath,
+					// From the workspace root, as every answer names a file, and not as the edit
+					// named it (#622): the end of a path does not say which file was written.
+					Relative    = TryMakeRelative(fullPath, rootPath) ?? edit.FilePath,
 					FullPath    = fullPath,
 					Physical    = physical,
 					ProjectPath = fileProject,

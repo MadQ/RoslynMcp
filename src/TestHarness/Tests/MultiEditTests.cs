@@ -33,6 +33,7 @@ static class MultiEditTests
 			fx.Write($"{name}_A.cs", CodeOf(name));
 		
 		fx.Write("tail.txt", "alpha");
+		fx.Write("nested/Deep622.cs", "class Deep622 { }\n");
 		fx.Write("halves.props", Props);
 		fx.Write("lost.props", Props);
 		fx.Write("adjacent.cs", "class Adjacent\n{\n\tint One() => 1;\n\tint Two() => 2;\n}\n");
@@ -375,6 +376,18 @@ static class MultiEditTests
 				
 				return Verdict(Ok(answer) is [false] && detail.Contains("op is required") && !detail.Contains("Unknown op")
 					&& detail.Contains("roslyn_insert_lines") && Read("op_A.cs") == CodeOf("op"), answer, Read("op_A.cs"));
+			}),
+			
+			// A batch's files[].file is the path from the workspace root, as every answer names a
+			// file, and not the edit's own argument (#622): an edit that names a file by the end of
+			// its path was answered with that end, which does not say which file was written. The
+			// file sits in a folder so that the two differ; a dry run, since only the name is asked.
+			new("multi edit: a file named by the end of its path is answered with its path from the root", async () => {
+				
+				var answer = await DryBatch(new { op = "roslyn_replace_in_file", filePath = "Deep622.cs", pattern = "Deep622", replacement = "Deeper622" });
+				var file   = answer?["files"]?[0]?["file"]?.GetValue<string>();
+				
+				return Verdict(answer?["error"] is null && file?.Replace('\\', '/') == "nested/Deep622.cs", answer, file);
 			}),
 			
 			// A path that names no file says where it was looked for (#617). An agent that took paths

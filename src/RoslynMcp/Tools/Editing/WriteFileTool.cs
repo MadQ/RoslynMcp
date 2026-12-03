@@ -95,7 +95,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		// The file as the other tools name one: relative to the workspace root. The argument may be
 		// the end of a path or a full one, and an answer that only echoed it did not say which
 		// file was written (#622).
-		var relative = Path.GetRelativePath(rootPath, fullPath);
+		var relative = TryMakeRelative(fullPath, rootPath) ?? filePath;
 		
 		// Detect line ending style from existing file; a new file is UTF-8 without a byte order mark.
 		var hasCrlf        = existingContent?.Contains("\r\n") ?? true; // CRLF default for new files on Windows
