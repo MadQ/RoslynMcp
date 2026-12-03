@@ -59,6 +59,8 @@ static class AnswerFixTests
 		/* 13 */ "class @event { public @event() { } ~@event() { } public int @class; }",
 		/* 14 */ "class Pair { public int Value; void Copy(Pair left, Other right) { left.Value = right.Value; } }",
 		/* 15 */ "class Other { public int Value; }",
+		/* 16 */ "class Unbound { void Go() { var value = 1; Missing(); } }",
+		/* 17 */ "class Shadow { void Go() { var String = \"x\"; } }",
 	];
 	
 	/// <param name="ctx">The harness server.</param>
@@ -242,6 +244,34 @@ static class AnswerFixTests
 				
 				return answer?["token"] is null && text.Contains("2 different symbols") && text.Contains("Pair.Value") && text.Contains("Other.Value")
 					? (true, "PASS  (refused, both listed)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// Missing binds to nothing on line 16. From 'var' and from the name itself alike, the lookup
+			// walked up to the method around it and previewed a rename of Go.
+			new("answer fixes: a rename of a name that does not bind is refused, never its method", async () =>
+			{
+				var fromVar  = await Call("roslyn_preview_rename", new { symbolName = "Missing", newName = "Found", filePath = "App/Calls.cs", line = 16,
+					column = Calls[15].IndexOf("var", StringComparison.Ordinal) + 1, projectPath = solution });
+				var fromName = await Call("roslyn_preview_rename", new { symbolName = "Missing", newName = "Found", filePath = "App/Calls.cs", line = 16,
+					column = Calls[15].IndexOf("Missing", StringComparison.Ordinal) + 1, projectPath = solution });
+				
+				static bool Refused(JsonNode? answer) => answer?["token"] is null && answer?["message"]?.GetValue<string>().Contains("does not bind") == true;
+				
+				return Refused(fromVar) && Refused(fromName)
+					? (true, "PASS  (refused from both columns)")
+					: (false, $"FAIL  (from var: {Show(fromVar)}; from the name: {Show(fromName)})");
+			}),
+			
+			// 'var' in 'var String' resolves to System.String, whose name is the one asked for: the column is
+			// still not on the name, and the local of line 17 is what is meant.
+			new("answer fixes: a rename from 'var' takes the local of the name, not the type 'var' stands for", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "String", newName = "Text", filePath = "App/Calls.cs", line = 17,
+					column = Calls[16].IndexOf("var", StringComparison.Ordinal) + 1, projectPath = solution });
+				
+				return answer?["token"]?.GetValue<string>() is { Length: > 0 }
+					? (true, "PASS  (previewed)")
 					: (false, $"FAIL  ({Show(answer)})");
 			}),
 			

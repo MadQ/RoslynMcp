@@ -105,35 +105,57 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			// is taken (#624). Only where every identifier of the name on the line is one symbol: in
 			// 'left.Value = right.Value;' the name alone does not say which Value, and a rename of the
 			// wrong one is written as surely as one of the right one.
+			// Whether the column is on the name is a question about the text there, not about the name
+			// of what it resolved to: 'var' in 'var String = ...' resolves to System.String. Each
+			// identifier of the name is resolved by itself, never by the declaration around it: an
+			// unbound name ('Missing()') would otherwise be the method it is called in.
 			var named    = 0;
 			var atColumn = symbol;
+			var (onName, atName, onLine) = await NameOnLineAsync(compilation, tree, line, column, symbolName, cancellationToken);
 			
-			if(symbol?.Name != symbolName && await ColumnsOfNameAsync(tree, line, symbolName, cancellationToken) is { Length: > 0 } columns) {
+			// On the name itself, the name's own symbol: walking up from one that does not bind reached
+			// the method it is in, and previewed a rename of that.
+			if(onName && atName is null)
 				
-				var found = new List<(int Column, ISymbol Symbol)>();
+				return scope.Failed("unbound", new PreviewRenameResult(
+					null, null,
+					$"'{symbolName}' at {line}:{column} does not bind to a symbol (the code there does not compile, or names something that does not exist). " +
+					"Only a symbol declared in the solution can be renamed.",
+					false
+				));
+			
+			if(onName)
+				symbol = atName;
+			
+			else if(onLine.Length > 0) {
 				
-				foreach(var candidate in columns)
-					if(await FindSymbolAtPosition(compilation, tree, line, candidate, cancellationToken) is { } resolved)
-						found.Add((candidate, resolved));
+				if(onLine.Any(entry => entry.Symbol is null))
+					
+					return scope.Failed("unbound on line", new PreviewRenameResult(
+						null, null,
+						$"Column {column} of line {line} is not on '{symbolName}', and '{symbolName}' on that line does not bind to a symbol " +
+						"(the code there does not compile, or names something that does not exist). Pass the column of a name that binds, " +
+						"or omit line to find the symbol by name.",
+						false
+					));
 				
-				var distinct = found.DistinctBy(entry => entry.Symbol, SymbolEqualityComparer.Default).ToArray();
+				var distinct = onLine.DistinctBy(entry => entry.Symbol, SymbolEqualityComparer.Default).ToArray();
 				
 				if(distinct.Length > 1)
 					
 					return scope.Failed("ambiguous on line", new PreviewRenameResult(
 						null, null,
 						$"Column {column} of line {line} is not on '{symbolName}', and the line holds {distinct.Length} different symbols of that name: " +
-						string.Join("; ", distinct.Select(entry => $"column {entry.Column}: '{entry.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'")) +
+						string.Join("; ", distinct.Select(entry => $"column {entry.Column}: '{entry.Symbol!.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'")) +
 						". Pass the column of the one to rename.",
 						false
 					));
 				
-				if(distinct.Length == 1)
-					(named, symbol) = distinct[0];
+				(named, symbol) = distinct[0];
 			}
 			
-			// The line holds the name: either the column found it, or it was taken from the line.
-			var nameOnLine = named > 0 || symbol?.Name == symbolName;
+			// The line holds the name: either the column is on it, or it was taken from the line.
+			var nameOnLine = onName || named > 0;
 			
 			// Roslyn's renamer throws for a symbol of a referenced assembly ('var' is System.String).
 			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource)) {
@@ -244,31 +266,51 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 	}
 	
 	/// <summary>
-	///     The 1-based columns of the identifiers named <paramref name="name"/> on the line, in order;
-	///     empty when the line has none.
+	///     Whether the token at the column is the identifier <paramref name="name"/>, and each identifier of
+	///     that name on the line with its 1-based column and the symbol it is: the one it declares where it
+	///     is a declaration's name, else the one it refers to, and null where it binds to nothing. Never the
+	///     declaration around it, which <see cref="RoslynMcpTool.FindSymbolAtPosition"/> walks up to.
 	/// </summary>
-	private static async Task<int[]> ColumnsOfNameAsync(SyntaxTree? tree, int line, string name, CancellationToken cancellationToken)
+	private static async Task<(bool OnName, ISymbol? AtName, (int Column, ISymbol? Symbol)[] OnLine)> NameOnLineAsync(
+		Compilation compilation, SyntaxTree? tree, int line, int column, string name, CancellationToken cancellationToken)
 	{
 		if(tree is null || string.IsNullOrEmpty(name))
 			
-			return [];
+			return (false, null, []);
 		
 		var text = await tree.GetTextAsync(cancellationToken);
 		
 		if(line < 1 || line > text.Lines.Count)
 			
-			return [];
+			return (false, null, []);
 		
-		var span = text.Lines[line - 1].Span;
-		var root = await tree.GetRootAsync(cancellationToken);
+		var span   = text.Lines[line - 1].Span;
+		var root   = await tree.GetRootAsync(cancellationToken);
+		var model  = compilation.GetSemanticModel(tree);
+		var at     = span.Start + column - 1;
+		var onName = false;
+		var onLine = new List<(int Column, ISymbol? Symbol)>();
 		
-		var columns = new List<int>();
+		ISymbol? atName = null;
 		
-		foreach(var token in root.DescendantTokens(span))
-			if(token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) && token.ValueText == name && span.Contains(token.SpanStart))
-				columns.Add(token.SpanStart - span.Start + 1);
+		foreach(var token in root.DescendantTokens(span)) {
+			
+			if(!token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) || token.ValueText != name || !span.Contains(token.SpanStart))
+				continue;
+			
+			// An identifier whose parent is a declaration is that declaration's name.
+			var node     = token.Parent!;
+			var declared = model.GetDeclaredSymbol(node, cancellationToken);
+			var info     = declared is null ? model.GetSymbolInfo(node, cancellationToken) : default;
+			var symbol   = declared ?? info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
+			
+			if(token.Span.Contains(at))
+				(onName, atName) = (true, symbol);
+			
+			onLine.Add((token.SpanStart - span.Start + 1, symbol));
+		}
 		
-		return [.. columns];
+		return (onName, atName, [.. onLine]);
 	}
 	
 	/// <summary>
