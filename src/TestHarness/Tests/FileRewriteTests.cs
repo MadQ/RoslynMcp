@@ -103,13 +103,33 @@ static class FileRewriteTests
 					
 					var result = await Write("run.sh", "#!/bin/sh\necho two\n");
 					
-					scriptBackupToken = result?["backupToken"]?.GetValue<string>();
+					scriptBackupToken = result?["backup_token"]?.GetValue<string>();
 					
 					var mode = File.GetUnixFileMode(script);
 					
 					return result?["written"]?.GetValue<bool>() == true && mode == Executable && File.ReadAllText(script).Contains("echo two")
 						? (true,  "PASS")
 						: (false, $"FAIL  (mode after the write: {mode}; result: {result?.ToJsonString() ?? "none"})");
+				}),
+			
+			// The answer's names (#622). The record was serialized by the naming policy alone and
+			// was the one answer with backupToken, lineCount and filePath; an agent that undoes a
+			// write looks for the backup_token every other edit tool answers. The file is written
+			// twice, since a newly created one has nothing to back up and so no token; the old
+			// names must be gone, or an answer with both would pass.
+			new("file rewrite: roslyn_write_file names its answer as the other edit tools do",
+				async () => {
+					
+					await Call("roslyn_write_file", new { filePath = "names.txt", content = "one\n", createNew = true, projectPath = fx.Dir });
+					
+					var result = await Write("names.txt", "one\ntwo\n");
+					
+					return result?["backup_token"]?.GetValue<string>() is { Length: > 0 }
+						&& result["line_count"]?.GetValue<int>() == 2
+						&& result["file"]?.GetValue<string>() == "names.txt"
+						&& result["backupToken"] is null && result["lineCount"] is null && result["filePath"] is null
+						? (true,  "PASS")
+						: (false, $"FAIL  (result: {result?.ToJsonString() ?? "none"})");
 				}),
 			
 			// Restoring content must not also reset who may read or run the file.
@@ -201,7 +221,7 @@ static class FileRewriteTests
 						return Skip.SetupUnavailable("this machine may not create symbolic links");
 					
 					var written = await Write("swapped.txt", "edited\n");
-					var token   = written?["backupToken"]?.GetValue<string>();
+					var token   = written?["backup_token"]?.GetValue<string>();
 					
 					if(token is null)
 						
@@ -231,7 +251,7 @@ static class FileRewriteTests
 						return Skip.SetupUnavailable("this machine may not create symbolic links");
 					
 					var written = await Write("nested/inner.txt", "edited\n");
-					var token   = written?["backupToken"]?.GetValue<string>();
+					var token   = written?["backup_token"]?.GetValue<string>();
 					
 					if(token is null)
 						

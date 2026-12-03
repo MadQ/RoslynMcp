@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text;
+using System.Text.Json.Serialization;
 using ModelContextProtocol.Server;
 namespace RoslynMcp.Tools;
 
@@ -21,7 +22,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		"Agents should reach for this when creating a new file or when the content is so restructured that anchored edits would be fragile. " +
 		"By default (createNew: false) the file must already exist — prevents accidental path creation. " +
 		"Set createNew: true to create a new file or overwrite an existing one. " +
-		"For existing files, a crash-safe backup is taken automatically before writing; the returned backupToken " +
+		"For existing files, a crash-safe backup is taken automatically before writing; the returned backup_token " +
 		"can be passed to roslyn_local_history (action: apply) to restore (backups are branch-agnostic — verify your current branch before restoring). " +
 		"SDK-style .NET projects auto-include new .cs files via implicit glob — no .csproj edit required. " +
 		"Write is atomic: content is written to a temp file then renamed, preventing partial writes on crash. " +
@@ -190,11 +191,14 @@ internal sealed class WriteFileTool : RoslynMcpTool
 
 }
 
+// Named as the other edit tools name theirs (#622). The record was serialized by the naming
+// policy alone, which made it the one answer with backupToken, lineCount and filePath: an agent
+// that undid a write looked for the backup_token every other edit answers and found none.
 internal sealed record WriteFileResult(
 	bool    Written,
-	string  FilePath,
-	int     LineCount,
+	[property: JsonPropertyName("file")]         string  FilePath,
+	[property: JsonPropertyName("line_count")]   int     LineCount,
 	bool    Created,
-	string? BackupToken,
+	[property: JsonPropertyName("backup_token")] string? BackupToken,
 	string? Message = null
 );

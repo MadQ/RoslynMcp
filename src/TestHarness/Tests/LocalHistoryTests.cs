@@ -72,7 +72,7 @@ static class LocalHistoryTests
 		var resp       = await ctx.ReceiveAsync();
 		var content    = resp?["result"]?["content"]?[0]?["text"]?.GetValue<string>();
 		var setupData  = content is not null ? JsonNode.Parse(content) : null;
-		historyToken   = setupData?["backupToken"]?.GetValue<string>();
+		historyToken   = setupData?["backup_token"]?.GetValue<string>();
 		
 		var tests = new List<TestCase> {
 			
