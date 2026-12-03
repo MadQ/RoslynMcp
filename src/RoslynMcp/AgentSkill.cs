@@ -73,7 +73,7 @@ internal static partial class AgentSkill
 		- New lines at a place: `roslyn_insert_lines`. A new file, or a file rewritten whole: `roslyn_write_file`.
 		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and nothing is written when any edit cannot be made. A write that fails after others succeeded is reported file by file: go on from those states and their backup tokens, do not send the batch again.
 		
-		The two replace tools and a batch check the C# they leave, and an edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. `roslyn_write_file` and `roslyn_insert_lines` alone write what they are given: check new code with `roslyn_check_syntax` first, or with `roslyn_get_diagnostics` after. A write answers a `backup_token`, a batch one for each file; `roslyn_local_history` restores a file from its token.
+		The two replace tools and a batch check the C# they leave, and an edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. `roslyn_write_file` and `roslyn_insert_lines` alone write what they are given: check new code with `roslyn_check_syntax` first, or with `roslyn_get_diagnostics` after. An edit answers a backup token for each file it wrote over (a newly created file has none). `roslyn_local_history` restores a file from its token, and lists a file's snapshots when no token is at hand, as after a rename or a refactoring.
 		
 		## Before retyping code
 		
