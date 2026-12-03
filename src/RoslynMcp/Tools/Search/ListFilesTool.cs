@@ -56,14 +56,17 @@ internal sealed class ListFilesTool : RoslynMcpTool
 		foreach(var expanded in patterns)
 			matcher.AddInclude(expanded);
 		
-		string[] allRelativePaths;
+		(string Own, string Reported)[] allRelativePaths;
 		
 		try {
 			
 			// Ignored directories are never entered — unless the pattern spells one out, which is
 			// how an agent reaches bin/ or obj/ on purpose. With braces, a directory one expansion
 			// names ('{bin,src}/**') counts as named.
-			var rules = IgnoreRules.ForRoot(rootPath, logger);
+			// A solution named below the root of a set is listed alone, its paths answered from that
+			// root (#626).
+			var walkRoot = WalkRootOf(rootPath);
+			var rules    = IgnoreRules.ForRoot(walkRoot, logger);
 			
 			// Over the root of a solution set, each directory below it has ignore rules of its own (#501).
 			var set   = workspace.IsSolutionSet(projectPath) ? new SolutionSet.Listing(rootPath, logger) : null;
@@ -72,20 +75,23 @@ internal sealed class ListFilesTool : RoslynMcpTool
 			
 			// Materialize relative paths upfront — reused by close-match hint on miss.
 			allRelativePaths = WorkspaceWalker.EnumerateFiles(
-				rootPath,
+				walkRoot,
 				"*",
 				recursive,
 				(ref FileSystemEntry directory) =>
 					!IsNamed(named, WorkspaceWalker.RelativeParent(ref directory), directory.FileName)
 					&& PrunedFromWalk(rules, set, WorkspaceWalker.RelativeParent(ref directory), directory.FileName, Covers(named, WorkspaceWalker.RelativeParent(ref directory)))
 			  )
-				.Select(fullPath => Path.GetRelativePath(rootPath, fullPath))
+				.Select(fullPath => Path.GetRelativePath(walkRoot, fullPath))
 				
 				// The files of a directory that is ignored and only walked through (#543), unless
 				// the pattern names that directory, as it may name any ignored one.
 				.Where(relativePath => Path.GetDirectoryName(relativePath) is not { Length: > 0 } parent
 					|| IsNamed(named, Path.GetDirectoryName(parent.AsSpan()), Path.GetFileName(parent.AsSpan()))
 					|| !(set?.HidesFilesOf(parent) ?? rules.HidesFilesOf(parent)))
+				
+				// The pattern may be written from either directory; the answer is from the root.
+				.Select(relativePath => (Own: relativePath, Reported: walkRoot == rootPath ? relativePath : Path.GetRelativePath(rootPath, Path.Combine(walkRoot, relativePath))))
 				.ToArray()
 			;
 		}
@@ -94,13 +100,14 @@ internal sealed class ListFilesTool : RoslynMcpTool
 		}
 		
 		var allResults = allRelativePaths
-			.Where(relativePath => matcher.Match(relativePath.Replace('\\', '/')).HasMatches)
+			.Where(paths => matcher.Match(paths.Own.Replace('\\', '/')).HasMatches || paths.Reported != paths.Own && matcher.Match(paths.Reported.Replace('\\', '/')).HasMatches)
+			.Select(paths => paths.Reported)
 			.ToArray()
 		;
 		
 		if(allResults.Length == 0) {
 			
-			var closeMatches = BuildCloseMatches(allRelativePaths, patterns);
+			var closeMatches = BuildCloseMatches([..allRelativePaths.Select(paths => paths.Reported)], patterns);
 			
 			return scope.Outcome("no files matched", new ListFilesEmptyResult([], 0, closeMatches) { Caution = AdhocCaution(projectPath) });
 		}

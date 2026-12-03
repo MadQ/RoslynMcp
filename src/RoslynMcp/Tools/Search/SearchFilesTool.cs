@@ -240,11 +240,14 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			
 			// Every other file roslyn_list_files would list (#327), in the same walk with the same
 			// ignored directories. A .cs file the workspace tracks was searched above.
-			var rules = IgnoreRules.ForRoot(rootPath, logger);
-			var set   = overSet ? new SolutionSet.Listing(rootPath, logger) : null;
+			// A solution named below the root of a set is searched alone, its paths answered from
+			// that root (#626).
+			var walkRoot = WalkRootOf(rootPath);
+			var rules    = IgnoreRules.ForRoot(walkRoot, logger);
+			var set      = overSet ? new SolutionSet.Listing(rootPath, logger) : null;
 			
 			var files = WorkspaceWalker.EnumerateFiles(
-				rootPath,
+				walkRoot,
 				"*",
 				recursive: true,
 				(ref FileSystemEntry directory) => set?.IsPruned(WorkspaceWalker.RelativeParent(ref directory), directory.FileName)
@@ -265,7 +268,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 					continue;
 				}
 				
-				var relative = Path.GetRelativePath(rootPath, fullPath);
+				var relative = Path.GetRelativePath(walkRoot, fullPath);
+				var reported = Path.GetRelativePath(rootPath, fullPath);
 				var before   = matches.Count;
 				
 				// The files of a directory that is ignored and only walked through (#543).
@@ -306,7 +310,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						var text = await tracked.GetTextAsync(cancellationToken);
 						
 						foreach(var line in text.Lines)
-							AddHit(text.ToString(line.Span), relative, line.LineNumber + 1, disk: false);
+							AddHit(text.ToString(line.Span), reported, line.LineNumber + 1, disk: false);
 						
 						continue;
 					}
@@ -324,7 +328,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						if((reader.LineNumber & 0xFFF) == 0)
 							cancellationToken.ThrowIfCancellationRequested();
 						
-						AddHit(line, relative, reader.LineNumber, disk: true);
+						AddHit(line, reported, reader.LineNumber, disk: true);
 						
 						// Every hit is held until the last page is asked for, and a file on disk
 						// has no size the workspace would have refused: a common word in a log of

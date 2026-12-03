@@ -667,6 +667,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				(rootPath, boundary) = set;
 				
+				// The root is walked whole: no workspace's own root from an earlier lookup of the call (#626).
+				if(CallLanding.Current is { } landing)
+					landing.WorkspaceRoot = null;
+				
 				return true;
 			}
 			
@@ -823,6 +827,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				activeScope.Value?.NoteUnwatched();
 				
 				rootPath = set.Root;
+				
+				// The root is walked whole: no workspace's own root from an earlier lookup of the call (#626).
+				if(CallLanding.Current is { } landing)
+					landing.WorkspaceRoot = null;
 				
 				return true;
 			}
@@ -995,7 +1003,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			return new("workspace unavailable", message, kind);
 		}
 		
-		var requested = WorkspaceBinding.Create(requestedRoot, requestedIsMSBuild, requestedCsproj);
+		// A binding names the workspace by its own root, never by the root of a set above it that
+		// its paths are reported from (#626): every solution of the set would be one workspace.
+		var requested = WorkspaceBinding.Create(WalkRootOf(requestedRoot), requestedIsMSBuild, requestedCsproj);
 		
 		return binding.Matches(requested)
 			? null
@@ -1567,7 +1577,14 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			var solution = ResolveWithRetry("TryResolveProjectArg", () => workspace.GetSolution(defaultPath));
 			var rootPath = workspace.GetRootPath(defaultPath);
-			var owner    = FindOwningProject(solution, filePath, rootPath, out var candidates);
+			
+			// A path relative to the solution's own directory first, where paths are reported from
+			// the root of a set above it (#626), and then relative to that root.
+			var ownRoot  = WalkRootOf(rootPath);
+			var owner    = FindOwningProject(solution, filePath, ownRoot, out var candidates);
+			
+			if(owner is null && candidates.Length == 0 && !ReferenceEquals(ownRoot, rootPath))
+				owner = FindOwningProject(solution, filePath, rootPath, out candidates);
 			
 			if(candidates.Length > 0) {
 				
@@ -2002,7 +2019,22 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	}
 	
 	/// <summary>
-	///     Resolves a relative file path to a full path. Tries <paramref name="rootPath"/> first;
+	///     The directory a walk below <paramref name="rootPath"/> covers: the workspace's own root
+	///     where the call reports its paths from the root of a solution set above it (#626), since
+	///     a listing, a search or a lookup by a path's ending that named a solution covers that
+	///     solution and not every repository beside it; else <paramref name="rootPath"/> itself.
+	/// </summary>
+	protected static string WalkRootOf(string rootPath)
+		=> CallLanding.Current?.WorkspaceRoot is { } own
+			&& !SecurityBoundary.PathComparer.Equals(own, rootPath)
+			&& SecurityBoundary.StartsWithPath(own, Path.TrimEndingDirectorySeparator(rootPath))
+			? own
+			: rootPath
+	;
+	
+	/// <summary>
+	///     Resolves a relative file path to a full path. Tries the workspace's own root where the
+	///     call reports from a solution set's (<see cref="WalkRootOf"/>), then <paramref name="rootPath"/>;
 	///     if the file isn't found there, walks subdirectories looking for a suffix match — skipping
 	///     ignored directories (see <see cref="IgnoreRules.IsPrunedFromListing"/>) unless the path
 	///     names one. Returns null if the file can't be found, and then says in
@@ -2037,19 +2069,31 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var normalized = NormalizePath(filePath);
 			var direct     = Path.GetFullPath(Path.Combine(rootPath, normalized));
 			
+			// A workspace below the root of a solution set reports its paths from that root (#626),
+			// and a path given relative to the workspace's own directory still names its file: that
+			// directory is tried first, and the walk below stays inside it, where the set's root
+			// would find the same relative path in every repository under it.
+			var walkRoot   = WalkRootOf(rootPath);
+			var own        = SecurityBoundary.PathComparer.Equals(walkRoot, rootPath) ? null : walkRoot;
+			
+			if(own is not null && Path.GetFullPath(Path.Combine(own, normalized)) is var ownDirect && boundary.IsPathAllowed(ownDirect) && File.Exists(ownDirect))
+				
+				return ownDirect;
+			
 			// A path the boundary refuses is refused, whether a file is there or not (behind a link
 			// whose target cannot be read, none is seen). The lookup below is for a path that names
 			// no file under the root, and would answer a refused one with another file of the same
 			// name: a read through a link that leads out served whatever file of that name lay
-			// inside, and an edit wrote it (#574).
-			if(!boundary.IsPathAllowed(direct)) {
+			// inside, and an edit wrote it (#574). Against the root of a set, a path that names no
+			// file there is a path relative to the workspace's own directory, and is looked for in it.
+			if(!boundary.IsPathAllowed(direct) && (own is null || File.Exists(direct) || Directory.Exists(Path.GetDirectoryName(direct)))) {
 				
 				failure = OutsideWorkspaceError(filePath, direct, boundary);
 				
 				return null;
 			}
 			
-			if(File.Exists(direct))
+			if(boundary.IsPathAllowed(direct) && File.Exists(direct))
 				
 				return direct;
 			
@@ -2074,14 +2118,14 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// The files the path ends. Two make it ambiguous; a few more are kept to name them.
 			var suffixHits = new List<string>();
 			
-			var     rules     = IgnoreRules.ForRoot(rootPath, logger);
+			var     rules     = IgnoreRules.ForRoot(walkRoot, logger);
 			var     named     = NamedDirectories(normalized, anchorLeadingSegments: false);
 			
 			// Over the root of a solution set, as a listing of it prunes (#501).
-			var     set       = workspace.IsSolutionSet(rootPath) ? new SolutionSet.Listing(rootPath, logger) : null;
+			var     set       = workspace.IsSolutionSet(walkRoot) ? new SolutionSet.Listing(walkRoot, logger) : null;
 			
 			var candidates = WorkspaceWalker.EnumerateFiles(
-				rootPath,
+				walkRoot,
 				fileName,
 				recursive: true,
 				(ref FileSystemEntry directory) =>
@@ -2101,7 +2145,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 					
 					// The files of a directory that is ignored and only walked through (#543),
 					// unless the path names that directory.
-					if(Path.GetDirectoryName(Path.GetRelativePath(rootPath, candidate)) is { Length: > 0 } parent
+					if(Path.GetDirectoryName(Path.GetRelativePath(walkRoot, candidate)) is { Length: > 0 } parent
 						&& !named.Contains(Path.GetDirectoryName(parent.AsSpan()), Path.GetFileName(parent.AsSpan()))
 						&& (set?.HidesFilesOf(parent) ?? rules.HidesFilesOf(parent)))
 						continue;
@@ -2309,6 +2353,15 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var normalized = NormalizePath(filePath);
 			var candidate  = Path.GetFullPath(Path.Combine(rootPath, normalized));
 			
+			// Where paths are reported from the root of a set above the workspace (#626), a path
+			// relative to the workspace's own directory places the file there: where that directory
+			// has the file's folder, or where the root's reading of the path lies outside the
+			// workspace. A path from the set's root is taken as such otherwise.
+			if(WalkRootOf(rootPath) is var own && !ReferenceEquals(own, rootPath)
+				&& Path.GetFullPath(Path.Combine(own, normalized)) is var inOwn
+				&& (Directory.Exists(Path.GetDirectoryName(inOwn)) || !boundary.IsPathAllowed(candidate)))
+				candidate = inOwn;
+			
 			// Under-root guard — prevent path traversal (e.g. ../../etc/passwd).
 			if(!boundary.IsPathAllowed(candidate)) {
 				
@@ -2351,13 +2404,20 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		var fromRoot = ExactPath(rootPath, normalized);
 		
+		// Where paths are reported from the root of a set above the workspace (#626), a path given
+		// relative to the workspace's own directory names its file exactly too, and is what the
+		// boundary rule below is asked of: the same path from the set's root lies outside the
+		// workspace, and would be refused for every file of it.
+		var fromOwn  = WalkRootOf(rootPath) is var own && !ReferenceEquals(own, rootPath) ? ExactPath(own, normalized) : null;
+		var anchored = fromOwn ?? fromRoot;
+		
 		// A path the boundary refuses names the document at that very path and no other (#575):
 		// one the workspace holds there (a link out of the root that it loaded) is what the path
 		// names, and one whose path only ends the same way is another file, which every tool that
 		// takes a C# file by its path answered with.
-		if(fromRoot is not null && RefusedBy(projectPath, fromRoot))
+		if(anchored is not null && RefusedBy(projectPath, anchored))
 			
-			return TreeAt(compilation, fromRoot);
+			return TreeAt(compilation, anchored);
 		
 		SyntaxTree?       first = null;
 		List<SyntaxTree>? more  = null;
@@ -2366,7 +2426,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			// An exact name follows the platform's case rules: on Linux, program.cs and Program.cs are two
 			// files. Suffix matching below stays lenient, so a case clash there is reported as ambiguous.
-			if(fromRoot is not null && SecurityBoundary.PathComparer.Equals(tree.FilePath, fromRoot))
+			if(fromRoot is not null && SecurityBoundary.PathComparer.Equals(tree.FilePath, fromRoot)
+			   || fromOwn is not null && SecurityBoundary.PathComparer.Equals(tree.FilePath, fromOwn))
 				
 				return tree;
 			

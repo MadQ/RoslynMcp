@@ -327,8 +327,8 @@ static class SolutionSetTests
 				var picked  = await Call("roslyn_find_references", new { symbolName = "Lib.Twin", projectPath = libTwin?["solution"]?.GetValue<string>() ?? "" });
 				
 				if(libTwin is null || Slashed(libTwin["solution"]?.GetValue<string>()) != "Beta/src/Beta.slnx" || picked?["error"] is not null
-					// Relative to Beta's directory: the call named that solution.
-					|| !FilesOf(picked, "declarations").SequenceEqual(["Lib/Twin.cs"])
+					// Relative to the set's root, though the call named Beta's solution (#626).
+					|| !FilesOf(picked, "declarations").SequenceEqual(["Beta/src/Lib/Twin.cs"])
 					|| two?["candidates"]?.AsArray().Any(candidate => candidate?["solution"] is null) != false)
 					
 					return Verdict(false, $"expected each Twin candidate with its solution, and Lib.Twin picked through Beta's; got {two?.ToJsonString() ?? "null"} / {picked?.ToJsonString() ?? "null"}", sw);
@@ -369,6 +369,41 @@ static class SolutionSetTests
 				return Verdict(code?["error"] is null && text?["error"] is null && onDisk && inWorkspace?["total_matches"]?.GetValue<int>() == 1
 					&& loose?["error"] is null && File.Exists(fx.PathOf("Loose/Gen.cs")) && drift?["reload_pending"]?.GetValue<bool>() != true,
 					$"expected both edits on disk, the new text in Alpha's workspace, and a loose file written with no reload flagged; got {code?.ToJsonString() ?? "null"} / {text?.ToJsonString() ?? "null"} / on disk {onDisk} / workspace {inWorkspace?.ToJsonString() ?? "null"} / loose {loose?.ToJsonString() ?? "null"} / drift {drift?.ToJsonString() ?? "null"}", sw);
+			}),
+			
+			// #626. A call that names a solution of the set answers its paths from the set's root, as
+			// one that landed there by itself does: an agent that mixes the two kinds of answer must
+			// not have to know which base each one used. A path is still taken relative to the
+			// solution's own directory as well as to the root, and a listing or a search of files
+			// that named the solution stays inside its directory: the root as the base of the walk
+			// would cover every repository beside it, and find 'App/Greeter.cs' wherever it is.
+			new("solution set: a solution named outright answers paths from the set's root and still lists and searches only itself", async () => {
+				
+				var sw       = Stopwatch.StartNew();
+				var listed   = await Call("roslyn_list_files", new { pattern = "App/*.cs", projectPath = "Alpha/Alpha.slnx" });
+				var fromRoot = await Call("roslyn_list_files", new { pattern = "Alpha/App/*.cs", projectPath = "Alpha/Alpha.slnx" });
+				var all      = await Call("roslyn_list_files", new { pattern = "**/*.cs", projectPath = "Alpha/Alpha.slnx" });
+				var found    = await Call("roslyn_search_files", new { pattern = "Greet", filePattern = "*", projectPath = "Alpha/Alpha.slnx" });
+				var own      = await Call("roslyn_read_file", new { filePath = "App/Greeter.cs", projectPath = "Alpha/Alpha.slnx" });
+				var rooted   = await Call("roslyn_read_file", new { filePath = "Alpha/App/Greeter.cs", projectPath = "Alpha/Alpha.slnx" });
+				var outline  = await Call("roslyn_get_file_outline", new { filePath = "App/Greeter.cs", projectPath = "Alpha/Alpha.slnx" });
+				
+				// A new file has no path to look up: one relative to the solution is put in the
+				// solution's directory, and answered from the root. Not a source file, so no reload.
+				var created  = await Call("roslyn_write_file", new { filePath = "App/notes626.txt", content = "made\n", createNew = true, projectPath = "Alpha/Alpha.slnx" });
+				
+				static string[] Listed(JsonNode? answer) => [..(answer?["files"]?.AsArray() ?? []).Select(file => Slashed(file?.GetValue<string>()))];
+				
+				var hits = FilesOf(found, "files");
+				
+				return Verdict(
+					Listed(listed).SequenceEqual(["Alpha/App/Greeter.cs"]) && Listed(fromRoot).SequenceEqual(["Alpha/App/Greeter.cs"])
+					&& Listed(all).Contains("Alpha/App/Greeter.cs") && Listed(all).All(file => file.StartsWith("Alpha/", StringComparison.Ordinal))
+					&& hits.Contains("Alpha/App/Greeter.cs") && hits.All(file => file.StartsWith("Alpha/", StringComparison.Ordinal))
+					&& Slashed(own?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs" && Slashed(rooted?["file"]?.GetValue<string>()) == "Alpha/App/Greeter.cs"
+					&& outline?["error"] is null
+					&& File.Exists(fx.PathOf("Alpha/App/notes626.txt")) && Slashed(created?["file"]?.GetValue<string>()) == "Alpha/App/notes626.txt",
+					$"expected root-relative paths from Alpha only, Greeter.cs read by either path, and the new file in Alpha/App; created {created?.ToJsonString() ?? "null"}; got {listed?.ToJsonString() ?? "null"} / {fromRoot?.ToJsonString() ?? "null"} / {all?.ToJsonString() ?? "null"} / {found?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {rooted?.ToJsonString() ?? "null"} / {outline?.ToJsonString() ?? "null"}", sw);
 			}),
 			
 			// Loading stays lazy to the end: Gamma was listed, searched and counted among the

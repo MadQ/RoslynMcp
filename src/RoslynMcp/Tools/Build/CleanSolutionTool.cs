@@ -49,7 +49,7 @@ int exitCode;
 
 try {
 // -tl:off: disable terminal logger for predictable plain-text output.
-		(output, _, exitCode) = await DotnetRunner.RunAsync(["clean", target, "/nologo", "/v:quiet", "-tl:off", ..settings.Arguments(settings.Configuration)], rootPath, scope.Record, cancellationToken)
+		(output, _, exitCode) = await DotnetRunner.RunAsync(["clean", target, "/nologo", "/v:quiet", "-tl:off", ..settings.Arguments(settings.Configuration)], WalkRootOf(rootPath), scope.Record, cancellationToken)
 		;
 }
 catch(OperationCanceledException) {

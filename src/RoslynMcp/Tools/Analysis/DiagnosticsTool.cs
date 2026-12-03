@@ -358,7 +358,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		
 		if(changedOnly) {
 			
-			var (changed, problem) = await LoadErrors.ChangedFilesAsync(rootPath, cancellationToken);
+			var (changed, problem) = await LoadErrors.ChangedFilesAsync(WalkRootOf(rootPath), cancellationToken);
 			
 			caution = problem;
 			

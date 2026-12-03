@@ -530,6 +530,27 @@ internal sealed partial class WorkspaceManager
 		}
 	}
 	
+	/// <summary>
+	///     The root of the session's solution set when <paramref name="workspaceRoot"/> lies below it,
+	///     else <see langword="null"/> (#626): a workspace there answers its paths from that root,
+	///     however the call reached it, so that two answers never use two bases.
+	/// </summary>
+	public string? SolutionSetRootAbove(string workspaceRoot)
+	{
+		if(SolutionSetRoot is not { } root)
+			
+			return null;
+		
+		var own = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+		
+		return own.Length > root.Length
+			&& own[root.Length] is var next && (next == Path.DirectorySeparatorChar || next == Path.AltDirectorySeparatorChar)
+			&& SecurityBoundary.StartsWithPath(own, root)
+			? root
+			: null
+		;
+	}
+	
 	bool IsSolutionSetRoot(string fullPath)
 		=> SolutionSetRoot is { } root && SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(fullPath), root)
 	;

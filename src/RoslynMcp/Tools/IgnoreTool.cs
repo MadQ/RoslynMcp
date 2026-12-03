@@ -72,6 +72,11 @@ internal sealed class IgnoreTool : RoslynMcpTool
 		
 		var isSet = workspace.SolutionSetContext(projectPath) is not null;
 		
+		// The rules and the config file are the workspace's own, and so are the paths the answer
+		// names: an entry is relative to the file it is written in, not to the root of a set above
+		// the workspace that other answers report from (#626).
+		rootPath = WalkRootOf(rootPath);
+		
 		object result = action?.Trim().ToLowerInvariant() switch {
 			
 			"list" when string.IsNullOrWhiteSpace(path) => ListRules(rootPath, isSet),

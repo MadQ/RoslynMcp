@@ -100,7 +100,7 @@ internal sealed class BuildTool : RoslynMcpTool
 				
 				return result;
 			
-			var (changed, caution) = await LoadErrors.ChangedFilesAsync(rootPath, cancellationToken);
+			var (changed, caution) = await LoadErrors.ChangedFilesAsync(WalkRootOf(rootPath), cancellationToken);
 			
 			if(changed is null)
 				
@@ -371,7 +371,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			foreach(var target in buildTargets) {
 				
-				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings), rootPath, scope, cancellationToken);
+				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings), WalkRootOf(rootPath), scope, cancellationToken);
 				
 				output  += text;
 				elapsed += took;

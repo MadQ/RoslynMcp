@@ -91,7 +91,11 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 			if(absolutePath is null) {
 				
 				try {
-					absolutePath = Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, NormalizePath(filePath)));
+					// Placed as a new file would be, which reads a path relative to the workspace's own
+					// directory where paths are reported from the root of a set above it (#626).
+					absolutePath = TryResolveTargetPath(filePath, rootPath, boundary, out var target, out _)
+						? target
+						: Path.GetFullPath(Path.IsPathRooted(filePath) ? filePath : Path.Combine(rootPath, NormalizePath(filePath)));
 				}
 				catch(Exception ex) when(ex is ArgumentException or NotSupportedException) {
 					
@@ -148,7 +152,7 @@ internal sealed class LocalHistoryTool : RoslynMcpTool
 			
 			return rootError;
 		
-		var currentBranch = backups.GetCurrentBranch(rootDir);
+		var currentBranch = backups.GetCurrentBranch(WalkRootOf(rootDir));
 		
 		var items = all.Select(e => new LocalHistoryEntry(
 			Token:           e.Token,
