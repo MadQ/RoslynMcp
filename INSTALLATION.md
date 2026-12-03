@@ -541,7 +541,7 @@ It writes `.claude/skills/roslynmcp/SKILL.md` in the repository. Commit it, and 
 - **Per project, and asked for.** Enter at the prompt is no. There is no user-level skill: it would name the tools in sessions that have no RoslynMcp server.
 - **Kept current.** A later `setup-project` replaces a file it wrote with that version's text, without asking. The last line of the file holds a revision and a hash of the text above it, which is how the command knows the file is still its own. A file written by a later version than the one installed is left as it is, so contributors on different versions do not rewrite it in turn.
 - **Yours once edited.** A file edited by hand is never overwritten; the command says so. Delete it and rerun to get the shipped text back.
-- **Where `.claude/` is ignored by git**, the file stays local to the checkout; un-ignore `.claude/skills/` to share it.
+- **Where `.claude/` is ignored by git**, the file stays local to the checkout. To share it, the ignore rule has to let git into the directory: a negation below an ignored directory does nothing, so replace `.claude/` in `.gitignore` with `.claude/*` followed by `!.claude/skills/`.
 
 ### Project-local server settings
 

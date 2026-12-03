@@ -79,7 +79,7 @@ internal static partial class AgentSkill
 		
 		Each is a preview that answers a diff and a token, then an apply that takes the token:
 		
-		- Rename: `roslyn_preview_rename`, then `roslyn_apply_rename`. Every reference is updated.
+		- Rename: `roslyn_preview_rename`, then `roslyn_apply_rename`. Every reference in the loaded solution is updated; a `_caution` on the preview names other solutions that hold the symbol's project, which the rename does not reach.
 		- Move a type to its own file, extract a method, introduce a local, invert an `if`: `roslyn_list_refactorings` at the place, `roslyn_preview_refactoring` for one action at the same place, `roslyn_apply_refactoring`.
 		- A fix for a diagnostic: `roslyn_preview_code_fix`, then `roslyn_apply_code_fix`.
 		- A new parameter with callers kept working: `roslyn_change_signature`, then `roslyn_apply_signature_change`.
