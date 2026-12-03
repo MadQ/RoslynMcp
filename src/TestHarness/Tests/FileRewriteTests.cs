@@ -116,17 +116,19 @@ static class FileRewriteTests
 			// was the one answer with backupToken, lineCount and filePath; an agent that undoes a
 			// write looks for the backup_token every other edit tool answers. The file is written
 			// twice, since a newly created one has nothing to back up and so no token; the old
-			// names must be gone, or an answer with both would pass.
+			// names must be gone, or an answer with both would pass. And `file` is what it is in
+			// the other tools' answers, the path from the workspace root: the second write names
+			// the file by the end of its path alone, and the answer must still say where it is.
 			new("file rewrite: roslyn_write_file names its answer as the other edit tools do",
 				async () => {
 					
-					await Call("roslyn_write_file", new { filePath = "names.txt", content = "one\n", createNew = true, projectPath = fx.Dir });
+					await Call("roslyn_write_file", new { filePath = "answers/names.txt", content = "one\n", createNew = true, projectPath = fx.Dir });
 					
 					var result = await Write("names.txt", "one\ntwo\n");
 					
 					return result?["backup_token"]?.GetValue<string>() is { Length: > 0 }
 						&& result["line_count"]?.GetValue<int>() == 2
-						&& result["file"]?.GetValue<string>() == "names.txt"
+						&& result["file"]?.GetValue<string>().Replace('\\', '/') == "answers/names.txt"
 						&& result["backupToken"] is null && result["lineCount"] is null && result["filePath"] is null
 						? (true,  "PASS")
 						: (false, $"FAIL  (result: {result?.ToJsonString() ?? "none"})");

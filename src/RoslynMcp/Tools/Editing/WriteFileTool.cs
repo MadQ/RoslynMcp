@@ -92,6 +92,11 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		var isNewFile = existingContent is null;
 		
+		// The file as the other tools name one: relative to the workspace root. The argument may be
+		// the end of a path or a full one, and an answer that only echoed it did not say which
+		// file was written (#622).
+		var relative = Path.GetRelativePath(rootPath, fullPath);
+		
 		// Detect line ending style from existing file; a new file is UTF-8 without a byte order mark.
 		var hasCrlf        = existingContent?.Contains("\r\n") ?? true; // CRLF default for new files on Windows
 		var normalizedContent = NormalizeContentLineEndings(content, hasCrlf);
@@ -108,7 +113,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			return scope.Outcome("dry run", new WriteFileResult(
 				Written:      false,
-				FilePath:     filePath,
+				FilePath:     relative,
 				LineCount:    lineCount,
 				Created:      isNewFile,
 				BackupToken:  null,
@@ -154,7 +159,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		return scope.Outcome($"{lineCount} line(s) written", new WriteFileResult(
 			Written:     true,
-			FilePath:    filePath,
+			FilePath:    relative,
 			LineCount:   lineCount,
 			Created:     isNewFile,
 			BackupToken: preToken
