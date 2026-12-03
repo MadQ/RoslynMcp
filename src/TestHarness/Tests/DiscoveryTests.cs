@@ -168,6 +168,33 @@ static class DiscoveryTests
 				}),
 			
 
+			// The skill setup-project writes for Claude Code (#619) is a second text that names
+			// tools, and one that sits in other people's repositories: a tool it names that the
+			// server does not list sends an agent to a tool that is not there. Read from the
+			// server assembly, where the text lives, and compared with tools/list as above. The
+			// parameters it names in passing are not checked; only names can be.
+			new("the Claude Code skill names only tools the server has, and the ones each of its workflows needs",
+				async () => {
+					
+					var skill = (string) ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!
+						.GetProperty("Text", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+					
+					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/list", @params = new { } });
+					
+					var listed = (await ctx.ReceiveAsync())?["result"]?["tools"]?.AsArray()
+						.Select(tool => tool?["name"]?.GetValue<string>())
+						.ToHashSet() ?? [];
+					
+					// "roslyn_*" in the prose is the family, not a tool: the pattern takes names only.
+					var named   = System.Text.RegularExpressions.Regex.Matches(skill, "roslyn_[a-z]+(_[a-z]+)*").Select(m => m.Value).Distinct().ToArray();
+					var unknown = named.Where(name => !listed.Contains(name)).ToArray();
+					var missing = new[] { "roslyn_multi_edit", "roslyn_apply_rename", "roslyn_apply_refactoring", "roslyn_get_diagnostics", "roslyn_check_drift", "roslyn_reload" }.Except(named).ToArray();
+					
+					return unknown.Length == 0 && missing.Length == 0
+						? (true, $"{named.Length} tools named")
+						: (false, $"not listed: [{string.Join(", ", unknown)}]; not named: [{string.Join(", ", missing)}]");
+				}),
+			
 			new("roslyn_get_usings: extract using directives from Program.cs",
 				() => ctx.RunTestAsync(
 					"roslyn_get_usings",

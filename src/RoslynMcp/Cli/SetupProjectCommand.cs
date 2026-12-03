@@ -9,7 +9,8 @@ namespace RoslynMcp.Cli;
 ///     where Copilot CLI loads hook files from, enabling tool guidance for .cs file operations, and (opt-in) a
 ///     <c>.madq_roslynmcp.json</c> server config holding commit-worthy server settings
 ///     (<c>elicit</c>, <c>workspace</c>, <c>vsVersion</c>, <c>codeActions</c>) that the server folds in where no
-///     CLI arg or env var was given — see <see cref="ProjectConfig"/>.
+///     CLI arg or env var was given — see <see cref="ProjectConfig"/>. And (opt-in) the skill for
+///     Claude Code, <c>.claude/skills/roslynmcp/SKILL.md</c> — see <see cref="AgentSkill"/>.
 /// </summary>
 internal class SetupProjectCommand : CliCommand
 {
@@ -63,6 +64,7 @@ internal class SetupProjectCommand : CliCommand
 			Console.WriteLine($"  ✓ {retired} {Path.GetRelativePath(Environment.CurrentDirectory, legacyFile)}: Copilot CLI reads hook files from .github/hooks/ only.");
 		
 		var wroteConfig = ConfigureServerConfig(repoRoot);
+		var hasSkill    = ConfigureSkill(repoRoot);
 		
 		Console.WriteLine();
 		Console.WriteLine(wroteConfig
@@ -70,6 +72,9 @@ internal class SetupProjectCommand : CliCommand
 			: "  Commit .github/hooks/roslynmcp.json so all project contributors benefit.");
 		Console.WriteLine("  The hook guides agents to prefer roslyn_* tools for .cs files —");
 		Console.WriteLine("  no file operations are blocked.");
+		
+		if(hasSkill)
+			Console.WriteLine("  Commit " + AgentSkill.RelativePath.Replace('\\', '/') + " too: Claude Code lists a project's skills in every session there.");
 		
 		if(wroteConfig) {
 			
@@ -483,6 +488,85 @@ internal class SetupProjectCommand : CliCommand
 			Console.WriteLine($"      Backup: {Path.GetRelativePath(Environment.CurrentDirectory, backupPath)}");
 		
 		return true;
+	}
+	
+	// What a run did to the skill file.
+	enum SkillFileOutcome { Created, Updated, Unchanged, LeftEdited }
+	
+	// The skill for Claude Code (#619). A repository that has the file is kept current without a
+	// question; one that has none is asked, and Enter is no, so a rerun with every answer left as
+	// it is still changes nothing. Returns whether the repository has the file after the run.
+	static bool ConfigureSkill(string repoRoot)
+	{
+		var skillFile = Path.Combine(repoRoot, AgentSkill.RelativePath);
+		var relative  = Path.GetRelativePath(Environment.CurrentDirectory, skillFile);
+		
+		if(!File.Exists(skillFile)) {
+			
+			Console.WriteLine();
+			Console.WriteLine("  Claude Code loads most MCP tools by name only, so an agent does not see when one");
+			Console.WriteLine("  roslyn_* tool is the better choice than another. A skill tells it: one line that");
+			Console.WriteLine("  is always listed, and a page on how the tools work together that loads on demand.");
+			Console.Write($"  Write the skill to {AgentSkill.RelativePath.Replace('\\', '/')}? [y/N]: ");
+			
+			if(!YesNo(Console.ReadLine(), current: false))
+				return false;
+		}
+		
+		SkillFileOutcome outcome;
+		
+		try {
+			
+			outcome = InstallSkill(skillFile);
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			
+			Console.WriteLine();
+			Console.WriteLine($"  ⚠ Could not write the skill to {relative} ({ex.Message})");
+			
+			return File.Exists(skillFile);
+		}
+		
+		Console.WriteLine();
+		Console.WriteLine(outcome switch {
+			
+			SkillFileOutcome.Created    => $"  ✓ Wrote Claude Code skill: {relative}",
+			SkillFileOutcome.Updated    => $"  ✓ Updated Claude Code skill to this version's text: {relative}",
+			SkillFileOutcome.LeftEdited => $"  ✓ Claude Code skill was edited by hand and is left as it is: {relative}",
+			_                           => $"  ✓ Claude Code skill is up to date: {relative}",
+		});
+		
+		if(outcome == SkillFileOutcome.LeftEdited)
+			Console.WriteLine("      Delete the file and rerun to get this version's text.");
+		
+		return true;
+	}
+	
+	/// <summary>
+	///     Writes the skill file, or leaves it, and says which. The file is committed, so the rule
+	///     of the hook file holds (#505): one that already says what the run would write is not
+	///     written again, whatever its line endings. One that somebody edited is theirs and is
+	///     never overwritten; one an earlier version wrote and nobody touched is replaced without
+	///     a backup, since the text it held is that version's own (<see cref="AgentSkill.StateOf"/>).
+	/// </summary>
+	static SkillFileOutcome InstallSkill(string skillFile)
+	{
+		var exists = File.Exists(skillFile);
+		
+		if(exists) {
+			
+			switch(AgentSkill.StateOf(FileReader.ReadAllText(skillFile, FileReader.ConfigLimit))) {
+				
+				case AgentSkill.FileState.Current: return SkillFileOutcome.Unchanged;
+				case AgentSkill.FileState.Edited:  return SkillFileOutcome.LeftEdited;
+			}
+		}
+		else
+			Directory.CreateDirectory(Path.GetDirectoryName(skillFile)!);
+		
+		FileWriter.ReplaceAtomic(skillFile, FileWriter.Utf8NoBom.GetBytes(AgentSkill.Text), AtomicReplace.FollowLink);
+		
+		return exists ? SkillFileOutcome.Updated : SkillFileOutcome.Created;
 	}
 	
 	// A yes/no answer: Enter (or anything unrecognized) keeps the current value.

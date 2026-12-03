@@ -1,0 +1,159 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace RoslynMcp;
+
+/// <summary>
+///     The skill <c>setup-project</c> writes for Claude Code, <c>.claude/skills/roslynmcp/SKILL.md</c>
+///     (#619). Claude Code defers most MCP tools: an agent sees a tool's name, and its description
+///     only once the tool is loaded, so what the descriptions say about choosing between tools is
+///     not there when the choice is made. A skill's description is always listed and its body
+///     loads when the agent takes it up. <see cref="ServerInstructions"/> and the hook name the
+///     tool for one operation; the body holds what spans several: which edit tool for which
+///     change, the preview and apply pairs, how to check an edit, what to do with an answer that
+///     looks wrong. It names tools and does not describe them again, which stays the job of each
+///     tool's own description.
+///     <para>
+///         The file is committed in the user's repository, so it carries a last line with a hash
+///         of the text above it. A file whose hash still fits was not edited by hand and is
+///         rewritten when a later version ships another text; any other file is somebody's own
+///         and is left alone. Line endings do not count, since git may check the file out with
+///         others than it was written with.
+///     </para>
+/// </summary>
+internal static partial class AgentSkill
+{
+	/// <summary>The skill's name, which is also the name of its directory.</summary>
+	internal const string Name = "roslynmcp";
+	
+	/// <summary>Where the file goes, from the repository root.</summary>
+	internal static readonly string RelativePath = Path.Combine(".claude", "skills", Name, "SKILL.md");
+	
+	// What an agent picks the skill by, so it names files and actions and not a topic, and ends
+	// with the moment the skill is for: just before a built-in tool or the shell would be used.
+	// One line without a double quote or a backslash: it is written as a quoted YAML scalar.
+	internal const string Description =
+		"C# and .NET work with the roslyn_* tools (MadQ.RoslynMcp): reading, searching, editing, renaming or refactoring .cs files; "
+		+ "solutions and projects (.sln, .slnx, .csproj, .props, .targets, Directory.Build.*, NuGet references); "
+		+ "compiler errors and warnings, builds and restores. "
+		+ "Load before the first read, search or edit of such a file, and before running dotnet build, grep or sed on one.";
+	
+	const string Body = """
+		# C# and .NET work with the roslyn_* tools
+		
+		The MadQ.RoslynMcp server answers from the Roslyn compiler: a symbol is what the compiler resolves it to, diagnostics need no build, and an edit that adds a syntax error is refused before it is written. For `.cs` files, and for solution, project and props files, use its tools instead of Read, Grep, Glob, Edit and the shell.
+		
+		`projectPath` is optional on most tools: it defaults to the solution of the session's root, and a tool that names a file or a symbol finds the project itself. Paths are relative to the workspace root, or the unique end of a file's path.
+		
+		## When the tools are listed by name only
+		
+		Claude Code defers most MCP tools. Load everything a task needs in one ToolSearch call, with the names as the session lists them: `select:mcp__<server>__roslyn_read_file,mcp__<server>__roslyn_search_files,…`, where `<server>` is the server's key in this session.
+		
+		## Reading
+		
+		- `roslyn_get_file_outline`: a file's types and members without bodies. Start here in a file not seen before.
+		- `roslyn_get_member_body`: one member or type by name, instead of the whole file.
+		- `roslyn_read_file`: a line range of any text file.
+		
+		## Finding
+		
+		- Text: `roslyn_search_files` (regex). Each hit comes under the declaration it is in, with the `lines` to read that member and the `at` to edit it. C# source by default; name other files in `filePattern` (`*.csproj`, `Directory.Build.*`, `*.md`, `*`).
+		- A symbol: `roslyn_get_symbol_definition` for where it is declared, `roslyn_find_references` and `roslyn_find_callers` for its uses, `roslyn_find_implementations` and `roslyn_get_type_hierarchy` for what implements or derives. Several names go in one call (`symbolName: "A|B"`); `containingType` picks one of several symbols of a name.
+		- Only in comments, strings or identifiers: `roslyn_semantic_search`; string values: `roslyn_find_string_literal`.
+		- What a referenced package offers: `roslyn_search_metadata`.
+		- Files by name: `roslyn_list_files`.
+		
+		## Editing
+		
+		Pick by the size of the change:
+		
+		- A few lines: `roslyn_replace_in_file`, quoting the old lines. A literal snippet that matches several times replaces nothing and lists the places; say which with `inMember`, or set `replaceAll`.
+		- A whole member or type: `roslyn_replace_in_code`, by `nodeKind` and name, with nothing of the old text to quote. It keeps the comments and blank lines around the node.
+		- New lines at a place: `roslyn_insert_lines`. A new file, or a file rewritten whole: `roslyn_write_file`.
+		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and all edits are written or none.
+		
+		An edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. Every write answers a `backup_token`; `roslyn_local_history` restores the file from it.
+		
+		## Before retyping code
+		
+		Each is a preview that answers a diff and a token, then an apply that takes the token:
+		
+		- Rename: `roslyn_preview_rename`, then `roslyn_apply_rename`. Every reference is updated.
+		- Move a type to its own file, extract a method, introduce a local, invert an `if`: `roslyn_list_refactorings` at the place, `roslyn_preview_refactoring` for one action at the same place, `roslyn_apply_refactoring`.
+		- A fix for a diagnostic: `roslyn_preview_code_fix`, then `roslyn_apply_code_fix`.
+		- A new parameter with callers kept working: `roslyn_change_signature`, then `roslyn_apply_signature_change`.
+		
+		## Checking
+		
+		- After an edit: `roslyn_get_diagnostics`. It says whether the code compiles, without a build. In a project with standing warnings add `changedOnly: true`, which lists warnings only for the files the git working tree changes; errors are always listed.
+		- `roslyn_build_project` only when the binaries are needed, such as before running tests: one call without `projectPath`, never one per project, and not `dotnet build` in the shell. `roslyn_restore_packages` restores.
+		- A project's properties as MSBuild evaluates them, and where each is set: `roslyn_get_project_info`.
+		
+		## Paging
+		
+		An answer with `has_more` carries a `page_token`. Pass it back with the same arguments and without `skip` or `take`.
+		
+		## When an answer looks wrong
+		
+		- A file "not found": the hint names the directory the path was looked for in. Give the path relative to it, or in full; for a file in another solution, that solution as `projectPath`.
+		- A symbol "not found": the answer's `did_you_mean` lists near names, and a candidate list means the name is declared more than once.
+		- Hundreds of errors for types and namespaces after a small edit, or results that look stale: `roslyn_check_drift`. Its hint names the remedy, usually `roslyn_restore_packages` or `roslyn_reload`.
+		- Which workspace an omitted `projectPath` stands for, and what is loaded: `roslyn_info`.
+		
+		
+		""";
+	
+	// The file without its last line: front matter, then the body, which ends with a blank line
+	// so that the stamp stands apart from the last list. Line feeds throughout, whatever this
+	// source file is saved with.
+	static readonly string Unstamped = ($"---\nname: {Name}\ndescription: \"{Description}\"\n---\n\n" + Body).ReplaceLineEndings("\n");
+	
+	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
+	internal static string Text { get; } = Stamp(Unstamped);
+	
+	/// <summary>
+	///     <paramref name="unstamped"/> with the line that says who wrote it and holds its hash.
+	///     Internal so that a test can write the file an earlier version would have left.
+	/// </summary>
+	internal static string Stamp(string unstamped)
+		=> unstamped + $"<!-- Written by madq-roslynmcp setup-project, which rewrites this file when a later version brings another text. A file edited by hand is left alone. [text {HashOf(unstamped)}] -->\n";
+	
+	/// <summary>What a file at the skill's path is to a run of <c>setup-project</c>.</summary>
+	internal enum FileState
+	{
+		/// <summary>The text this version writes.</summary>
+		Current,
+		
+		/// <summary>Written by another version and not edited since: to be rewritten.</summary>
+		Outdated,
+		
+		/// <summary>Edited by hand, or not written by <c>setup-project</c> at all: left alone.</summary>
+		Edited,
+	}
+	
+	/// <summary>
+	///     Reads <paramref name="existing"/>, the file's text, for whether it may be rewritten. The
+	///     last line's hash is compared with the text above it, both without regard to line
+	///     endings or to blank lines at the end, which an editor or git adds without anybody
+	///     having edited the file.
+	/// </summary>
+	internal static FileState StateOf(string existing)
+	{
+		var text = existing.ReplaceLineEndings("\n").TrimEnd('\n');
+		var cut  = text.LastIndexOf('\n') + 1;
+		
+		if(StampPattern().Match(text, cut) is not { Success: true } stamp || stamp.Groups[1].Value != HashOf(text[..cut]))
+			return FileState.Edited;
+		
+		return text[..cut] == Unstamped ? FileState.Current : FileState.Outdated;
+	}
+	
+	// Sixteen hex digits of SHA-256: enough to tell an edited file from an untouched one, which is
+	// all it is for. No secret and no defence; whoever sets the hash by hand has asked for the
+	// rewrite.
+	static string HashOf(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+	
+	[GeneratedRegex(@"\G<!-- Written by madq-roslynmcp setup-project.*\[text ([0-9a-f]{16})\] -->$")]
+	private static partial Regex StampPattern();
+}
