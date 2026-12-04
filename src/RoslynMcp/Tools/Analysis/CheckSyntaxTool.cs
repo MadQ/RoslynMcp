@@ -229,10 +229,10 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 	}
 
 	/// <summary>
-	///     The findings of the checked tree that the file it was made from did not have, compared
-	///     by code and message, as many of each as are new. The file's own errors are matched with the
-	///     ones outside the snippet first: an error of the snippet that the file also has somewhere is
-	///     still the snippet's, and the file's is not reported in its place.
+	///     Every finding inside the snippet, and the findings outside it that the file it was made
+	///     from did not have, compared by code and message, as many of each as are new. A finding
+	///     inside is never matched with the file's: a snippet that rewrites a broken member has the
+	///     member's error too, and is not valid for the file having had it.
 	/// </summary>
 	private static Diagnostic[] Added(IEnumerable<Diagnostic> checkedTree, IEnumerable<Diagnostic>? before, TextSpan snippet)
 	{
@@ -243,11 +243,11 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 		
 		var added = new List<Diagnostic>();
 		
-		foreach(var d in checkedTree.OrderBy(d => snippet.IntersectsWith(d.Location.SourceSpan))) {
+		foreach(var d in checkedTree) {
 			
 			var key = (d.Id, d.GetMessage());
 			
-			if(had.GetValueOrDefault(key) is > 0 and var count)
+			if(!snippet.IntersectsWith(d.Location.SourceSpan) && had.GetValueOrDefault(key) is > 0 and var count)
 				had[key] = count - 1;
 			else
 				added.Add(d);

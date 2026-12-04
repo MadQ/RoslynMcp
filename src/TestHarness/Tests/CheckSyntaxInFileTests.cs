@@ -50,6 +50,8 @@ static class CheckSyntaxInFileTests
 	const string Nest = "namespace Fx625\n{\n\tpublic class Outer\n\t{\n\t\tpublic class Inner\n\t\t{\n\t\t\tint a;\n\t\t}\n\t}\n\n\tpublic class Outer<T>\n\t{\n\t\tpublic class Inner\n\t\t{\n\t\t\tT b = default!;\n\t\t}\n\t}\n}\n";
 	// A struct without a constructor: a field initializer in it is an error the compiler reports on the struct.
 	const string Plain = "namespace Fx625;\n\npublic struct Plain\n{\n}\n";
+	// A member that does not compile: a rewrite that keeps its error is still invalid.
+	const string Broken = "namespace Fx625;\n\npublic class Broken\n{\n\tint M() => missing;\n}\n";
 	
 	internal static TestGroup Build(TestContext ctx)
 	{
@@ -68,6 +70,7 @@ static class CheckSyntaxInFileTests
 		fx.Write("PartX.cs", PartX);
 		fx.Write("Nest.cs", Nest);
 		fx.Write("Plain.cs", Plain);
+		fx.Write("Broken.cs", Broken);
 		
 		Task<JsonNode?> Check(string code, string? filePath, string? containingType = null, bool wrapInClass = true)
 			=> ctx.CallToolJsonAsync("roslyn_check_syntax", new { code, includeSemantics = true, filePath, containingType, wrapInClass, projectPath = fx.Csproj });
@@ -304,6 +307,14 @@ static class CheckSyntaxInFileTests
 				var answer = await Check("int x = 1;", "Plain.cs");
 				
 				return Verdict(answer?["valid"]?.GetValue<bool>() == false && answer?.ToJsonString().Contains("CS8983", StringComparison.Ordinal) == true, answer);
+			}),
+			
+			// The file has the same CS0103 in the member the snippet replaces: an error in the snippet is its own, whatever the file had.
+			new("check syntax: a rewrite of a broken member that keeps its error is invalid", async () => {
+				
+				var answer = await Check("int M() => missing + 1;", "Broken.cs");
+				
+				return Verdict(answer?["valid"]?.GetValue<bool>() == false && answer?.ToJsonString().Contains("CS0103", StringComparison.Ordinal) == true, answer);
 			}),
 			
 			// A type name says nothing where the snippet is not put in a type: said, not dropped.
