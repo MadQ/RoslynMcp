@@ -57,6 +57,7 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 		LinePositionSpan snippet;
 		string?          placedIn = null;
 		string[]?        replaced = null;
+		var              cautions = new List<string>();
 		
 		if(includeSemantics) {
 			
@@ -98,6 +99,12 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 					return scope.Error(TypeChoiceError(filePath, rootPath, file, containingType, candidates, unmatched));
 				
 				(check, tree, span, placedIn, replaced, original) = (placed.Compilation, placed.Tree, placed.Snippet, placed.Where, placed.Replaced, file);
+				
+				// A name the snippet would have replaced but for a part below its place in the file. The
+				// compiler reports the duplicate on the later declaration, outside the snippet, so the
+				// answer can be valid while the file would declare the member twice.
+				if(placed.Kept.Length > 0)
+					cautions.Add($"Not replaced, as declared below the snippet's place in the file: {string.Join(", ", placed.Kept)}. The file holds that declaration as well; an edit that adds the snippet beside it declares it twice.");
 			}
 			else {
 				
@@ -119,7 +126,7 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 			// diagnosed, and its findings are not the snippet's. A syntax error the snippet causes can
 			// be reported past it (an unclosed brace, at the end of the file), so every syntax error
 			// the file did not have counts; the compiler's other findings count inside the snippet.
-			var syntax = Added(tree.GetDiagnostics(cancellationToken), original?.GetDiagnostics(cancellationToken));
+			var syntax = Added(tree.GetDiagnostics(cancellationToken), original?.GetDiagnostics(cancellationToken), span);
 			
 			snippet     = tree.GetText(cancellationToken).Lines.GetLinePositionSpan(span);
 			diagnostics = [..syntax.Concat(check.GetSemanticModel(tree).GetDiagnostics(span, cancellationToken)
@@ -149,6 +156,9 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 			;
 		}
 		
+		if(!string.IsNullOrWhiteSpace(containingType) && !(includeSemantics && !string.IsNullOrWhiteSpace(filePath) && wrapInClass))
+			cautions.Add("containingType was not used: it picks the type of filePath that the snippet's members go into, with includeSemantics and wrapInClass: true.");
+		
 		var items      = Array.ConvertAll(diagnostics, d => ToItem(d, snippet));
 		var errorCount = Array.FindAll(items, i => i.Severity == "error").Length;
 		var warnCount  = Array.FindAll(items, i => i.Severity == "warning").Length;
@@ -161,6 +171,7 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 		return scope.Outcome(summary, new CheckSyntaxResult(valid, errorCount, warnCount, items) {
 			PlacedIn = placedIn,
 			Replaced = replaced is { Length: > 0 } ? replaced : null,
+			Caution  = cautions.Count > 0 ? string.Join(" ", cautions) : null,
 		});
 	}
 	
@@ -219,9 +230,11 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 
 	/// <summary>
 	///     The syntax errors of the checked tree that the file it was made from did not have, compared
-	///     by code and message, as many of each as are new.
+	///     by code and message, as many of each as are new. The file's own errors are matched with the
+	///     ones outside the snippet first: an error of the snippet that the file also has somewhere is
+	///     still the snippet's, and the file's is not reported in its place.
 	/// </summary>
-	private static Diagnostic[] Added(IEnumerable<Diagnostic> checkedTree, IEnumerable<Diagnostic>? before)
+	private static Diagnostic[] Added(IEnumerable<Diagnostic> checkedTree, IEnumerable<Diagnostic>? before, TextSpan snippet)
 	{
 		var had = new Dictionary<(string, string), int>();
 		
@@ -230,7 +243,7 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 		
 		var added = new List<Diagnostic>();
 		
-		foreach(var d in checkedTree) {
+		foreach(var d in checkedTree.OrderBy(d => snippet.IntersectsWith(d.Location.SourceSpan))) {
 			
 			var key = (d.Id, d.GetMessage());
 			

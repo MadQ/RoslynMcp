@@ -21,8 +21,11 @@ internal sealed partial class CheckSyntaxTool
 	/// </summary>
 	private static class Placement
 	{
-		/// <summary>The snippet's place in the compilation it is checked in, and what it was placed in.</summary>
-		internal sealed record Placed(Compilation Compilation, SyntaxTree Tree, TextSpan Snippet, string Where, string[] Replaced);
+		/// <summary>
+		///     The snippet's place in the compilation it is checked in, what it was placed in, what it
+		///     replaced, and what it would have replaced but for a part below it in the same file.
+		/// </summary>
+		internal sealed record Placed(Compilation Compilation, SyntaxTree Tree, TextSpan Snippet, string Where, string[] Replaced, string[] Kept);
 		
 		/// <summary>
 		///     Places <paramref name="code"/> in <paramref name="file"/>. Null when the file has several
@@ -42,7 +45,7 @@ internal sealed partial class CheckSyntaxTool
 				
 				var whole = file.WithChangedText(text.Replace(new TextSpan(0, text.Length), code));
 				
-				return new(compilation.ReplaceSyntaxTree(file, whole), whole, new TextSpan(0, code.Length), "the whole file", []);
+				return new(compilation.ReplaceSyntaxTree(file, whole), whole, new TextSpan(0, code.Length), "the whole file", [], []);
 			}
 			
 			// Where it goes: (position, length replaced, text before the snippet, text after it). The
@@ -94,6 +97,7 @@ internal sealed partial class CheckSyntaxTool
 				if(wrapInClass) {
 					
 					// Members with no type of the file to go in: the wrapper class, in the file's namespace.
+					where    = $"a class of its own at {where}";
 					prefix   = "\nclass __CheckSyntax__ {\n";
 					suffix   = "\n}\n";
 					replaces = false;
@@ -107,7 +111,7 @@ internal sealed partial class CheckSyntaxTool
 			
 			var start  = position + prefix.Length;
 			var placed = file.WithChangedText(text.WithChanges(new TextChange(new TextSpan(position, removed), prefix + code + suffix)));
-			var first  = new Placed(compilation.ReplaceSyntaxTree(file, placed), placed, new TextSpan(start, code.Length), where, []);
+			var first  = new Placed(compilation.ReplaceSyntaxTree(file, placed), placed, new TextSpan(start, code.Length), where, [], []);
 			
 			// A snippet that does not parse declares nothing to replace, and could have taken the
 			// file's closing braces for its own.
@@ -143,6 +147,7 @@ internal sealed partial class CheckSyntaxTool
 			var snippet = placed.Snippet;
 			var gone    = new Dictionary<SyntaxTree, HashSet<SyntaxNode>>();
 			var names   = new List<string>();
+			var kept    = new List<string>();
 			
 			foreach(var node in root.DescendantNodes(snippet)) {
 				
@@ -153,39 +158,54 @@ internal sealed partial class CheckSyntaxTool
 				foreach(var declared in Declared(model, member, cancellationToken))
 				foreach(var other in Clashing(declared, member)) {
 					
-					// The snippet's own declaration stays. A part in this file after the snippet, whose
-					// removal would move the snippet's end, is left as it is, and the rest with it.
+					// The snippet's own declaration stays.
 					var parts = other.DeclaringSyntaxReferences.RemoveAll(part => part.SyntaxTree == placed.Tree && snippet.Contains(part.Span));
+					var name  = other.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat);
 					
-					if(parts.IsEmpty || parts.Any(part => part.SyntaxTree == placed.Tree && part.Span.End > snippet.Start))
+					if(parts.IsEmpty)
 						
 						continue;
 					
-					foreach(var part in parts) {
+					// A part in this file after the snippet, whose removal would move the snippet's end,
+					// is left as it is, and the rest with it; the answer says so.
+					if(parts.Any(part => part.SyntaxTree == placed.Tree && part.Span.End > snippet.Start)) {
 						
-						var syntax = Removable(part.GetSyntax(cancellationToken));
+						kept.Add(name);
 						
-						if(!gone.TryGetValue(part.SyntaxTree, out var nodes))
-							gone[part.SyntaxTree] = nodes = [];
-						
-						nodes.Add(syntax);
+						continue;
 					}
 					
-					names.Add(other.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat));
+					// Only a declaration is taken out, never what holds one: a primary constructor is
+					// declared by its whole type, and a positional property by a parameter.
+					var syntax = parts.Select(part => (part.SyntaxTree, Node: Removable(part.GetSyntax(cancellationToken), other))).ToArray();
+					
+					if(Array.Exists(syntax, entry => entry.Node is null))
+						
+						continue;
+					
+					foreach(var (from, removable) in syntax) {
+						
+						if(!gone.TryGetValue(from, out var nodes))
+							gone[from] = nodes = [];
+						
+						nodes.Add(removable!);
+					}
+					
+					names.Add(name);
 				}
 			}
 			
 			if(gone.Count == 0)
 				
-				return placed;
+				return placed with { Kept = [..kept.Distinct()] };
 			
 			var compilation = placed.Compilation;
 			var tree        = placed.Tree;
 			
 			foreach(var (from, nodes) in gone) {
 				
-				var kept = from.GetRoot(cancellationToken).RemoveNodes(nodes, SyntaxRemoveOptions.KeepDirectives)!;
-				var next = from.WithRootAndOptions(kept, from.Options);
+				var rest = from.GetRoot(cancellationToken).RemoveNodes(nodes, SyntaxRemoveOptions.KeepDirectives)!;
+				var next = from.WithRootAndOptions(rest, from.Options);
 				
 				compilation = compilation.ReplaceSyntaxTree(from, next);
 				
@@ -203,7 +223,7 @@ internal sealed partial class CheckSyntaxTool
 				
 				return placed;
 			
-			return placed with { Compilation = compilation, Tree = tree, Snippet = moved, Replaced = [..names.Distinct()] };
+			return placed with { Compilation = compilation, Tree = tree, Snippet = moved, Replaced = [..names.Distinct()], Kept = [..kept.Distinct()] };
 		}
 		
 		/// <summary>The symbols a member declaration of the snippet declares: one per variable of a field.</summary>
@@ -256,10 +276,37 @@ internal sealed partial class CheckSyntaxTool
 					_                                                                                  => true,
 				};
 				
-				if(clash)
+				if(!clash)
+					
+					continue;
+				
+				// A partial member's two parts are two symbols, and the type's members list the
+				// definition: a snippet that implements one replaces the implementation, never the
+				// definition it is to be paired with.
+				if(IsPartialImplementation(declared, declaration)) {
+					
+					if(PartialImplementationOf(other) is { } implementation && !SymbolEqualityComparer.Default.Equals(implementation, declared))
+						yield return implementation;
+				}
+				else
+					
 					yield return other;
 			}
 		}
+		
+		// The part with the body: declared 'partial', and not the definition (paired with one or not).
+		static bool IsPartialImplementation(ISymbol symbol, MemberDeclarationSyntax declaration)
+			=> declaration.Modifiers.Any(SyntaxKind.PartialKeyword)
+				&& symbol is IMethodSymbol { IsPartialDefinition: false } or IPropertySymbol { IsPartialDefinition: false }
+		;
+		
+		static ISymbol? PartialImplementationOf(ISymbol symbol)
+			=> symbol switch {
+				IMethodSymbol   { PartialImplementationPart: { } part } => part,
+				IPropertySymbol { PartialImplementationPart: { } part } => part,
+				_                                                       => null,
+			}
+		;
 		
 		static bool SameSignature(IMethodSymbol mine, IMethodSymbol theirs)
 			=> mine.MethodKind == theirs.MethodKind
@@ -284,19 +331,40 @@ internal sealed partial class CheckSyntaxTool
 			return true;
 		}
 		
-		// A method's own type parameter is the same in two declarations by its position, not its name.
+		// Two declarations of a method are the same by their types' shapes: a method's own type parameter
+		// is the same in both by its position, not its name, also inside another type (IEnumerable<T>, T[]),
+		// where the two T are different symbols to the compiler.
 		static bool SameType(ITypeSymbol mine, ITypeSymbol theirs)
-			=> SymbolEqualityComparer.Default.Equals(mine, theirs)
-				|| mine is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } a
-					&& theirs is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } b
-					&& a.Ordinal == b.Ordinal
+			=> (mine, theirs) switch {
+				(ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } a, ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } b)
+					=> a.Ordinal == b.Ordinal,
+				(IArrayTypeSymbol a, IArrayTypeSymbol b)
+					=> a.Rank == b.Rank && SameType(a.ElementType, b.ElementType),
+				(IPointerTypeSymbol a, IPointerTypeSymbol b)
+					=> SameType(a.PointedAtType, b.PointedAtType),
+				(INamedTypeSymbol { IsGenericType: true } a, INamedTypeSymbol { IsGenericType: true } b)
+					=> SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, b.OriginalDefinition)
+						&& a.TypeArguments.Length == b.TypeArguments.Length
+						&& a.TypeArguments.Zip(b.TypeArguments).All(pair => SameType(pair.First, pair.Second))
+						&& (a.ContainingType is null || b.ContainingType is null || SameType(a.ContainingType, b.ContainingType)),
+				_ => SymbolEqualityComparer.Default.Equals(mine, theirs),
+			}
 		;
 		
-		/// <summary>The node to take out for a declaration: a field's whole statement when it declares only this variable.</summary>
-		static SyntaxNode Removable(SyntaxNode declaration)
-			=> declaration is VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Variables.Count: 1, Parent: { } statement } }
-				? statement
-				: declaration
+		/// <summary>
+		///     The node to take out for a declaration of <paramref name="symbol"/>: a field's whole statement
+		///     when it declares only this variable, a member's declaration, a type's only for a type. Null for
+		///     a declaration that is part of something else (a primary constructor's type, a positional
+		///     property's parameter), which is not taken out.
+		/// </summary>
+		static SyntaxNode? Removable(SyntaxNode declaration, ISymbol symbol)
+			=> declaration switch {
+				VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Variables.Count: 1, Parent: BaseFieldDeclarationSyntax statement } } => statement,
+				VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax } }                              => declaration,
+				BaseTypeDeclarationSyntax or DelegateDeclarationSyntax                                                                               => symbol is INamedTypeSymbol ? declaration : null,
+				MemberDeclarationSyntax                                                                                                              => declaration,
+				_                                                                                                                                    => null,
+			}
 		;
 		
 		/// <summary>
@@ -324,30 +392,35 @@ internal sealed partial class CheckSyntaxTool
 			unmatched  = false;
 			candidates = [];
 			
+			// The parts of one partial type in the file are one candidate, which no name could tell apart:
+			// its first part is where the snippet goes, and a list names it once.
+			static TypeDeclarationSyntax[] OnePerType(TypeDeclarationSyntax[] found)
+				=> [..found.GroupBy(type => (Qualified(type), type.Arity)).Select(parts => parts.First())];
+			
 			if(string.IsNullOrWhiteSpace(containingType)) {
 				
-				var outer = Array.FindAll(types, type => type.Parent is not TypeDeclarationSyntax);
+				var outer = OnePerType(Array.FindAll(types, type => type.Parent is not TypeDeclarationSyntax));
 				
 				if(outer.Length == 1)
 					
 					return outer[0];
 				
-				candidates = types;
+				candidates = OnePerType(types);
 				
 				return null;
 			}
 			
 			var wanted  = WithoutTypeArguments(containingType.Trim());
-			var matches = Array.FindAll(types, type => Chain(type) is var chain
+			var matches = OnePerType(Array.FindAll(types, type => Chain(type) is var chain
 				&& (chain == wanted || chain.EndsWith("." + wanted, StringComparison.Ordinal) || Qualified(type) == wanted)
-			);
+			));
 			
 			if(matches.Length == 1)
 				
 				return matches[0];
 			
 			unmatched  = matches.Length == 0;
-			candidates = matches.Length == 0 ? types : matches;
+			candidates = matches.Length == 0 ? OnePerType(types) : matches;
 			
 			return null;
 		}

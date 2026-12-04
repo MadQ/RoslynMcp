@@ -15,7 +15,7 @@ static class CheckSyntaxInFileTests
 	// An import that is not one of the SDK's implicit usings (System.Text), an alias of it, a private
 	// field and two methods: what a snippet of this file uses without saying so.
 	const string Placed =
-		"using System.Text;\nusing Sb = System.Text.StringBuilder;\n\nnamespace Fx625;\n\npublic class Placed\n{\n\tprivate int secret = 42;\n\n\tpublic int Twice(int x) => x * 2;\n\n\tpublic string Name() => \"a\";\n}\n";
+		"using System.Text;\nusing Sb = System.Text.StringBuilder;\n\nnamespace Fx625;\n\npublic class Placed\n{\n\tprivate int secret = 42;\n\n\tpublic int Twice(int x) => x * 2;\n\n\tpublic string Name() => \"a\";\n\n\tpublic int Each<T>(System.Collections.Generic.IEnumerable<T> items, T[] more) => 0;\n}\n";
 	
 	// Two types at namespace level and one nested: a snippet's members need the type named.
 	const string Two =
@@ -24,6 +24,17 @@ static class CheckSyntaxInFileTests
 	// No type at all: members go into a class of their own, which still sees the file's usings.
 	const string Loose = "using System.Text;\n\nnamespace Fx625.Loose;\n";
 	
+	// A partial method with both parts: a snippet that rewrites the implementation keeps the definition.
+	const string Part = "namespace Fx625;\n\npublic partial class Part\n{\n\tpublic partial int Size();\n\n\tpublic partial int Size() => 1;\n}\n";
+	
+	// A primary constructor declared by one part of a type, and another part in a file of its own.
+	const string PrimA = "namespace Fx625;\n\npublic partial class Prim(int x)\n{\n\tpublic int X => x;\n}\n";
+	const string PrimB = "namespace Fx625;\n\npublic partial class Prim\n{\n}\n";
+	
+	// Two parts of one type in one file: one candidate, its first part, and a member of the second
+	// lies below the snippet's place.
+	const string Twin = "namespace Fx625;\n\npublic partial class Twin\n{\n\tint a;\n}\n\npublic partial class Twin\n{\n\tpublic int Size() => 1;\n}\n";
+	
 	internal static TestGroup Build(TestContext ctx)
 	{
 		var fx = TestFixtures.NewMsBuildProject("CheckSyntax625", targetFrameworks: "net10.0");
@@ -31,6 +42,10 @@ static class CheckSyntaxInFileTests
 		fx.Write("Placed.cs", Placed);
 		fx.Write("Two.cs", Two);
 		fx.Write("Loose.cs", Loose);
+		fx.Write("Part.cs", Part);
+		fx.Write("PrimA.cs", PrimA);
+		fx.Write("PrimB.cs", PrimB);
+		fx.Write("Twin.cs", Twin);
 		
 		Task<JsonNode?> Check(string code, string? filePath, string? containingType = null, bool wrapInClass = true)
 			=> ctx.CallToolJsonAsync("roslyn_check_syntax", new { code, includeSemantics = true, filePath, containingType, wrapInClass, projectPath = fx.Csproj });
@@ -129,7 +144,7 @@ static class CheckSyntaxInFileTests
 				
 				var answer = await Check("StringBuilder Make() => new();", "Loose.cs");
 				
-				return Verdict(Valid(answer) && answer?["placed_in"]?.GetValue<string>() == "the end of namespace Fx625.Loose", answer);
+				return Verdict(Valid(answer) && answer?["placed_in"]?.GetValue<string>() == "a class of its own at the end of namespace Fx625.Loose", answer);
 			}),
 			
 			// A whole file, as roslyn_write_file would write it: it takes the file's place, so its
@@ -151,6 +166,58 @@ static class CheckSyntaxInFileTests
 					&& Replaced(answer).Any(name => name.Contains("Placed", StringComparison.Ordinal)), answer);
 			}),
 		};
+		
+		tests.AddRange([
+			
+			// A generic method whose type parameter is inside other types: the snippet's U and the
+			// file's T are different symbols, and IEnumerable<U> was not IEnumerable<T> to a symbol
+			// comparison, so the rewrite was a CS0111 beside the original.
+			new("check syntax: a rewrite of a generic method replaces it, its type parameter inside other types", async () => {
+				
+				var answer = await Check("public int Each<U>(System.Collections.Generic.IEnumerable<U> items, U[] more) => 1;", "Placed.cs");
+				
+				return Verdict(Valid(answer) && Replaced(answer).Any(name => name.Contains("Each", StringComparison.Ordinal)), answer);
+			}),
+			
+			// The type lists a partial method's definition; the snippet is an implementation, and
+			// replaces the implementation. Taking the definition out left two implementations and none
+			// to pair them with (CS0759).
+			new("check syntax: a rewrite of a partial method's implementation keeps its definition", async () => {
+				
+				var answer = await Check("public partial int Size() => 2;", "Part.cs");
+				
+				return Verdict(Valid(answer) && Replaced(answer).Any(name => name.Contains("Size", StringComparison.Ordinal)), answer);
+			}),
+			
+			// A constructor of the primary constructor's parameters clashes with it, and the primary
+			// constructor is declared by the whole of PrimA's part: taking that out took X with it, a
+			// CS0103 that is not the snippet's. Its own duplicate stays reported.
+			new("check syntax: a clash with a primary constructor does not take the type's other part out", async () => {
+				
+				var answer = await Check("public Prim(int x) : this() { }\npublic int Read() => X;", "PrimB.cs");
+				
+				return Verdict(answer?["error"] is null && answer?["valid"]?.GetValue<bool>() == false && !Codes(answer).Contains("CS0103") && answer?["replaced"] is null, answer);
+			}),
+			
+			// Two parts of one type in a file are one candidate; the snippet goes in the first, and
+			// the member it rewrites lies in the second, below it: not replaced. The compiler reports
+			// the duplicate on that later declaration, outside the snippet, so only the caution says it.
+			new("check syntax: a partial type's parts in one file are one type, and a member below the snippet is named", async () => {
+				
+				var answer = await Check("public int Size() => 2;", "Twin.cs");
+				
+				return Verdict(answer?["placed_in"]?.GetValue<string>() == "class Twin" && answer?["error"] is null
+					&& answer?["_caution"]?.GetValue<string>() is { } caution && caution.Contains("Twin.Size()", StringComparison.Ordinal), answer);
+			}),
+			
+			// A type name says nothing where the snippet is not put in a type: said, not dropped.
+			new("check syntax: containingType without wrapInClass is named as unused", async () => {
+				
+				var answer = await Check("public class Extra { }", "Two.cs", "First", wrapInClass: false);
+				
+				return Verdict(Valid(answer) && answer?["_caution"]?.GetValue<string>() is { } caution && caution.Contains("containingType was not used", StringComparison.Ordinal), answer);
+			}),
+		]);
 		
 		return new TestGroup("Check Syntax In File (#625)", tests, Teardown: () => { fx.Dispose(); return Task.CompletedTask; });
 	}

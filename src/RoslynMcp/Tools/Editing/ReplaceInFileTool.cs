@@ -451,7 +451,12 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			var first = GetLineNumber(lineStarts, matches[i].Index) + shift;
 			var added = changes[i].NewText!.Count(c => c == '\n');
 			
-			for(var line = first; line <= first + added; line++)
+			// A replacement of whole lines ends in the line break its match ended in: the line after
+			// it is the one that followed the match, and unchanged. Counted by '\n' alone, as the
+			// line starts are.
+			var last = first + added - (added > 0 && changes[i].NewText!.EndsWith('\n') && matches[i].Value.EndsWith('\n') ? 1 : 0);
+			
+			for(var line = first; line <= last; line++)
 				lines.Add(line);
 			
 			shift += added - matches[i].Value.Count(c => c == '\n');
