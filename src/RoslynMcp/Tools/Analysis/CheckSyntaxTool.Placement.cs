@@ -62,7 +62,7 @@ internal sealed partial class CheckSyntaxTool
 			
 			if(wrapInClass && Choose(types, containingType, out candidates, out unmatched) is { } type) {
 				
-				where = $"{Kind(type)} {Chain(type)}";
+				where = $"{Kind(type)} {Display(type)}";
 				
 				// A type without a body ('record R(int X);') gets one in place of its semicolon.
 				if(type.OpenBraceToken.IsKind(SyntaxKind.None) || type.OpenBraceToken.IsMissing) {
@@ -353,7 +353,11 @@ internal sealed partial class CheckSyntaxTool
 						&& a.TypeArguments.Length == b.TypeArguments.Length
 						&& a.TypeArguments.Zip(b.TypeArguments).All(pair => SameType(pair.First, pair.Second))
 						&& (a.ContainingType is null || b.ContainingType is null || SameType(a.ContainingType, b.ContainingType)),
-				_ => SymbolEqualityComparer.Default.Equals(mine, theirs),
+				// 'dynamic' is 'object' in a signature: the two declare the same method.
+		_ when mine is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic }
+			&& theirs is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic }
+			=> true,
+		_ => SymbolEqualityComparer.Default.Equals(mine, theirs),
 			}
 		;
 		
@@ -416,9 +420,12 @@ internal sealed partial class CheckSyntaxTool
 				return null;
 			}
 			
+			// Type arguments given ('Foo<T>', 'Foo<,>') say the arity, which tells 'Foo' from 'Foo<T>'.
 			var wanted  = WithoutTypeArguments(containingType.Trim());
+			var arity   = ArityOf(containingType.Trim());
 			var matches = OnePerType(Array.FindAll(types, type => Chain(type) is var chain
 				&& (chain == wanted || chain.EndsWith("." + wanted, StringComparison.Ordinal) || Qualified(type) == wanted)
+				&& (arity is null || type.Arity == arity)
 			));
 			
 			if(matches.Length == 1)
@@ -440,6 +447,44 @@ internal sealed partial class CheckSyntaxTool
 				? string.Join('.', parts)
 				: Chain(type)
 		;
+		
+		/// <summary>The type's name as written, with the types around it and their type parameters: 'Outer<T>.Inner'.</summary>
+		public static string Display(TypeDeclarationSyntax type)
+			=> string.Join('.', type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse().Select(part => part.Identifier.ValueText + (part.TypeParameterList?.ToString() ?? "")));
+		
+		/// <summary>
+		///     The containingType that picks each candidate: its name as written, and with its namespace
+		///     where another candidate has the same name in another namespace.
+		/// </summary>
+		public static string[] Selectors(TypeDeclarationSyntax[] candidates)
+		{
+			var plain = Array.ConvertAll(candidates, Display);
+			
+			return [..plain.Select((name, i) => Array.FindAll(plain, other => other == name).Length > 1
+				? string.Join('.', candidates[i].Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns => ns.Name.ToString()).Append(name))
+				: name)];
+		}
+		
+		/// <summary>The arity of the last part of a name: the type arguments it is written with, or null for none.</summary>
+		static int? ArityOf(string name)
+		{
+			var depth  = 0;
+			int? arity = null;
+			
+			foreach(var c in name) {
+				
+				if(c == '<' && depth++ == 0)
+					arity = 1;
+				else if(c == '>')
+					depth--;
+				else if(c == ',' && depth == 1)
+					arity++;
+				else if(c == '.' && depth == 0)
+					arity = null;
+			}
+			
+			return arity;
+		}
 		
 		static string WithoutTypeArguments(string name)
 		{

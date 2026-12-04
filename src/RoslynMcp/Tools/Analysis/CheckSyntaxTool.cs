@@ -183,13 +183,14 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 	static AmbiguousSymbolResult TypeChoiceError(string filePath, string rootPath, SyntaxTree file, string? containingType, Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax[] candidates, bool unmatched)
 	{
 		var relative = file.FilePath is { Length: > 0 } path ? Path.GetRelativePath(rootPath, path) : filePath;
-		var listed   = Array.ConvertAll(candidates, type => new SymbolCandidate(
+		var picks    = Placement.Selectors(candidates);
+		SymbolCandidate[] listed = [..candidates.Select((type, i) => new SymbolCandidate(
 			Symbol:         type.Identifier.ValueText,
 			Kind:           Placement.Kind(type),
-			ContainingType: Placement.Chain(type),
+			ContainingType: picks[i],
 			FilePath:       relative,
 			Line:           type.Identifier.GetLocation().GetLineSpan().StartLinePosition.Line + 1
-		));
+		))];
 		
 		return unmatched
 			? new AmbiguousSymbolResult("containing_type_not_found", listed,

@@ -15,7 +15,7 @@ static class CheckSyntaxInFileTests
 	// An import that is not one of the SDK's implicit usings (System.Text), an alias of it, a private
 	// field and two methods: what a snippet of this file uses without saying so.
 	const string Placed =
-		"using System.Text;\nusing Sb = System.Text.StringBuilder;\n\nnamespace Fx625;\n\npublic class Placed\n{\n\tprivate int secret = 42;\n\n\tpublic int Twice(int x) => x * 2;\n\n\tpublic string Name() => \"a\";\n\n\tpublic int Each<T>(System.Collections.Generic.IEnumerable<T> items, T[] more) => 0;\n}\n";
+		"using System.Text;\nusing Sb = System.Text.StringBuilder;\n\nnamespace Fx625;\n\npublic class Placed\n{\n\tprivate int secret = 42;\n\n\tpublic int Twice(int x) => x * 2;\n\n\tpublic string Name() => \"a\";\n\n\tpublic int Each<T>(System.Collections.Generic.IEnumerable<T> items, T[] more) => 0;\n\n\tpublic int Any(object value) => 0;\n}\n";
 	
 	// Two types at namespace level and one nested: a snippet's members need the type named.
 	const string Two =
@@ -37,6 +37,11 @@ static class CheckSyntaxInFileTests
 	// implementation declared first, which the definition is paired with.
 	const string Pair = "namespace Fx625;\n\npublic partial class Pair\n{\n}\n\npublic partial class Pair\n{\n\tpublic partial int Size();\n\n\tpublic partial int Size() => 1;\n}\n";
 	
+	// One name with and without a type parameter, and one name in two namespaces: each needs a
+	// containingType that tells it from the other.
+	const string Gen = "namespace Fx625\n{\n\tpublic class Foo\n\t{\n\t\tint a;\n\t}\n\n\tpublic class Foo<T>\n\t{\n\t\tT b = default!;\n\t}\n}\n";
+	const string Spaces = "namespace Fx625.A\n{\n\tpublic class C\n\t{\n\t\tint a;\n\t}\n}\n\nnamespace Fx625.B\n{\n\tpublic class C\n\t{\n\t\tint b;\n\t}\n}\n";
+	
 	const string Twin = "namespace Fx625;\n\npublic partial class Twin\n{\n\tint a;\n}\n\npublic partial class Twin\n{\n\tpublic int Size() => 1;\n}\n";
 	
 	internal static TestGroup Build(TestContext ctx)
@@ -51,6 +56,8 @@ static class CheckSyntaxInFileTests
 		fx.Write("PrimB.cs", PrimB);
 		fx.Write("Twin.cs", Twin);
 		fx.Write("Pair.cs", Pair);
+		fx.Write("Gen.cs", Gen);
+		fx.Write("Spaces.cs", Spaces);
 		
 		Task<JsonNode?> Check(string code, string? filePath, string? containingType = null, bool wrapInClass = true)
 			=> ctx.CallToolJsonAsync("roslyn_check_syntax", new { code, includeSemantics = true, filePath, containingType, wrapInClass, projectPath = fx.Csproj });
@@ -231,6 +238,37 @@ static class CheckSyntaxInFileTests
 				var answer = await Check("public Prim(int x) : this() { }", "PrimA.cs");
 				
 				return Verdict(answer?["error"] is null && answer?["valid"]?.GetValue<bool>() == false && answer?["_caution"] is null, answer);
+			}),
+			
+			// 'dynamic' is 'object' in a signature: the rewrite is of the same method, not a CS0111.
+			new("check syntax: a rewrite that writes object as dynamic replaces the method", async () => {
+				
+				var answer = await Check("public int Any(dynamic value) => 1;", "Placed.cs");
+				
+				return Verdict(Valid(answer) && Replaced(answer).Any(name => name.Contains("Any", StringComparison.Ordinal)), answer);
+			}),
+			
+			// Foo and Foo<T> are offered with their type parameters, and 'Foo<T>' picks the generic one.
+			// Without the arity every selector matched both, and neither could be checked.
+			new("check syntax: containingType tells a generic type from its namesake by its type parameters", async () => {
+				
+				var needed = await Check("T Get() => b;", "Gen.cs");
+				var picked = await Check("T Get() => b;", "Gen.cs", "Foo<T>");
+				
+				string[] Names(JsonNode? answer) => [..(answer?["candidates"]?.AsArray() ?? []).Select(candidate => candidate?["containingType"]?.GetValue<string>() ?? "")];
+				
+				return Verdict(Names(needed).SequenceEqual(["Foo", "Foo<T>"]) && Valid(picked) && picked?["placed_in"]?.GetValue<string>() == "class Foo<T>", needed, picked);
+			}),
+			
+			// C in two namespaces is offered with each namespace, which picks it; 'C' alone picked neither.
+			new("check syntax: types of one name in two namespaces are offered with their namespaces", async () => {
+				
+				var needed = await Check("int Get() => b;", "Spaces.cs");
+				var picked = await Check("int Get() => b;", "Spaces.cs", "Fx625.B.C");
+				
+				string[] Names(JsonNode? answer) => [..(answer?["candidates"]?.AsArray() ?? []).Select(candidate => candidate?["containingType"]?.GetValue<string>() ?? "")];
+				
+				return Verdict(Names(needed).SequenceEqual(["Fx625.A.C", "Fx625.B.C"]) && Valid(picked), needed, picked);
 			}),
 			
 			// A type name says nothing where the snippet is not put in a type: said, not dropped.
