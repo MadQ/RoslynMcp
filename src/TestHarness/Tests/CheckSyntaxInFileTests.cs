@@ -33,6 +33,10 @@ static class CheckSyntaxInFileTests
 	
 	// Two parts of one type in one file: one candidate, its first part, and a member of the second
 	// lies below the snippet's place.
+	// A partial method in the second of two parts in one file: a snippet in the first part is the
+	// implementation declared first, which the definition is paired with.
+	const string Pair = "namespace Fx625;\n\npublic partial class Pair\n{\n}\n\npublic partial class Pair\n{\n\tpublic partial int Size();\n\n\tpublic partial int Size() => 1;\n}\n";
+	
 	const string Twin = "namespace Fx625;\n\npublic partial class Twin\n{\n\tint a;\n}\n\npublic partial class Twin\n{\n\tpublic int Size() => 1;\n}\n";
 	
 	internal static TestGroup Build(TestContext ctx)
@@ -46,6 +50,7 @@ static class CheckSyntaxInFileTests
 		fx.Write("PrimA.cs", PrimA);
 		fx.Write("PrimB.cs", PrimB);
 		fx.Write("Twin.cs", Twin);
+		fx.Write("Pair.cs", Pair);
 		
 		Task<JsonNode?> Check(string code, string? filePath, string? containingType = null, bool wrapInClass = true)
 			=> ctx.CallToolJsonAsync("roslyn_check_syntax", new { code, includeSemantics = true, filePath, containingType, wrapInClass, projectPath = fx.Csproj });
@@ -208,6 +213,24 @@ static class CheckSyntaxInFileTests
 				
 				return Verdict(answer?["placed_in"]?.GetValue<string>() == "class Twin" && answer?["error"] is null
 					&& answer?["_caution"]?.GetValue<string>() is { } caution && caution.Contains("Twin.Size()", StringComparison.Ordinal), answer);
+			}),
+			
+			// The snippet's implementation comes first and is the one paired with the definition; the
+			// existing one below it is the duplicate (CS0757, reported there), not replaced, and named.
+			new("check syntax: a partial implementation placed above the existing one names it", async () => {
+				
+				var answer = await Check("public partial int Size() => 2;", "Pair.cs");
+				
+				return Verdict(answer?["error"] is null && answer?["_caution"]?.GetValue<string>() is { } caution && caution.Contains("Pair.Size()", StringComparison.Ordinal), answer);
+			}),
+			
+			// Checked in the file of the primary constructor, the clash is with the type around the
+			// snippet: nothing below it, so no caution, and the duplicate stays the snippet's finding.
+			new("check syntax: a primary constructor around the snippet is not named as declared below it", async () => {
+				
+				var answer = await Check("public Prim(int x) : this() { }", "PrimA.cs");
+				
+				return Verdict(answer?["error"] is null && answer?["valid"]?.GetValue<bool>() == false && answer?["_caution"] is null, answer);
 			}),
 			
 			// A type name says nothing where the snippet is not put in a type: said, not dropped.

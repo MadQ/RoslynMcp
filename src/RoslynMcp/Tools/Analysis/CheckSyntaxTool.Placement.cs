@@ -166,15 +166,6 @@ internal sealed partial class CheckSyntaxTool
 						
 						continue;
 					
-					// A part in this file after the snippet, whose removal would move the snippet's end,
-					// is left as it is, and the rest with it; the answer says so.
-					if(parts.Any(part => part.SyntaxTree == placed.Tree && part.Span.End > snippet.Start)) {
-						
-						kept.Add(name);
-						
-						continue;
-					}
-					
 					// Only a declaration is taken out, never what holds one: a primary constructor is
 					// declared by its whole type, and a positional property by a parameter.
 					var syntax = parts.Select(part => (part.SyntaxTree, Node: Removable(part.GetSyntax(cancellationToken), other))).ToArray();
@@ -182,6 +173,17 @@ internal sealed partial class CheckSyntaxTool
 					if(Array.Exists(syntax, entry => entry.Node is null))
 						
 						continue;
+					
+					// A part in this file below the snippet, whose removal would move the snippet's end,
+					// is left as it is, and the rest with it; the answer says so. One around the snippet
+					// cannot be taken out without it.
+					if(parts.Any(part => part.SyntaxTree == placed.Tree && part.Span.End > snippet.Start)) {
+						
+						if(parts.Any(part => part.SyntaxTree == placed.Tree && part.Span.Start >= snippet.End))
+							kept.Add(name);
+						
+						continue;
+					}
 					
 					foreach(var (from, removable) in syntax) {
 						
@@ -221,7 +223,7 @@ internal sealed partial class CheckSyntaxTool
 			
 			if(moved.Start < 0 || text.ToString(moved) != placed.Tree.GetText(cancellationToken).ToString(snippet))
 				
-				return placed;
+				return placed with { Kept = [..kept.Distinct()] };
 			
 			return placed with { Compilation = compilation, Tree = tree, Snippet = moved, Replaced = [..names.Distinct()], Kept = [..kept.Distinct()] };
 		}
@@ -282,10 +284,14 @@ internal sealed partial class CheckSyntaxTool
 				
 				// A partial member's two parts are two symbols, and the type's members list the
 				// definition: a snippet that implements one replaces the implementation, never the
-				// definition it is to be paired with.
+				// definition it is to be paired with. The definition is paired with the implementation
+				// declared first, which is the snippet's where its place comes before the existing one;
+				// that one is then a member of its own, listed beside the definition.
 				if(IsPartialImplementation(declared, declaration)) {
 					
-					if(PartialImplementationOf(other) is { } implementation && !SymbolEqualityComparer.Default.Equals(implementation, declared))
+					if(other is IMethodSymbol { IsPartialDefinition: false } or IPropertySymbol { IsPartialDefinition: false })
+						yield return other;
+					else if(PartialImplementationOf(other) is { } implementation && !SymbolEqualityComparer.Default.Equals(implementation, declared))
 						yield return implementation;
 				}
 				else
