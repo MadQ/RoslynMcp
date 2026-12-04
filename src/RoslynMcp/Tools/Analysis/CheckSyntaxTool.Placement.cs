@@ -1,0 +1,393 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
+
+namespace RoslynMcp.Tools;
+
+internal sealed partial class CheckSyntaxTool
+{
+	/// <summary>
+	///     A snippet checked as if it were pasted into a file (#625). The snippet goes into a copy of the
+	///     file's tree in the project's compilation, so the file's usings, aliases, namespace, nullable
+	///     context and type (its type parameters, its private members, those of its other parts) all
+	///     apply: the snippet was added as a file of its own before, which saw only global usings.
+	///     Members go before the closing brace of the file's type, types and a snippet without a type
+	///     at the end of the file's namespace, and a snippet with using directives, a namespace or
+	///     top-level statements is the file's whole new content. What the snippet declares takes the
+	///     place of what the file's type or namespace already declares of the same kind and name (a
+	///     method: the same parameter types), since the commonest snippet is a member about to be
+	///     replaced, and a copy beside the original was a CS0111 and every call to it ambiguous.
+	/// </summary>
+	private static class Placement
+	{
+		/// <summary>The snippet's place in the compilation it is checked in, and what it was placed in.</summary>
+		internal sealed record Placed(Compilation Compilation, SyntaxTree Tree, TextSpan Snippet, string Where, string[] Replaced);
+		
+		/// <summary>
+		///     Places <paramref name="code"/> in <paramref name="file"/>. Null when the file has several
+		///     types and <paramref name="containingType"/> picks none of them: <paramref name="candidates"/>
+		///     are the types to choose from, and <paramref name="unmatched"/> says whether a name was given.
+		/// </summary>
+		public static Placed? Place(Compilation compilation, SyntaxTree file, string code, bool wrapInClass, string? containingType,
+			out TypeDeclarationSyntax[] candidates, out bool unmatched, CancellationToken cancellationToken)
+		{
+			candidates = [];
+			unmatched  = false;
+			
+			var root = (CompilationUnitSyntax) file.GetRoot(cancellationToken);
+			var text = file.GetText(cancellationToken);
+			
+			if(!wrapInClass && IsWholeFile(code, file.Options)) {
+				
+				var whole = file.WithChangedText(text.Replace(new TextSpan(0, text.Length), code));
+				
+				return new(compilation.ReplaceSyntaxTree(file, whole), whole, new TextSpan(0, code.Length), "the whole file", []);
+			}
+			
+			// Where it goes: (position, length replaced, text before the snippet, text after it). The
+			// text after it begins with a line break, which is what finds the snippet again after the
+			// replaced declarations are taken out (Replace).
+			int    position;
+			var    removed = 0;
+			string prefix;
+			string suffix;
+			string where;
+			var    replaces = true;
+			
+			var types = Types(root);
+			
+			if(wrapInClass && Choose(types, containingType, out candidates, out unmatched) is { } type) {
+				
+				where = $"{Kind(type)} {Chain(type)}";
+				
+				// A type without a body ('record R(int X);') gets one in place of its semicolon.
+				if(type.OpenBraceToken.IsKind(SyntaxKind.None) || type.OpenBraceToken.IsMissing) {
+					
+					position = type.SemicolonToken.SpanStart;
+					removed  = type.SemicolonToken.Span.Length;
+					prefix   = "\n{\n";
+					suffix   = "\n}";
+				}
+				else {
+					
+					position = type.CloseBraceToken.SpanStart;
+					prefix   = "\n";
+					suffix   = "\n";
+				}
+			}
+			else {
+				
+				// Several types and none named, or a name that matches none: the caller chooses.
+				if(wrapInClass && (types.Length > 0 || unmatched))
+					
+					return null;
+				
+				// No type to put members in, or a snippet of types: the end of the file's namespace.
+				var ns = types.FirstOrDefault()?.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()
+					?? root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<BaseNamespaceDeclarationSyntax>().LastOrDefault()
+				;
+				
+				position = ns is NamespaceDeclarationSyntax block ? block.CloseBraceToken.SpanStart : root.EndOfFileToken.FullSpan.Start;
+				where    = ns is null ? "the end of the file" : $"the end of namespace {ns.Name}";
+				
+				if(wrapInClass) {
+					
+					// Members with no type of the file to go in: the wrapper class, in the file's namespace.
+					prefix   = "\nclass __CheckSyntax__ {\n";
+					suffix   = "\n}\n";
+					replaces = false;
+				}
+				else {
+					
+					prefix = "\n";
+					suffix = "\n";
+				}
+			}
+			
+			var start  = position + prefix.Length;
+			var placed = file.WithChangedText(text.WithChanges(new TextChange(new TextSpan(position, removed), prefix + code + suffix)));
+			var first  = new Placed(compilation.ReplaceSyntaxTree(file, placed), placed, new TextSpan(start, code.Length), where, []);
+			
+			// A snippet that does not parse declares nothing to replace, and could have taken the
+			// file's closing braces for its own.
+			return replaces && !placed.GetDiagnostics(cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error && first.Snippet.IntersectsWith(d.Location.SourceSpan))
+				? TryReplace(first, cancellationToken)
+				: first
+			;
+		}
+		
+		// The snippet placed as it is, where taking out what it replaces fails on a shape of the file
+		// nobody foresaw: a check that reports a CS0111 too many is worth more than none.
+		static Placed TryReplace(Placed placed, CancellationToken cancellationToken)
+		{
+			try {
+				
+				return Replace(placed, cancellationToken);
+			}
+			catch(Exception ex) when(ex is InvalidOperationException or ArgumentException) {
+				
+				return placed;
+			}
+		}
+		
+		/// <summary>
+		///     Takes out of the compilation what the snippet's own declarations stand in place of: a
+		///     declaration of the snippet's container with the snippet's name and kind, outside the
+		///     snippet, wherever its parts are.
+		/// </summary>
+		static Placed Replace(Placed placed, CancellationToken cancellationToken)
+		{
+			var model   = placed.Compilation.GetSemanticModel(placed.Tree);
+			var root    = placed.Tree.GetRoot(cancellationToken);
+			var snippet = placed.Snippet;
+			var gone    = new Dictionary<SyntaxTree, HashSet<SyntaxNode>>();
+			var names   = new List<string>();
+			
+			foreach(var node in root.DescendantNodes(snippet)) {
+				
+				if(!snippet.Contains(node.Span) || node.Parent is null || snippet.Contains(node.Parent.Span) || node is not MemberDeclarationSyntax member)
+					
+					continue;
+				
+				foreach(var declared in Declared(model, member, cancellationToken))
+				foreach(var other in Clashing(declared, member)) {
+					
+					// The snippet's own declaration stays. A part in this file after the snippet, whose
+					// removal would move the snippet's end, is left as it is, and the rest with it.
+					var parts = other.DeclaringSyntaxReferences.RemoveAll(part => part.SyntaxTree == placed.Tree && snippet.Contains(part.Span));
+					
+					if(parts.IsEmpty || parts.Any(part => part.SyntaxTree == placed.Tree && part.Span.End > snippet.Start))
+						
+						continue;
+					
+					foreach(var part in parts) {
+						
+						var syntax = Removable(part.GetSyntax(cancellationToken));
+						
+						if(!gone.TryGetValue(part.SyntaxTree, out var nodes))
+							gone[part.SyntaxTree] = nodes = [];
+						
+						nodes.Add(syntax);
+					}
+					
+					names.Add(other.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat));
+				}
+			}
+			
+			if(gone.Count == 0)
+				
+				return placed;
+			
+			var compilation = placed.Compilation;
+			var tree        = placed.Tree;
+			
+			foreach(var (from, nodes) in gone) {
+				
+				var kept = from.GetRoot(cancellationToken).RemoveNodes(nodes, SyntaxRemoveOptions.KeepDirectives)!;
+				var next = from.WithRootAndOptions(kept, from.Options);
+				
+				compilation = compilation.ReplaceSyntaxTree(from, next);
+				
+				if(from == placed.Tree)
+					tree = next;
+			}
+			
+			// Everything taken out of the snippet's own file lay before it, so the text after it is
+			// as long as it was.
+			var text  = tree.GetText(cancellationToken);
+			var end   = text.Length - (placed.Tree.GetText(cancellationToken).Length - snippet.End);
+			var moved = new TextSpan(end - snippet.Length, snippet.Length);
+			
+			if(moved.Start < 0 || text.ToString(moved) != placed.Tree.GetText(cancellationToken).ToString(snippet))
+				
+				return placed;
+			
+			return placed with { Compilation = compilation, Tree = tree, Snippet = moved, Replaced = [..names.Distinct()] };
+		}
+		
+		/// <summary>The symbols a member declaration of the snippet declares: one per variable of a field.</summary>
+		static IEnumerable<ISymbol> Declared(SemanticModel model, MemberDeclarationSyntax member, CancellationToken cancellationToken)
+		{
+			if(member is BaseFieldDeclarationSyntax field) {
+				
+				foreach(var variable in field.Declaration.Variables)
+					if(model.GetDeclaredSymbol(variable, cancellationToken) is { } symbol)
+						yield return symbol;
+			}
+			else if(model.GetDeclaredSymbol(member, cancellationToken) is { } symbol)
+				
+				yield return symbol;
+		}
+		
+		/// <summary>
+		///     The declarations of the snippet symbol's container that it stands in place of: of a method,
+		///     the method of its name and parameter types; of an indexer, the indexer of its parameter
+		///     types; of anything else, every other member of its name that is no method, and of a type,
+		///     the type of its name and arity. A partial declaration the snippet completes is the same
+		///     symbol, and no other.
+		/// </summary>
+		static IEnumerable<ISymbol> Clashing(ISymbol declared, MemberDeclarationSyntax declaration)
+		{
+			// Two declarations of one type name that are not both partial are one symbol to the
+			// compiler, with CS0101 on the second: the other declarations of the snippet's own symbol
+			// are then what it replaces.
+			if(declared is INamedTypeSymbol && declaration is BaseTypeDeclarationSyntax typeDeclaration && !typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword))
+				
+				yield return declared;
+			
+
+			IEnumerable<ISymbol> named = declared switch {
+				INamedTypeSymbol { ContainingType: { } outer } type => outer.GetTypeMembers(type.Name, type.Arity),
+				INamedTypeSymbol type                                => type.ContainingNamespace.GetTypeMembers(type.Name, type.Arity),
+				_                                                     => declared.ContainingType?.GetMembers(declared.Name) ?? [],
+			};
+			
+			foreach(var other in named) {
+				
+				if(SymbolEqualityComparer.Default.Equals(other, declared) || other.IsImplicitlyDeclared || other.DeclaringSyntaxReferences.IsEmpty)
+					
+					continue;
+				
+				var clash = (declared, other) switch {
+					(IMethodSymbol mine, IMethodSymbol theirs)                                         => SameSignature(mine, theirs),
+					(IPropertySymbol { IsIndexer: true } mine, IPropertySymbol { IsIndexer: true } theirs) => SameParameters(mine.Parameters, theirs.Parameters),
+					(IMethodSymbol, _) or (_, IMethodSymbol)                                           => false,
+					_                                                                                  => true,
+				};
+				
+				if(clash)
+					yield return other;
+			}
+		}
+		
+		static bool SameSignature(IMethodSymbol mine, IMethodSymbol theirs)
+			=> mine.MethodKind == theirs.MethodKind
+				&& mine.Arity == theirs.Arity
+				&& SameParameters(mine.Parameters, theirs.Parameters)
+				&& (mine.MethodKind != MethodKind.Conversion || SameType(mine.ReturnType, theirs.ReturnType))
+		;
+		
+		static bool SameParameters(System.Collections.Immutable.ImmutableArray<IParameterSymbol> mine, System.Collections.Immutable.ImmutableArray<IParameterSymbol> theirs)
+		{
+			if(mine.Length != theirs.Length)
+				
+				return false;
+			
+			for(var i = 0; i < mine.Length; i++)
+				
+				// 'ref' and 'out' are one signature to the compiler, and either differs from neither.
+				if(!SameType(mine[i].Type, theirs[i].Type) || (mine[i].RefKind == RefKind.None) != (theirs[i].RefKind == RefKind.None))
+					
+					return false;
+			
+			return true;
+		}
+		
+		// A method's own type parameter is the same in two declarations by its position, not its name.
+		static bool SameType(ITypeSymbol mine, ITypeSymbol theirs)
+			=> SymbolEqualityComparer.Default.Equals(mine, theirs)
+				|| mine is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } a
+					&& theirs is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } b
+					&& a.Ordinal == b.Ordinal
+		;
+		
+		/// <summary>The node to take out for a declaration: a field's whole statement when it declares only this variable.</summary>
+		static SyntaxNode Removable(SyntaxNode declaration)
+			=> declaration is VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Variables.Count: 1, Parent: { } statement } }
+				? statement
+				: declaration
+		;
+		
+		/// <summary>
+		///     A snippet that is a file of its own: using directives, an assembly attribute, a namespace or
+		///     top-level statements cannot be pasted into the middle of a file, and say the snippet is the
+		///     whole of it.
+		/// </summary>
+		static bool IsWholeFile(string code, ParseOptions options)
+			=> CSharpSyntaxTree.ParseText(code, (CSharpParseOptions) options).GetRoot() is CompilationUnitSyntax unit
+				&& (unit.Usings.Count > 0 || unit.Externs.Count > 0 || unit.AttributeLists.Count > 0
+					|| unit.Members.Any(member => member is BaseNamespaceDeclarationSyntax or GlobalStatementSyntax))
+		;
+		
+		/// <summary>The types of a file that can hold members: classes, structs, interfaces and records, nested ones too.</summary>
+		public static TypeDeclarationSyntax[] Types(CompilationUnitSyntax root)
+			=> [..root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax).OfType<TypeDeclarationSyntax>()];
+		
+		/// <summary>
+		///     The type the snippet goes in: the one <paramref name="containingType"/> names (its name, the
+		///     names of the types around it, or with its namespace too), else the file's one type at file
+		///     or namespace level. Null with the candidates when that is not one.
+		/// </summary>
+		static TypeDeclarationSyntax? Choose(TypeDeclarationSyntax[] types, string? containingType, out TypeDeclarationSyntax[] candidates, out bool unmatched)
+		{
+			unmatched  = false;
+			candidates = [];
+			
+			if(string.IsNullOrWhiteSpace(containingType)) {
+				
+				var outer = Array.FindAll(types, type => type.Parent is not TypeDeclarationSyntax);
+				
+				if(outer.Length == 1)
+					
+					return outer[0];
+				
+				candidates = types;
+				
+				return null;
+			}
+			
+			var wanted  = WithoutTypeArguments(containingType.Trim());
+			var matches = Array.FindAll(types, type => Chain(type) is var chain
+				&& (chain == wanted || chain.EndsWith("." + wanted, StringComparison.Ordinal) || Qualified(type) == wanted)
+			);
+			
+			if(matches.Length == 1)
+				
+				return matches[0];
+			
+			unmatched  = matches.Length == 0;
+			candidates = matches.Length == 0 ? types : matches;
+			
+			return null;
+		}
+		
+		/// <summary>The type's name with the names of the types around it: 'Outer.Inner'.</summary>
+		public static string Chain(TypeDeclarationSyntax type)
+			=> string.Join('.', type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse().Select(part => part.Identifier.ValueText));
+		
+		static string Qualified(TypeDeclarationSyntax type)
+			=> type.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns => ns.Name.ToString()).Append(Chain(type)) is var parts
+				? string.Join('.', parts)
+				: Chain(type)
+		;
+		
+		static string WithoutTypeArguments(string name)
+		{
+			var builder = new System.Text.StringBuilder(name.Length);
+			var depth   = 0;
+			
+			foreach(var c in name) {
+				
+				if(c == '<')
+					depth++;
+				else if(c == '>')
+					depth--;
+				else if(depth == 0 && !char.IsWhiteSpace(c))
+					builder.Append(c);
+			}
+			
+			return builder.ToString();
+		}
+		
+		public static string Kind(TypeDeclarationSyntax type)
+			=> type switch {
+				RecordDeclarationSyntax record when record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) => "record struct",
+				RecordDeclarationSyntax                                                                          => "record",
+				StructDeclarationSyntax                                                                          => "struct",
+				InterfaceDeclarationSyntax                                                                       => "interface",
+				_                                                                                                => "class",
+			}
+		;
+	}
+}
