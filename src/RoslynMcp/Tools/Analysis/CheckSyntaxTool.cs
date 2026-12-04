@@ -123,19 +123,18 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 			}
 			
 			// The snippet's own findings only, asked of its one tree: the rest of the project is not
-			// diagnosed, and its findings are not the snippet's. A syntax error the snippet causes can
-			// be reported past it (an unclosed brace, at the end of the file), so every syntax error
-			// the file did not have counts; the compiler's other findings count inside the snippet.
-			var syntax = Added(tree.GetDiagnostics(cancellationToken), original?.GetDiagnostics(cancellationToken), span);
+			// diagnosed, and its findings are not the snippet's. What the snippet causes can be
+			// reported outside it, an unclosed brace at the end of the file, a struct's field
+			// initializer on the struct (CS8983), so every finding of the tree that the file did not
+			// have counts. A snippet that is the whole file has nothing of the file's to compare with.
+			IEnumerable<Diagnostic>? before = original is null || span.Length == tree.Length
+				? null
+				: compilation.GetSemanticModel(original).GetDiagnostics(null, cancellationToken)
+			;
 			
 			snippet     = tree.GetText(cancellationToken).Lines.GetLinePositionSpan(span);
-			diagnostics = [..syntax.Concat(check.GetSemanticModel(tree).GetDiagnostics(span, cancellationToken)
-					.Where(d =>
-						d.Location.IsInSource &&
-						d.Location.SourceTree == tree &&
-						span.IntersectsWith(d.Location.SourceSpan) &&
-						!syntax.Contains(d)))
-				.Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
+			diagnostics = [..Added(check.GetSemanticModel(tree).GetDiagnostics(null, cancellationToken), before, span)
+				.Where(d => d.Location.IsInSource && d.Location.SourceTree == tree && d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
 				.OrderBy(d => d.Location.SourceSpan.Start)
 			];
 			
@@ -230,7 +229,7 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 	}
 
 	/// <summary>
-	///     The syntax errors of the checked tree that the file it was made from did not have, compared
+	///     The findings of the checked tree that the file it was made from did not have, compared
 	///     by code and message, as many of each as are new. The file's own errors are matched with the
 	///     ones outside the snippet first: an error of the snippet that the file also has somewhere is
 	///     still the snippet's, and the file's is not reported in its place.

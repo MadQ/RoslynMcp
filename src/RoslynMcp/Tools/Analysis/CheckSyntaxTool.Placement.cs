@@ -151,7 +151,10 @@ internal sealed partial class CheckSyntaxTool
 			
 			foreach(var node in root.DescendantNodes(snippet)) {
 				
-				if(!snippet.Contains(node.Span) || node.Parent is null || snippet.Contains(node.Parent.Span) || node is not MemberDeclarationSyntax member)
+				// The snippet's own declarations, and the members of a partial type it declares: that
+				// type is one with the file's, so it replaces nothing itself, and its members are what
+				// stand in place of the type's.
+				if(!snippet.Contains(node.Span) || node is not MemberDeclarationSyntax member || !StandsInPlace(member, snippet))
 					
 					continue;
 				
@@ -227,6 +230,17 @@ internal sealed partial class CheckSyntaxTool
 			
 			return placed with { Compilation = compilation, Tree = tree, Snippet = moved, Replaced = [..names.Distinct()], Kept = [..kept.Distinct()] };
 		}
+		
+		/// <summary>
+		///     Whether a declaration of the snippet stands in place of the file's: one at the snippet's
+		///     top, or a member of a partial type of the snippet that does, which is one type with the
+		///     file's.
+		/// </summary>
+		static bool StandsInPlace(SyntaxNode node, TextSpan snippet)
+			=> node.Parent is { } parent
+				&& (!snippet.Contains(parent.Span)
+					|| parent is TypeDeclarationSyntax type && type.Modifiers.Any(SyntaxKind.PartialKeyword) && StandsInPlace(type, snippet))
+		;
 		
 		/// <summary>The symbols a member declaration of the snippet declares: one per variable of a field.</summary>
 		static IEnumerable<ISymbol> Declared(SemanticModel model, MemberDeclarationSyntax member, CancellationToken cancellationToken)
@@ -403,9 +417,10 @@ internal sealed partial class CheckSyntaxTool
 			candidates = [];
 			
 			// The parts of one partial type in the file are one candidate, which no name could tell apart:
-			// its first part is where the snippet goes, and a list names it once.
+			// its first part is where the snippet goes, and a list names it once. Every enclosing type's
+			// type parameters count: Outer.Inner and Outer<T>.Inner are two types.
 			static TypeDeclarationSyntax[] OnePerType(TypeDeclarationSyntax[] found)
-				=> [..found.GroupBy(type => (Qualified(type), type.Arity)).Select(parts => parts.First())];
+				=> [..found.GroupBy(type => string.Join('.', Segments(type).Select(segment => $"{segment.Name}`{segment.Arity}"))).Select(parts => parts.First())];
 			
 			if(string.IsNullOrWhiteSpace(containingType)) {
 				
@@ -420,13 +435,17 @@ internal sealed partial class CheckSyntaxTool
 				return null;
 			}
 			
-			// Type arguments given ('Foo<T>', 'Foo<,>') say the arity, which tells 'Foo' from 'Foo<T>'.
-			var wanted  = WithoutTypeArguments(containingType.Trim());
-			var arity   = ArityOf(containingType.Trim());
-			var matches = OnePerType(Array.FindAll(types, type => Chain(type) is var chain
-				&& (chain == wanted || chain.EndsWith("." + wanted, StringComparison.Ordinal) || Qualified(type) == wanted)
-				&& (arity is null || type.Arity == arity)
-			));
+			// The name is read as C# reads it: a part without type arguments is the type without type
+			// parameters ('Foo' is not 'Foo<T>'). Only where that names nothing does a part without them
+			// stand for any arity, so a generic type is still found by its plain name.
+			var wanted = Segments(containingType);
+			var exact  = OnePerType(Array.FindAll(types, type => Matches(type, wanted, exact: true)));
+			
+			if(exact.Length == 1)
+				
+				return exact[0];
+			
+			var matches = exact.Length > 0 ? exact : OnePerType(Array.FindAll(types, type => Matches(type, wanted, exact: false)));
 			
 			if(matches.Length == 1)
 				
@@ -437,16 +456,66 @@ internal sealed partial class CheckSyntaxTool
 			
 			return null;
 		}
-		
-		/// <summary>The type's name with the names of the types around it: 'Outer.Inner'.</summary>
-		public static string Chain(TypeDeclarationSyntax type)
-			=> string.Join('.', type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse().Select(part => part.Identifier.ValueText));
-		
-		static string Qualified(TypeDeclarationSyntax type)
-			=> type.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns => ns.Name.ToString()).Append(Chain(type)) is var parts
-				? string.Join('.', parts)
-				: Chain(type)
+
+		/// <summary>
+		///     Whether <paramref name="wanted"/>, its parts read from the end, names <paramref name="type"/>
+		///     with the types and namespaces around it: each part's name, and its arity where the part has
+		///     type arguments, or with <paramref name="exact"/> none where it has none.
+		/// </summary>
+		static bool Matches(TypeDeclarationSyntax type, (string Name, int? Arity)[] wanted, bool exact)
+		{
+			var own = Segments(type);
+			
+			if(wanted.Length == 0 || wanted.Length > own.Length)
+				
+				return false;
+			
+			for(var i = 1; i <= wanted.Length; i++) {
+				
+				var (name, arity) = wanted[^i];
+				var segment       = own[^i];
+				
+				if(name != segment.Name || (arity ?? (exact ? 0 : segment.Arity)) != segment.Arity)
+					
+					return false;
+			}
+			
+			return true;
+		}
+
+		/// <summary>The parts of a type's full name: its namespaces, each of arity 0, then its types with theirs.</summary>
+		static (string Name, int Arity)[] Segments(TypeDeclarationSyntax type)
+			=> [
+				..type.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().SelectMany(ns => ns.Name.ToString().Split('.')).Select(name => (name.Trim(), 0)),
+				..type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse().Select(part => (part.Identifier.ValueText, part.Arity)),
+			]
 		;
+
+		/// <summary>The parts of a name as written ('A.Outer&lt;T&gt;.Inner'), each with the arity its type arguments say, or none.</summary>
+		static (string Name, int? Arity)[] Segments(string name)
+		{
+			var parts = new List<(string, int?)>();
+			var depth = 0;
+			var start = 0;
+			
+			for(var i = 0; i <= name.Length; i++) {
+				
+				if(i < name.Length && name[i] == '<')
+					depth++;
+				else if(i < name.Length && name[i] == '>')
+					depth--;
+				
+				if(i == name.Length || name[i] == '.' && depth == 0) {
+					
+					var part = name[start..i];
+					
+					parts.Add((WithoutTypeArguments(part), ArityOf(part)));
+					start = i + 1;
+				}
+			}
+			
+			return [..parts];
+		}
 		
 		/// <summary>The type's name as written, with the types around it and their type parameters: 'Outer<T>.Inner'.</summary>
 		public static string Display(TypeDeclarationSyntax type)

@@ -44,6 +44,13 @@ static class CheckSyntaxInFileTests
 	
 	const string Twin = "namespace Fx625;\n\npublic partial class Twin\n{\n\tint a;\n}\n\npublic partial class Twin\n{\n\tpublic int Size() => 1;\n}\n";
 	
+	// A partial type rewritten whole with wrapInClass: false, its member in the part the file has.
+	const string PartX = "namespace Fx625;\n\npublic partial class PX\n{\n\tint X => 0;\n}\n";
+	// Inner in Outer and in Outer<T>: the enclosing type's arity tells them apart.
+	const string Nest = "namespace Fx625\n{\n\tpublic class Outer\n\t{\n\t\tpublic class Inner\n\t\t{\n\t\t\tint a;\n\t\t}\n\t}\n\n\tpublic class Outer<T>\n\t{\n\t\tpublic class Inner\n\t\t{\n\t\t\tT b = default!;\n\t\t}\n\t}\n}\n";
+	// A struct without a constructor: a field initializer in it is an error the compiler reports on the struct.
+	const string Plain = "namespace Fx625;\n\npublic struct Plain\n{\n}\n";
+	
 	internal static TestGroup Build(TestContext ctx)
 	{
 		var fx = TestFixtures.NewMsBuildProject("CheckSyntax625", targetFrameworks: "net10.0");
@@ -58,6 +65,9 @@ static class CheckSyntaxInFileTests
 		fx.Write("Pair.cs", Pair);
 		fx.Write("Gen.cs", Gen);
 		fx.Write("Spaces.cs", Spaces);
+		fx.Write("PartX.cs", PartX);
+		fx.Write("Nest.cs", Nest);
+		fx.Write("Plain.cs", Plain);
 		
 		Task<JsonNode?> Check(string code, string? filePath, string? containingType = null, bool wrapInClass = true)
 			=> ctx.CallToolJsonAsync("roslyn_check_syntax", new { code, includeSemantics = true, filePath, containingType, wrapInClass, projectPath = fx.Csproj });
@@ -269,6 +279,31 @@ static class CheckSyntaxInFileTests
 				string[] Names(JsonNode? answer) => [..(answer?["candidates"]?.AsArray() ?? []).Select(candidate => candidate?["containingType"]?.GetValue<string>() ?? "")];
 				
 				return Verdict(Names(needed).SequenceEqual(["Fx625.A.C", "Fx625.B.C"]) && Valid(picked), needed, picked);
+			}),
+			
+			// The snippet's part of a partial type replaces the member the file's part declares: the rewrite of a partial type, not a CS0102.
+			new("check syntax: a partial type rewritten whole replaces the members of the file's part", async () => {
+				
+				var answer = await Check("public partial class PX\n{\n\tint X => 1;\n}\n", "PartX.cs", wrapInClass: false);
+				
+				return Verdict(Valid(answer) && Replaced(answer).Any(name => name.Contains("X", StringComparison.Ordinal)), answer);
+			}),
+			
+			// Outer.Inner and Outer<T>.Inner are two types: each selector picks its own, and neither is ambiguous.
+			new("check syntax: containingType tells nested types apart by the arity of the type around them", async () => {
+				
+				var generic = await Check("T Get() => b;", "Nest.cs", "Outer<T>.Inner");
+				var plain   = await Check("int Get() => a;", "Nest.cs", "Outer.Inner");
+				
+				return Verdict(Valid(generic) && Valid(plain), generic, plain);
+			}),
+			
+			// CS8983 is reported on the struct's name, outside the snippet: an error the snippet causes counts wherever it is reported.
+			new("check syntax: an error the snippet causes on its container is reported", async () => {
+				
+				var answer = await Check("int x = 1;", "Plain.cs");
+				
+				return Verdict(answer?["valid"]?.GetValue<bool>() == false && answer?.ToJsonString().Contains("CS8983", StringComparison.Ordinal) == true, answer);
 			}),
 			
 			// A type name says nothing where the snippet is not put in a type: said, not dropped.
