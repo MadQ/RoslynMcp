@@ -153,6 +153,24 @@ static class EditingTests
 					"roslyn_replace_in_file",
 					new { filePath = "ranges.txt", pattern = "replace", replacement = "updated", dryRun = true, projectPath = fx.Csproj },
 					data => data?["match_count"]?.GetValue<int>() == 2 && data?["changed_line_ranges"]?.AsArray() is [var first, var second] && first?["start"]?.GetValue<int>() == 1 && first?["end"]?.GetValue<int>() == 1 && second?["start"]?.GetValue<int>() == 3 && second?["end"]?.GetValue<int>() == 3)),
+			
+			// A replacement of two lines takes two, and the second match moves down by the line the
+			// first added: lines 1-2 and 4-5 of the text as written. The match lines alone (1 and 3)
+			// named one line of each and the second in the old numbering.
+			new("roslyn_replace_in_file: changed-line ranges cover every line of a replacement, in the new numbering",
+				() => ctx.RunTestAsync(
+					"roslyn_replace_in_file",
+					new { filePath = "ranges.txt", pattern = "replace", replacement = "up\ndated", replaceAll = true, dryRun = true, projectPath = fx.Csproj },
+					data => data?["match_count"]?.GetValue<int>() == 2 && data?["changed_line_ranges"]?.AsArray() is [var first, var second] && first?["start"]?.GetValue<int>() == 1 && first?["end"]?.GetValue<int>() == 2 && second?["start"]?.GetValue<int>() == 4 && second?["end"]?.GetValue<int>() == 5)),
+			
+			// Whole lines for whole lines: 'replace' and its line break become two lines and their
+			// break, so lines 1-2 and 4-5 again. Counting the replacement's last break as a line named
+			// 'keep' (line 3) too, and ran the two ranges together.
+			new("roslyn_replace_in_file: a replacement of whole lines does not count the unchanged line after it",
+				() => ctx.RunTestAsync(
+					"roslyn_replace_in_file",
+					new { filePath = "ranges.txt", pattern = "replace\n", replacement = "one\ntwo\n", replaceAll = true, dryRun = true, projectPath = fx.Csproj },
+					data => data?["match_count"]?.GetValue<int>() == 2 && data?["changed_line_ranges"]?.AsArray() is [var first, var second] && first?["start"]?.GetValue<int>() == 1 && first?["end"]?.GetValue<int>() == 2 && second?["start"]?.GetValue<int>() == 4 && second?["end"]?.GetValue<int>() == 5)),
 
 			// ── Regression: literal backslash-n in literal mode (#292) ──
 			// Regex.Escape renders a real newline as \n but a literal backslash-n as \\n; the old

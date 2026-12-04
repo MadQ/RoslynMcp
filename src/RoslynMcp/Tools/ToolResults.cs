@@ -1348,7 +1348,16 @@ internal sealed record CheckSyntaxResult(
 	[property: JsonPropertyName("error_count")]   int              ErrorCount,
 	[property: JsonPropertyName("warning_count")] int              WarningCount,
 	[property: JsonPropertyName("items")]         DiagnosticItem[] Items
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>Where a snippet checked in a file went (#625): the file's type, the end of its namespace, or the whole file.</summary>
+	[JsonPropertyName("placed_in")]
+	public string? PlacedIn { get; init; }
+	
+	/// <summary>The declarations of the file the snippet's own took the place of (#625).</summary>
+	[JsonPropertyName("replaced")]
+	public string[]? Replaced { get; init; }
+}
 
 // ── Server info ──────────────────────────────────────────────────────────────
 

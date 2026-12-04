@@ -60,6 +60,7 @@ static class HarnessGroups
 		Group("Multi Edit",                                g => MultiEditTests.Build(g.Ctx)),
 		Group("Edit Encodings",                            g => EditEncodingTests.Build(g.Ctx)),
 		Group("Doc Comment Splits",                        g => DocAttachmentTests.Build(g.Ctx)),
+		Group("Check Syntax In File",                      g => CheckSyntaxInFileTests.Build(g.Ctx)),
 		AsyncGroup("Reload Flagging",                      g => ReloadFlaggingTests.BuildAsync(g.Ctx)),
 		AsyncGroup("Load Health",                          g => LoadHealthTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),
 		AsyncGroup("Unrestored Projects",                  g => UnrestoredProjectTests.BuildAsync(g.Ctx, g.LogDir, g.LogGlob)),

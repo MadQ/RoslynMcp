@@ -300,13 +300,15 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		// insert the replacement VERBATIM, so a '$' (or '$1', '$&', '$$') in it stays literal in those
 		// modes. Match by match and not with Regex.Replace: with inMember, only some of the pattern's
 		// matches are replaced, and a batch puts the changes of several edits together.
+		TextChange[] changes = [..matches.Select(match => new TextChange(new TextSpan(match.Index, match.Length), matchMode is MatchMode.Regex ? match.Result(effectiveReplacement) : effectiveReplacement))];
+		
 		return new() {
 			
-			Changes      = [..matches.Select(match => new TextChange(new TextSpan(match.Index, match.Length), matchMode is MatchMode.Regex ? match.Result(effectiveReplacement) : effectiveReplacement))],
+			Changes      = changes,
 			Detail       = $"{matches.Length} replacement(s)",
 			Places       = matches.Length,
 			MatchCount   = matches.Length,
-			ChangedLines = changedLines,
+			ChangedLines = WrittenLines(matches, changes, lineStarts),
 		};
 	}
 	
@@ -433,6 +435,36 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 	}
 	
 	// Returns the 1-based line number for a given character offset.
+	/// <summary>
+	///     The lines the replacements occupy in the text as written: every line of each replacement, from
+	///     the line its match started on, moved by the lines the replacements before it added or took
+	///     away. The match lines alone named one line for a replacement of ten, and lines in the old
+	///     numbering below an earlier replacement that changed the line count.
+	/// </summary>
+	private static int[] WrittenLines(Match[] matches, TextChange[] changes, int[] lineStarts)
+	{
+		var lines = new SortedSet<int>();
+		var shift = 0;
+		
+		for(var i = 0; i < matches.Length; i++) {
+			
+			var first = GetLineNumber(lineStarts, matches[i].Index) + shift;
+			var added = changes[i].NewText!.Count(c => c == '\n');
+			
+			// A replacement of whole lines ends in the line break its match ended in: the line after
+			// it is the one that followed the match, and unchanged. Counted by '\n' alone, as the
+			// line starts are.
+			var last = first + added - (added > 0 && changes[i].NewText!.EndsWith('\n') && matches[i].Value.EndsWith('\n') ? 1 : 0);
+			
+			for(var line = first; line <= last; line++)
+				lines.Add(line);
+			
+			shift += added - matches[i].Value.Count(c => c == '\n');
+		}
+		
+		return [..lines];
+	}
+	
 	private static int GetLineNumber(int[] lineStarts, int charOffset)
 	{
 		var lo = 0;
