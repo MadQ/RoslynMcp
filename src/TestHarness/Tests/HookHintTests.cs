@@ -98,6 +98,13 @@ static class HookHintTests
 				// ToolSearch is Claude Code's: Copilot CLI gets no line that loads the tools (#599).
 				absent:   ["roslyn_read_file", "roslyn_search_files", "ToolSearch"]),
 			
+			// Every tool the read hint names loads upfront (#631), so the hint has no line that loads them.
+			Hint(ctx, "Claude Code Read names tools that load upfront and no ToolSearch",
+				new { hook_event_name = "PreToolUse", tool_name = "Read", tool_input = new { file_path = "src/Foo.cs" } },
+				claudeFormat: true,
+				expected: ["roslyn_read_file", "roslyn_get_file_outline", "roslyn_get_member_body"],
+				absent:   ["ToolSearch"]),
+			
 			// The same event without a result is Copilot's preToolUse, where the only thing a hook
 			// can say is a permission decision. Answered with the hint and "allow", as it was, the
 			// hook granted a permission nobody asked it for, in a field the client does not document.
@@ -485,12 +492,12 @@ static class HookHintTests
 				}.ToJsonString()),
 				expected: null),
 			
-			// A shell hint fills in a call with the command's own arguments, and the file it reads
+			// A shell hint fills in a call with the command's own arguments, and the file it searches
 			// has a name that looks like a tool's: the load line names the tools the hint suggests.
 			Keyed(ctx, "a tool-like file name in a shell command is not loaded as a tool", (config, _) =>
 				File.WriteAllText(Path.Combine(config, ".claude.json"), """{"mcpServers":{"MadQ.RoslynMcp":{"command":"madq-roslynmcp"}}}"""),
 				expected: "mcp__MadQ_RoslynMcp__",
-				command: "cat roslyn_example.cs"),
+				command: "grep -n Foo roslyn_example.cs"),
 			
 			// No entry found: the hint says that a load comes first, and names no key it made up.
 			Keyed(ctx, "without an entry the hint says to load the tools", (_, _) => { }, expected: null),
@@ -546,11 +553,13 @@ static class HookHintTests
 	;
 	
 	/// <summary>
-	///     A Claude Code <c>Read</c> of a C# file in a session of its own directory, with a heartbeat
+	///     A Claude Code <c>Grep</c> over C# files in a session of its own directory, with a heartbeat
 	///     of a server on that directory and a Claude Code config directory, both of the test's own,
 	///     which <paramref name="arrange"/> fills (it gets the config directory and the session's).
-	///     The hint must carry the line that loads the read tools under <paramref name="expected"/>,
-	///     the prefix of the server's tools, or, when that is null, the line without a key.
+	///     The hint must carry the line that loads the search tools under <paramref name="expected"/>,
+	///     the prefix of the server's tools, or, when that is null, the line without a key. A search
+	///     and not a read: every read tool the hint names loads upfront (#631), and a hint that names
+	///     only such tools has no load line. roslyn_search_files loads upfront too and is not in it.
 	/// </summary>
 	static TestCase Keyed(TestContext ctx, string name, Action<string, string> arrange, string? expected, string? command = null)
 		=> new($"hook: {name}", async () => {
@@ -573,7 +582,7 @@ static class HookHintTests
 				arrange(config, session);
 				
 				object hookEvent = command is null
-					? new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Read", tool_input = (object) new { file_path = "src/Foo.cs" } }
+					? new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Grep", tool_input = (object) new { pattern = "Foo", glob = "*.cs" } }
 					: new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Bash", tool_input = (object) new { command } };
 				
 				var output = await RunHookAsync(ctx, hookEvent, heartbeats, config);
@@ -582,7 +591,8 @@ static class HookHintTests
 				
 				var ok = expected is null
 					? hint.Contains("load them with ToolSearch first") && !hint.Contains("mcp__")
-					: hint.Contains($"ToolSearch(\"select:{expected}roslyn_read_file,") && hint.Contains($"{expected}roslyn_get_member_body")
+					: hint.Contains($"ToolSearch(\"select:{expected}roslyn_semantic_search,") && hint.Contains($"{expected}roslyn_find_references")
+						&& !hint.Contains($"{expected}roslyn_search_files")
 						// A name in the command's own arguments is no tool.
 						&& !hint.Contains($"{expected}roslyn_example");
 				

@@ -48,7 +48,7 @@ internal static partial class AgentSkill
 		
 		## When the tools are listed by name only
 		
-		Claude Code defers most MCP tools. Load everything a task needs in one ToolSearch call, with the names as the session lists them: `select:mcp__<server>__roslyn_read_file,mcp__<server>__roslyn_search_files,…`, where `<server>` is the server's key in this session.
+		Claude Code defers most MCP tools. The server has it load `roslyn_read_file`, `roslyn_get_file_outline`, `roslyn_get_member_body`, `roslyn_search_files`, `roslyn_replace_in_file` and `roslyn_multi_edit` from the start. Load the others a task needs in one ToolSearch call, with the names as the session lists them: `select:mcp__<server>__roslyn_get_diagnostics,mcp__<server>__roslyn_replace_in_code,…`, where `<server>` is the server's key in this session.
 		
 		## Reading
 		
@@ -117,7 +117,7 @@ internal static partial class AgentSkill
 	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
 	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
 	/// </summary>
-	internal const int Revision = 1;
+	internal const int Revision = 2;
 	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
 	internal static string Text { get; } = Stamp(Unstamped, Revision);

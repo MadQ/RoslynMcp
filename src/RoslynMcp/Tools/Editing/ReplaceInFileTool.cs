@@ -15,6 +15,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 	
 	public ReplaceInFileTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache, BackupStore backups) : base(workspace, logger, paginationCache) { this.backups = backups; }
 	
+	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_replace_in_file", Destructive = true, Title = "Replace In File", OpenWorld = false)]
 		[Description(
 		"Use for text-level find/replace in any file type — C# source, JSON, XML, .csproj, Markdown, plain text. " +

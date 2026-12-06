@@ -18,7 +18,16 @@ internal static partial class HookCommand
 	{
 		// A shell hint quotes the command's own arguments in the call it fills in, and a file named
 		// roslyn_example.cs is no tool: the names are taken from the text outside the quotes.
-		var names = ToolName().Matches(QuotedText().Replace(hint, "")).Select(m => m.Value).Distinct(StringComparer.Ordinal);
+		// A tool the server marks to load upfront (#631) is there already and needs no load.
+		var names = ToolName().Matches(QuotedText().Replace(hint, ""))
+			.Select(m => m.Value)
+			.Where(name => !UpfrontTools.Names.Contains(name))
+			.Distinct(StringComparer.Ordinal)
+			.ToArray()
+		;
+		
+		if(names.Length == 0)
+			return "";
 		
 		if(ServerKeyFor(workingDirectory) is not { } key)
 			

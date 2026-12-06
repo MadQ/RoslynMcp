@@ -10,6 +10,7 @@ internal sealed class FileOutlineTool : RoslynMcpTool
 {
 	public FileOutlineTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 	
+	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_get_file_outline", ReadOnly = true, Title = "Get File Outline", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Returns a structured outline of a C# file: all types with their kind (class, struct, interface, enum, record, " +

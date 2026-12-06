@@ -10,6 +10,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 {
 	public ReadFileTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 	
+	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_read_file", ReadOnly = true, Title = "Read File", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Use this to read the raw content of any file in the project. " +

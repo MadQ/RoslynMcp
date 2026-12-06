@@ -70,6 +70,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		public string? BackupToken { get; set; }
 	}
 	
+	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_multi_edit", Destructive = true, Title = "Multi Edit", OpenWorld = false)]
 	[Description(
 		"Makes several edits in one call — in one file or several, of mixed kinds — and writes all of them or none. " +
