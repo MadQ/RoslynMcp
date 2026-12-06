@@ -11,7 +11,7 @@ namespace RoslynMcp;
 ///     the first read, search and edit and nothing more: about 6,700 tokens. The batch is in it
 ///     because nine of ten edits in the logs were part of a run of edits (#475). Claude Code keeps
 ///     4,096 characters of the description of a tool that loads upfront, and harness group
-///     <i>Discovery Tools</i> holds each of these under it. Other clients ignore the key.
+///     <i>Discovery Tools</i> holds each of these to it. Other clients ignore the key.
 /// </summary>
 internal static class UpfrontTools
 {

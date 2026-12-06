@@ -200,7 +200,7 @@ static class DiscoveryTests
 			// cut text, in every session. The hook leaves those tools out of the line that loads
 			// tools, from the server's own list, so the attribute on a method and the list must
 			// name the same tools; a tool marked or unmarked on one side only fails here.
-			new("tools/list: the tools marked to load upfront are the server's list, each description under 4,096 characters",
+			new("tools/list: the tools marked to load upfront are the server's list, each description at most 4,096 characters",
 				async () => {
 					
 					var expected = ((IEnumerable<string>) ServerAssembly.Load(ctx).GetType("RoslynMcp.UpfrontTools", throwOnError: true)!
@@ -213,11 +213,11 @@ static class DiscoveryTests
 					var tools  = (await ctx.ReceiveAsync())?["result"]?["tools"]?.AsArray() ?? [];
 					var marked = tools.Where(tool => tool?["_meta"]?["anthropic/alwaysLoad"]?.GetValue<bool>() == true).ToArray();
 					var names  = marked.Select(tool => tool?["name"]?.GetValue<string>() ?? "?").Order(StringComparer.Ordinal).ToArray();
-					var tooLong  = marked.Where(tool => (tool?["description"]?.GetValue<string>().Length ?? 0) >= 4096).Select(tool => tool?["name"]?.GetValue<string>()).ToArray();
+					var tooLong  = marked.Where(tool => (tool?["description"]?.GetValue<string>().Length ?? 0) > 4096).Select(tool => tool?["name"]?.GetValue<string>()).ToArray();
 					
 					return names.SequenceEqual(expected) && tooLong.Length == 0
 						? (true, $"{names.Length} tools")
-						: (false, $"marked: [{string.Join(", ", names)}]; list: [{string.Join(", ", expected)}]; description of 4,096 characters or more: [{string.Join(", ", tooLong)}]");
+						: (false, $"marked: [{string.Join(", ", names)}]; list: [{string.Join(", ", expected)}]; description past 4,096 characters: [{string.Join(", ", tooLong)}]");
 				}),
 			
 			new("roslyn_get_usings: extract using directives from Program.cs",

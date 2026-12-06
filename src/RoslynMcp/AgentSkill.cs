@@ -48,7 +48,7 @@ internal static partial class AgentSkill
 		
 		## When the tools are listed by name only
 		
-		Claude Code defers most MCP tools. The server has it load `roslyn_read_file`, `roslyn_get_file_outline`, `roslyn_get_member_body`, `roslyn_search_files`, `roslyn_replace_in_file` and `roslyn_multi_edit` from the start. Load the others a task needs in one ToolSearch call, with the names as the session lists them: `select:mcp__<server>__roslyn_get_diagnostics,mcp__<server>__roslyn_replace_in_code,…`, where `<server>` is the server's key in this session.
+		Claude Code defers most MCP tools. The server has it load `roslyn_read_file`, `roslyn_get_file_outline`, `roslyn_get_member_body`, `roslyn_search_files`, `roslyn_replace_in_file` and `roslyn_multi_edit` from the start; where they show as deferred, load them as well. Load the others a task needs in one ToolSearch call, with the names as the session lists them: `select:mcp__<server>__roslyn_get_diagnostics,mcp__<server>__roslyn_replace_in_code,…`, where `<server>` is the server's key in this session.
 		
 		## Reading
 		

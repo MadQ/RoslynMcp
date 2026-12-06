@@ -98,13 +98,6 @@ static class HookHintTests
 				// ToolSearch is Claude Code's: Copilot CLI gets no line that loads the tools (#599).
 				absent:   ["roslyn_read_file", "roslyn_search_files", "ToolSearch"]),
 			
-			// Every tool the read hint names loads upfront (#631), so the hint has no line that loads them.
-			Hint(ctx, "Claude Code Read names tools that load upfront and no ToolSearch",
-				new { hook_event_name = "PreToolUse", tool_name = "Read", tool_input = new { file_path = "src/Foo.cs" } },
-				claudeFormat: true,
-				expected: ["roslyn_read_file", "roslyn_get_file_outline", "roslyn_get_member_body"],
-				absent:   ["ToolSearch"]),
-			
 			// The same event without a result is Copilot's preToolUse, where the only thing a hook
 			// can say is a permission decision. Answered with the hint and "allow", as it was, the
 			// hook granted a permission nobody asked it for, in a field the client does not document.
@@ -502,6 +495,32 @@ static class HookHintTests
 			// No entry found: the hint says that a load comes first, and names no key it made up.
 			Keyed(ctx, "without an entry the hint says to load the tools", (_, _) => { }, expected: null),
 			
+			// Every tool the read hint names loads upfront (#631), so under the server's entry the
+			// hint has no line that loads them. An entry with "alwaysLoad": false defers them all, and
+			// without an entry the hook cannot know: both keep the line.
+			new("hook: a read hint has no load line where the server's entry loads its tools upfront", async () => {
+				
+				var hint = await ReadHintAsync(ctx, """{"mcpServers":{"MadQ.RoslynMcp":{"command":"madq-roslynmcp"}}}""");
+				
+				return hint.Contains("roslyn_read_file") && !hint.Contains("ToolSearch") ? (true, "PASS") : (false, $"FAIL  (hint: {hint})");
+			}),
+			
+			new("hook: an entry with alwaysLoad false keeps the load line for the upfront tools", async () => {
+				
+				var hint = await ReadHintAsync(ctx, """{"mcpServers":{"MadQ.RoslynMcp":{"command":"madq-roslynmcp","alwaysLoad":false}}}""");
+				
+				return hint.Contains("ToolSearch(\"select:mcp__MadQ_RoslynMcp__roslyn_") && hint.Contains("mcp__MadQ_RoslynMcp__roslyn_read_file")
+					? (true, "PASS")
+					: (false, $"FAIL  (hint: {hint})");
+			}),
+			
+			new("hook: without an entry a read hint keeps the line that says to load the tools", async () => {
+				
+				var hint = await ReadHintAsync(ctx, null);
+				
+				return hint.Contains("load them with ToolSearch first") ? (true, "PASS") : (false, $"FAIL  (hint: {hint})");
+			}),
+			
 			// Failing open stays right; the reason goes to stderr, where whoever looks into a silent
 			// hook finds it.
 			new("hook: input that is not JSON is answered {} with the reason on stderr", async () => {
@@ -603,6 +622,41 @@ static class HookHintTests
 			}
 		})
 	;
+	
+	/// <summary>
+	///     The hint for a Claude Code <c>Read</c> of a C# file in a session of its own directory, with
+	///     a heartbeat of a server on that directory and <paramref name="claudeJson"/> as the user's
+	///     <c>.claude.json</c> (none when null). The setup of <see cref="Keyed"/>, for the read hint,
+	///     whose tools all load upfront (#631).
+	/// </summary>
+	static async Task<string> ReadHintAsync(TestContext ctx, string? claudeJson)
+	{
+		var root       = Path.Combine(TestFixtures.TempRoot, $"hook-upfront.{Guid.NewGuid():N}");
+		var heartbeats = Path.Combine(root, "heartbeats");
+		var config     = Path.Combine(root, "claude");
+		var session    = Path.Combine(root, "repo");
+		
+		Directory.CreateDirectory(heartbeats);
+		Directory.CreateDirectory(config);
+		Directory.CreateDirectory(Path.Combine(session, ".git"));
+		
+		try {
+			
+			File.WriteAllText(Path.Combine(heartbeats, "heartbeat.4194304"), $"4194304\n{session}");
+			
+			if(claudeJson is not null)
+				File.WriteAllText(Path.Combine(config, ".claude.json"), claudeJson);
+			
+			var output = await RunHookAsync(ctx,
+				new { hook_event_name = "PreToolUse", cwd = session, session_id = Guid.NewGuid().ToString(), tool_name = "Read", tool_input = new { file_path = "src/Foo.cs" } },
+				heartbeats, config);
+			
+			return output?["hookSpecificOutput"]?["additionalContext"]?.GetValue<string>() ?? "(no hint)";
+		}
+		finally {
+			Directory.Delete(root, recursive: true);
+		}
+	}
 	
 
 	static TestCase Hint(TestContext ctx, string name, object hookEvent, bool claudeFormat, string[] expected, string[] absent)

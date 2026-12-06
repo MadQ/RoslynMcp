@@ -313,9 +313,10 @@ internal static partial class HookCommand
 			var first = isCopilotFormat || candidate.Value.Full == candidate.Value.Short || FirstInSession(sessionId, candidate.Value.Kind);
 			var hint  = first ? candidate.Value.Full : candidate.Value.Short;
 
-			// Every Claude Code hint says how to load the tools it names, the short form too: a
-			// session keeps its id through /compact, and an agent that lost the first hint's text
-			// then gets short ones only. Copilot CLI has no such step.
+			// Every Claude Code hint says how to load the deferred tools it names, the short form
+			// too: a session keeps its id through /compact, and an agent that lost the first hint's
+			// text then gets short ones only. A hint that names only tools loaded from the start
+			// (#631) has no such line. Copilot CLI has no such step.
 			if(!isCopilotFormat)
 				hint += LoadLine(hint, workingDirectory);
 
