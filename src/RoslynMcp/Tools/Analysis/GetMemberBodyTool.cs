@@ -9,6 +9,7 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 {
 	public GetMemberBodyTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 	
+	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_get_member_body", ReadOnly = true, Title = "Get Member Body", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Returns the full source code of a single method, property, field, or type by name — including " +

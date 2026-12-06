@@ -195,6 +195,31 @@ static class DiscoveryTests
 						: (false, $"not listed: [{string.Join(", ", unknown)}]; not named: [{string.Join(", ", missing)}]");
 				}),
 			
+			// Claude Code loads a tool upfront when its tools/list entry says so in _meta (#631),
+			// and keeps 4,096 characters of such a tool's description: past that the agent reads a
+			// cut text, in every session. The hook leaves those tools out of the line that loads
+			// tools, from the server's own list, so the attribute on a method and the list must
+			// name the same tools; a tool marked or unmarked on one side only fails here.
+			new("tools/list: the tools marked to load upfront are the server's list, each description at most 4,096 characters",
+				async () => {
+					
+					var expected = ((IEnumerable<string>) ServerAssembly.Load(ctx).GetType("RoslynMcp.UpfrontTools", throwOnError: true)!
+						.GetField("Names", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!)
+						.Order(StringComparer.Ordinal)
+						.ToArray();
+					
+					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/list", @params = new { } });
+					
+					var tools  = (await ctx.ReceiveAsync())?["result"]?["tools"]?.AsArray() ?? [];
+					var marked = tools.Where(tool => tool?["_meta"]?["anthropic/alwaysLoad"]?.GetValue<bool>() == true).ToArray();
+					var names  = marked.Select(tool => tool?["name"]?.GetValue<string>() ?? "?").Order(StringComparer.Ordinal).ToArray();
+					var tooLong  = marked.Where(tool => (tool?["description"]?.GetValue<string>().Length ?? 0) > 4096).Select(tool => tool?["name"]?.GetValue<string>()).ToArray();
+					
+					return names.SequenceEqual(expected) && tooLong.Length == 0
+						? (true, $"{names.Length} tools")
+						: (false, $"marked: [{string.Join(", ", names)}]; list: [{string.Join(", ", expected)}]; description past 4,096 characters: [{string.Join(", ", tooLong)}]");
+				}),
+			
 			new("roslyn_get_usings: extract using directives from Program.cs",
 				() => ctx.RunTestAsync(
 					"roslyn_get_usings",

@@ -518,7 +518,7 @@ The two differ because the clients do. Claude Code lets a `PreToolUse` hook add 
 
 The hook stays silent unless a RoslynMcp server is running for the directory the session works in: a server started on that directory, on one above it, or on one inside it. A server that belongs to another project does not count, so a session without RoslynMcp is not pointed at tools it does not have.
 
-In Claude Code the first hint of each kind in a session is the full one, and the hints after it are a short line naming the tools. Every hint also says how to load the tools it names, since Claude Code usually defers an MCP server's tools until a `ToolSearch` loads them: with the key the server is configured under (found in `~/.claude.json`, for the project or the user, or in the project's `.mcp.json`; a server the project's settings disable does not count), it is the exact call, `ToolSearch("select:mcp__MadQ_RoslynMcp__roslyn_read_file,…")`. The hook remembers which sessions it has hinted in small files under `%LOCALAPPDATA%\RoslynMcp\hook-sessions` (beside the heartbeats, so `ROSLYNMCP_HEARTBEAT_PATH` moves them too), deleted after a day.
+In Claude Code the first hint of each kind in a session is the full one, and the hints after it are a short line naming the tools. Every hint that names a deferred tool also says how to load it, since Claude Code usually defers an MCP server's tools until a `ToolSearch` loads them: with the key the server is configured under (found in `~/.claude.json`, for the project or the user, or in the project's `.mcp.json`; a server the project's settings disable does not count), it is the exact call, `ToolSearch("select:mcp__MadQ_RoslynMcp__roslyn_read_file,…")`. The hook remembers which sessions it has hinted in small files under `%LOCALAPPDATA%\RoslynMcp\hook-sessions` (beside the heartbeats, so `ROSLYNMCP_HEARTBEAT_PATH` moves them too), deleted after a day.
 
 Independent of the hook, the server sends its clients instructions when a session starts: which `roslyn_*` tools take the place of reading, searching and editing a C# file. A client puts them in the agent's context even while the tools themselves are deferred.
 
@@ -527,6 +527,16 @@ Independent of the hook, the server sends its clients instructions when a sessio
 **Upgrading from a version before this one (Claude Code):** run `madq-roslynmcp setup` again. Earlier versions started the hook for the built-in file tools only; the new entry adds the shell tools (`Bash`, `PowerShell`) and keeps the hook's command as it is.
 
 `madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear.
+
+### Tools loaded from the start (Claude Code)
+
+Claude Code defers MCP tools: an agent sees their names, and has to load a tool with `ToolSearch` before it can call it, while its built-in Read, Grep and Edit are always there. The server asks Claude Code to load six tools from the start instead, the first reads, searches and edits: `roslyn_read_file`, `roslyn_get_file_outline`, `roslyn_get_member_body`, `roslyn_search_files`, `roslyn_replace_in_file` and `roslyn_multi_edit`. Their definitions take about 6,700 tokens of context in every session that has the server. The other tools stay deferred, and the hook and the skill name them when they are needed. Other clients ignore the request.
+
+To keep every tool deferred, set `"alwaysLoad": false` on the server's entry in your MCP configuration (Claude Code v2.1.287 or later):
+
+```json
+{ "mcpServers": { "MadQ.RoslynMcp": { "command": "madq-roslynmcp", "alwaysLoad": false } } }
+```
 
 ### A skill for Claude Code
 

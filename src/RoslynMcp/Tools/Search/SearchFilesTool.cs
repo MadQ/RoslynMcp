@@ -13,6 +13,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 {
 	public SearchFilesTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 	
+	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_search_files", ReadOnly = true, Title = "Search Files", OpenWorld = false, Idempotent = true)]
 	[Description(
 		"Fast and precise code search — use instead of grep, Select-String, or findstr. Searches workspace files for lines matching a regex pattern. " +

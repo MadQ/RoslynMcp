@@ -18,13 +18,22 @@ internal static partial class HookCommand
 	{
 		// A shell hint quotes the command's own arguments in the call it fills in, and a file named
 		// roslyn_example.cs is no tool: the names are taken from the text outside the quotes.
-		var names = ToolName().Matches(QuotedText().Replace(hint, "")).Select(m => m.Value).Distinct(StringComparer.Ordinal);
+		var named = ToolName().Matches(QuotedText().Replace(hint, "")).Select(m => m.Value).Distinct(StringComparer.Ordinal);
+		var entry = ServerKeyFor(workingDirectory);
 		
-		if(ServerKeyFor(workingDirectory) is not { } key)
+		// A tool the server marks to load upfront (#631) is there already and needs no load, but
+		// only where its entry is known: an entry with "alwaysLoad": false defers every tool, and
+		// a server configured where the hook does not look may be under such an entry.
+		var names = (entry is { Deferred: false } ? named.Where(name => !UpfrontTools.Names.Contains(name)) : named).ToArray();
+		
+		if(names.Length == 0)
+			return "";
+		
+		if(entry is not { } server)
 			
 			return " If the roslyn_* tools are deferred, load them with ToolSearch first.";
 		
-		var prefix = "mcp__" + NotInToolName().Replace(key, "_") + "__";
+		var prefix = "mcp__" + NotInToolName().Replace(server.Key, "_") + "__";
 		
 		return $" If these tools are deferred, load them first: ToolSearch(\"select:{string.Join(",", names.Select(name => prefix + name))}\").";
 	}
@@ -42,7 +51,7 @@ internal static partial class HookCommand
 	private static partial Regex NotInToolName();
 	
 	/// <summary>
-	///     The key this server is configured under for a Claude Code session working in
+	///     The entry this server is configured under for a Claude Code session working in
 	///     <paramref name="workingDirectory"/>, or <see langword="null"/>. Looked for in Claude
 	///     Code's own order of scopes: the local one (<c>projects</c> of <c>~/.claude.json</c>, for
 	///     the session's directory or one above it), the project's <c>.mcp.json</c> (in the
@@ -54,7 +63,7 @@ internal static partial class HookCommand
 	///     anywhere else (a plugin, <c>--mcp-config</c>) is not found, and every failure is a key not
 	///     found: the hint then goes without it.
 	/// </summary>
-	static string? ServerKeyFor(string? workingDirectory)
+	static ServerEntry? ServerKeyFor(string? workingDirectory)
 	{
 		try {
 			
@@ -178,12 +187,18 @@ internal static partial class HookCommand
 	}
 	
 	/// <summary>
-	///     The key of the entry in <paramref name="servers"/> that runs this server: the key
+	///     The key this server is configured under, and whether its entry defers every tool,
+	///     the upfront ones included (<c>"alwaysLoad": false</c>, #631).
+	/// </summary>
+	readonly record struct ServerEntry(string Key, bool Deferred);
+	
+	/// <summary>
+	///     The entry in <paramref name="servers"/> that runs this server: the key
 	///     <c>setup</c> writes, or a command line that starts the tool, the development host or the
 	///     script that starts either (<see cref="LaunchesThisServer"/>). A bare <c>roslynmcp</c> is not taken for it: an unrelated
 	///     package has that command (see <see cref="ToolCommand.AmbiguousServerKeys"/>).
 	/// </summary>
-	static string? OurServer(JsonNode? servers, IReadOnlySet<string> disabled, HashSet<string> taken)
+	static ServerEntry? OurServer(JsonNode? servers, IReadOnlySet<string> disabled, HashSet<string> taken)
 	{
 		if(servers is not JsonObject entries)
 			
@@ -196,13 +211,9 @@ internal static partial class HookCommand
 			if(!taken.Add(key) || disabled.Contains(key))
 				continue;
 			
-			if(key == ToolCommand.ServerKey)
+			if(key == ToolCommand.ServerKey || entry is JsonObject server && LaunchesThisServer(server))
 				
-				return key;
-			
-			if(entry is JsonObject server && LaunchesThisServer(server))
-				
-				return key;
+				return new(key, entry is JsonObject fields && fields["alwaysLoad"] is JsonValue load && load.GetValueKind() == System.Text.Json.JsonValueKind.False);
 		}
 		
 		return null;
