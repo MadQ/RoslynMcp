@@ -315,8 +315,8 @@ internal static partial class HookCommand
 
 			// Every Claude Code hint says how to load the deferred tools it names, the short form
 			// too: a session keeps its id through /compact, and an agent that lost the first hint's
-			// text then gets short ones only. A hint that names only tools loaded from the start
-			// (#631) has no such line. Copilot CLI has no such step.
+			// text then gets short ones only. A hint that names only tools the server's entry loads
+			// from the start (#631) has no such line. Copilot CLI has no such step.
 			if(!isCopilotFormat)
 				hint += LoadLine(hint, workingDirectory);
 

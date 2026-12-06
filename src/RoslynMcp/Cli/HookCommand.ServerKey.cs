@@ -213,7 +213,7 @@ internal static partial class HookCommand
 			
 			if(key == ToolCommand.ServerKey || entry is JsonObject server && LaunchesThisServer(server))
 				
-				return new(key, entry?["alwaysLoad"] is JsonValue load && load.GetValueKind() == System.Text.Json.JsonValueKind.False);
+				return new(key, entry is JsonObject fields && fields["alwaysLoad"] is JsonValue load && load.GetValueKind() == System.Text.Json.JsonValueKind.False);
 		}
 		
 		return null;
