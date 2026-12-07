@@ -8,7 +8,7 @@ namespace RoslynMcp;
 ///     call it; the built-in Read, Grep and Edit are there already, and won. A tool whose
 ///     <c>tools/list</c> entry carries <c>"_meta": { "anthropic/alwaysLoad": true }</c> is loaded
 ///     upfront. Every such tool's schema sits in every session from the first turn, so the set is
-///     the first read, search and edit and nothing more: about 6,700 tokens. The batch is in it
+///     the first read, search and edit and nothing more: about 9,000 tokens, as Claude Code's <c>/context</c> counts them. The batch is in it
 ///     because nine of ten edits in the logs were part of a run of edits (#475). Claude Code keeps
 ///     4,096 characters of the description of a tool that loads upfront, and harness group
 ///     <i>Discovery Tools</i> holds each of these to it. Other clients ignore the key.

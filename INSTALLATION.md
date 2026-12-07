@@ -530,7 +530,7 @@ Independent of the hook, the server sends its clients instructions when a sessio
 
 ### Tools loaded from the start (Claude Code)
 
-Claude Code defers MCP tools: an agent sees their names, and has to load a tool with `ToolSearch` before it can call it, while its built-in Read, Grep and Edit are always there. The server asks Claude Code to load six tools from the start instead, the first reads, searches and edits: `roslyn_read_file`, `roslyn_get_file_outline`, `roslyn_get_member_body`, `roslyn_search_files`, `roslyn_replace_in_file` and `roslyn_multi_edit`. Their definitions take about 6,700 tokens of context in every session that has the server. The other tools stay deferred, and the hook and the skill name them when they are needed. Other clients ignore the request.
+Claude Code defers MCP tools: an agent sees their names, and has to load a tool with `ToolSearch` before it can call it, while its built-in Read, Grep and Edit are always there. The server asks Claude Code to load six tools from the start instead, the first reads, searches and edits: `roslyn_read_file`, `roslyn_get_file_outline`, `roslyn_get_member_body`, `roslyn_search_files`, `roslyn_replace_in_file` and `roslyn_multi_edit`. Their definitions take about 9,000 tokens of context in every session that has the server. The other tools stay deferred, and the hook and the skill name them when they are needed. Other clients ignore the request.
 
 To keep every tool deferred, set `"alwaysLoad": false` on the server's entry in your MCP configuration (Claude Code v2.1.287 or later):
 
