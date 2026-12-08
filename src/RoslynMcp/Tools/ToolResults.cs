@@ -1265,6 +1265,22 @@ internal sealed record MultiEditResult(
 ) : ToolResult
 {
 	internal static LineRange[] Ranges(IEnumerable<int> sortedDistinctLines) => CompactLineRanges(sortedDistinctLines);
+	
+	/// <summary>What the compile check of a batch that asked for one came to, when it found nothing (#630): absent where nothing was compiled.</summary>
+	[JsonPropertyName("compile_check")]
+	public string? CompileCheck { get; init; }
+	
+	/// <summary>The number of compile errors the batch would add, of which <see cref="AddedErrors"/> may list only the first.</summary>
+	[JsonPropertyName("added_error_count")]
+	public int? AddedErrorCount { get; init; }
+	
+	/// <summary>The compile errors the batch would add, grouped as <c>roslyn_get_diagnostics</c> groups its findings.</summary>
+	[JsonPropertyName("added_errors")]
+	public DiagnosticFileGroup[]? AddedErrors { get; init; }
+	
+	/// <summary>The added errors with no place in a file.</summary>
+	[JsonPropertyName("added_errors_general")]
+	public DiagnosticFinding[]? AddedErrorsGeneral { get; init; }
 }
 
 /// <summary>

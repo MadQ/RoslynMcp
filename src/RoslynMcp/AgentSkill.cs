@@ -71,7 +71,7 @@ internal static partial class AgentSkill
 		- A few lines: `roslyn_replace_in_file`, quoting the old lines. A literal snippet that matches several times replaces nothing and lists the places; say which with `inMember`, or set `replaceAll`.
 		- A whole member or type: `roslyn_replace_in_code`, by `nodeKind` and name, with nothing of the old text to quote. It keeps the comments and blank lines around the node.
 		- New lines at a place: `roslyn_insert_lines`. A new file, or a file rewritten whole: `roslyn_write_file`.
-		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and nothing is written when any edit cannot be made. A write that fails after others succeeded is reported file by file: go on from those states and their backup tokens, do not send the batch again.
+		- More than one edit, in one file or several: `roslyn_multi_edit`, one call. Every position is that of the files before the batch, and nothing is written when any edit cannot be made. A write that fails after others succeeded is reported file by file: go on from those states and their backup tokens, do not send the batch again. For a change that must compile as a whole, such as a signature with its callers, add `checkCompiles: true`: the batch is compiled first, in a copy of the solution, and refused when it adds compile errors, also in files it does not touch. With `dryRun: true` that answers whether a change would compile, and writes nothing.
 		
 		The two replace tools and a batch check the C# they leave, and an edit refused for a syntax error quotes the parser: correct the text, do not turn the check off. `roslyn_write_file` and `roslyn_insert_lines` alone write what they are given: check new code with `roslyn_check_syntax` first, or with `roslyn_get_diagnostics` after. An edit answers a backup token for each file it wrote over (a newly created file has none). `roslyn_local_history` restores a file from its token, and lists a file's snapshots when no token is at hand, as after a rename or a refactoring.
 		
@@ -117,7 +117,7 @@ internal static partial class AgentSkill
 	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
 	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
 	/// </summary>
-	internal const int Revision = 2;
+	internal const int Revision = 3;
 	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
 	internal static string Text { get; } = Stamp(Unstamped, Revision);
