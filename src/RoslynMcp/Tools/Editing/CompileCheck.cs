@@ -28,9 +28,11 @@ internal sealed class CompileCheck
 	
 	/// <summary>
 	///     The errors the changes add, as places in the changed text, and the number of projects
-	///     compiled for them.
+	///     compiled for them, each project file once whatever the number of its target frameworks.
+	///     <see cref="Left"/> is the number the time limit left uncompiled: with any, no errors
+	///     found is not "it compiles".
 	/// </summary>
-	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects);
+	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, int Left);
 	
 	readonly Solution    before;
 	readonly Solution    after;
@@ -105,13 +107,25 @@ internal sealed class CompileCheck
 	///     moves; and counted, so a second error of a kind the file already had is one added. A
 	///     project that is broken already stays editable: what it had is not the change's.
 	///     <para>
+	///         An error that was there and now reads differently is still that error: a type the
+	///         changes rename is named in the messages of the errors around it. So what the first
+	///         comparison leaves over is compared once more by code and file alone. An error that
+	///         moved to another file with its code is not recognised, and counts as added.
+	///     </para>
+	///     <para>
 	///         A project of the copy without errors is not compiled as it was: nothing can have
 	///         been added to it. For code that compiles, which is the usual case, the check costs
 	///         one compilation per project and not two.
 	///     </para>
+	///     <para>
+	///         Every project built on a changed one is bound anew, which for a project at the
+	///         bottom of a large solution is all of it. <paramref name="limit"/> is looked at
+	///         before each project and ends the one being compiled: the errors found until then
+	///         are real, and the projects left are counted.
+	///     </para>
 	/// </summary>
 	/// <param name="nameOf">A file's path as the answer names it.</param>
-	public async Task<Verdict> RunAsync(Func<string, string?> nameOf, CancellationToken cancellationToken)
+	public async Task<Verdict> RunAsync(Func<string, string?> nameOf, TimeSpan limit, CancellationToken cancellationToken)
 	{
 		static (string Code, string Message, string File) Key(Diagnostic error) => (error.Id, error.GetMessage(), error.Location.GetLineSpan().Path ?? "");
 		
@@ -121,34 +135,69 @@ internal sealed class CompileCheck
 				: []
 		;
 		
-		var added = new List<DiagnosticPlace>();
+		using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		
-		foreach(var id in affected) {
+		timed.CancelAfter(limit);
+		
+		var added    = new List<DiagnosticPlace>();
+		var compiled = new HashSet<string>(SecurityBoundary.PathComparer);
+		var done     = 0;
+		
+		try {
 			
-			var has = await ErrorsAsync(after, id, cancellationToken);
-			
-			if(has.Length == 0)
-				continue;
-			
-			var known = new Dictionary<(string, string, string), int>();
-			
-			foreach(var error in await ErrorsAsync(before, id, cancellationToken))
-				known[Key(error)] = known.GetValueOrDefault(Key(error)) + 1;
-			
-			foreach(var error in has) {
+			foreach(var id in affected) {
 				
-				if(known.GetValueOrDefault(Key(error)) > 0) {
+				timed.Token.ThrowIfCancellationRequested();
+				
+				var has = await ErrorsAsync(after, id, timed.Token);
+				
+				if(has.Length > 0) {
 					
-					known[Key(error)]--;
-					continue;
+					var known = new Dictionary<(string, string, string), int>();
+					
+					foreach(var error in await ErrorsAsync(before, id, timed.Token))
+						known[Key(error)] = known.GetValueOrDefault(Key(error)) + 1;
+					
+					var unmatched = new List<Diagnostic>();
+					
+					foreach(var error in has)
+						if(known.GetValueOrDefault(Key(error)) > 0)
+							known[Key(error)]--;
+						else
+							unmatched.Add(error);
+					
+					// What neither side matched, by code and file alone.
+					var reworded = new Dictionary<(string, string), int>();
+					
+					foreach(var ((code, _, file), count) in known)
+						if(count > 0)
+							reworded[(code, file)] = reworded.GetValueOrDefault((code, file)) + count;
+					
+					foreach(var error in unmatched) {
+						
+						var (code, _, file) = Key(error);
+						
+						if(reworded.GetValueOrDefault((code, file)) > 0) {
+							
+							reworded[(code, file)]--;
+							continue;
+						}
+						
+						added.Add(DiagnosticPlace.Of(error, null, file.Length > 0 ? nameOf(file) ?? file : null, cancellationToken));
+					}
 				}
 				
-				added.Add(DiagnosticPlace.Of(error, null, error.Location.GetLineSpan().Path is { Length: > 0 } path ? nameOf(path) ?? path : null, cancellationToken));
+				done++;
+				
+				// A project with several target frameworks is one project to whoever reads the count.
+				compiled.Add(after.GetProject(id)?.FilePath ?? id.Id.ToString());
 			}
 		}
+		// The limit's, and not the call's: a cancelled call ends as every cancelled call does.
+		catch(OperationCanceledException) when(!cancellationToken.IsCancellationRequested) { }
 		
 		// A file of a project with several target frameworks is compiled once for each, with the
 		// same error at the same place.
-		return new(DiagnosticPlace.Sorted(added.Distinct()), affected.Length);
+		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, affected.Length - done);
 	}
 }

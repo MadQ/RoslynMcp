@@ -58,6 +58,7 @@ static class MultiEditTests
 		
 		fx.Write("compile_broken.cs", Broken);
 		fx.Write("compile.props", Props);
+		fx.Write("bin/Loose630.cs", "static class Loose630\n{\n\tstatic int One() => 1;\n}\n");
 		
 		var real   = fx.Write("real_A.cs", CodeOf("real"));
 		var linked = false;
@@ -544,6 +545,27 @@ static class MultiEditTests
 			var answer = await Checked(false, new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "Fine() => 2", replacement = "Fine() => NoSuchType630.Value" });
 			
 			return Verdict(answer?["applied"]?.GetValue<bool>() == false && answer?["added_error_count"]?.GetValue<int>() == 1 && Read("compile_broken.cs") == before, answer, before);
+		}));
+		
+		// The error the file has names a type, and the batch renames that type: the same error
+		// with another message. Compared by message alone it had no match and the batch, which
+		// adds nothing, was refused; what is left over is compared again by code and file.
+		tests.Add(new("multi edit: checkCompiles takes an old error that reads differently for the old error", async () => {
+			
+			var answer = await Checked(false, new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "NoSuchType630", replacement = "NoSuchType631" });
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == true && answer?["added_errors"] is null && Read("compile_broken.cs").Contains("NoSuchType631"), answer, Read("compile_broken.cs"));
+		}));
+		
+		// A C# file under bin is compiled by nothing. The batch is written, since the check has
+		// nothing against it, but the answer must not read as if the file had been compiled.
+		tests.Add(new("multi edit: checkCompiles names a C# file that no project compiles", async () => {
+			
+			var answer  = await Checked(false, new { op = "roslyn_replace_in_file", filePath = "bin/Loose630.cs", pattern = "=> 1", replacement = "=> NoSuchType630.Value" });
+			var caution = answer?["_caution"]?.GetValue<string>() ?? "";
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == true && caution.Contains("Not compiled") && caution.Contains("Loose630.cs")
+				&& answer?["compile_check"] is null, answer, caution);
 		}));
 		
 		// What the check cannot judge is said: a project file takes effect with a reload, and "no

@@ -100,10 +100,11 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Resolve and check every edit without writing. Returns what would change. Default: false.")] bool dryRun = false,
 		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false,
-		[Description("Compile the batch in a copy of the solution before writing, and write nothing when it adds compile errors, in the files of the batch or in any other. Errors the code already had do not count. Default: false — only the syntax of each file is checked.")] bool checkCompiles = false
+		[Description("Compile the batch in a copy of the solution before writing, and write nothing when it adds compile errors, in the files of the batch or in any other. Errors the code already had do not count. Compiles the projects of the changed files and every project built on them, so the cost grows with what depends on the change. Default: false — only the syntax of each file is checked.")] bool checkCompiles = false,
+		[Description("With checkCompiles: the seconds the compile check may take, 600 at most. Past it the errors found so far still refuse the batch; with none found the batch is written and _caution says that not every project was compiled. Default: 60.")] int maxSeconds = 60
 	)
 	{
-		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors, checkCompiles });
+		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors, checkCompiles, maxSeconds });
 		
 		if(edits is null or { Length: 0 })
 			
@@ -353,9 +354,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(checkCompiles) {
 			
-			var check = await CheckCompilesAsync(files.Values, cautions, cancellationToken);
+			var check = await CheckCompilesAsync(files.Values, cautions, maxSeconds, cancellationToken);
 			
-			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added");
+			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added" + (check.Left > 0 ? $", {check.Left} project(s) left at the limit" : ""));
 			
 			if(check.Added.Length > 0) {
 				
@@ -375,7 +376,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				});
 			}
 			
-			if(check.Projects > 0)
+			// Not where the limit cut the check short: no errors in half the projects is no verdict.
+			if(check.Projects > 0 && check.Left == 0)
 				compiled = $"no new compile errors in {check.Projects} project(s)";
 		}
 		
@@ -451,79 +453,115 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	
 	const int MaxAddedErrors = 50;
 	
-	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, long ElapsedMs);
+	const int MaxCompileSeconds = 600;
+	
+	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, int Left, long ElapsedMs);
 	
 	// The batch's C# files, compiled as the batch leaves them (CompileCheck), one solution at a
 	// time: a batch may cross workspaces (#605), and each file's project is a path of its own
 	// though most are projects of one solution. What cannot be checked is said in the cautions
 	// and never passed over: "no new errors" must not cover a file nobody compiled.
-	async Task<CompileOutcome> CheckCompilesAsync(IReadOnlyCollection<BatchFile> files, List<string> cautions, CancellationToken cancellationToken)
+	async Task<CompileOutcome> CheckCompilesAsync(IReadOnlyCollection<BatchFile> files, List<string> cautions, int maxSeconds, CancellationToken cancellationToken)
 	{
 		var clock      = System.Diagnostics.Stopwatch.StartNew();
+		var limit      = TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 1, MaxCompileSeconds));
 		var groups     = new Dictionary<SolutionId, (Solution Solution, List<BatchFile> Files)>();
 		var uncompiled = new List<string>();
 		
-		foreach(var file in files) {
+		// The landing is the call's, and the check moves it from file to file: whatever is built
+		// after it, on a path that writes nothing, must find it as it was.
+		var landed = CallLanding.Current?.Solution;
+		
+		try {
 			
-			if(file.Text is null) {
+			foreach(var file in files) {
 				
-				// A project file changes what is compiled and with which references, and only a
-				// reload says how.
-				if(EditChecks.IsProjectXml(file.Physical))
-					cautions.Add($"The compile check does not cover the change to {file.Relative}: a project file takes effect with the reload that follows the write.");
+				if(file.Text is null) {
+					
+					// A project file changes what is compiled and with which references, and only a
+					// reload says how.
+					if(EditChecks.IsProjectXml(file.Physical))
+						cautions.Add($"The compile check does not cover the change to {file.Relative}: a project file takes effect with the reload that follows the write.");
+					
+					continue;
+				}
 				
-				continue;
+				if(CallLanding.Current is { } landing)
+					landing.Solution = file.Landed;
+				
+				// A workspace that cannot be read is not a file that nothing compiles.
+				if(!TryResolveSolution(file.ProjectPath, out var solution, out var fault)) {
+					
+					cautions.Add($"{file.Relative} was not compiled: {fault.Error ?? "its workspace could not be read"}");
+					continue;
+				}
+				
+				if(!groups.TryGetValue(solution.Id, out var group))
+					groups[solution.Id] = group = (solution, []);
+				
+				group.Files.Add(file);
 			}
+			
+			var added    = new List<DiagnosticPlace>();
+			var projects = 0;
+			var left     = 0;
+			var behind   = new List<string>();
+			
+			foreach(var (solution, members) in groups.Values) {
+				
+				var plan = CompileCheck.Plan(solution, [..members.Select(file => new CompileCheck.Change([file.FullPath, file.Physical], SourceText.From(file.NewContent, file.Encoding)))]);
+				
+				uncompiled.AddRange(plan.Untracked.Select(index => members[index].Relative));
+				
+				if(!plan.HasWork)
+					continue;
+				
+				if(CallLanding.Current is { } landing)
+					landing.Solution = members[0].Landed;
+				
+				// A project that loaded without its references has errors for every name of a package,
+				// and new code that uses one would be refused for an error that is the load's.
+				if(TryGetHealth(members[0].ProjectPath)?.Covering(solution, plan.ProjectFiles) is { IsHealthy: false } health) {
+					
+					cautions.Add($"The compile check was not run: the workspace {health.Problem}, so its errors would not be the code's. roslyn_check_drift says more.");
+					continue;
+				}
+				
+				// The errors before are the workspace's and the errors after the disk's with the
+				// batch in it. A file of the batch that the workspace holds another text of shows
+				// that it is behind the disk, and then it may be behind in other files too, where
+				// nothing compares: a change it has not seen is missing from both sides.
+				foreach(var file in members)
+					if(solution.GetDocumentIdsWithFilePath(file.FullPath).Select(solution.GetDocument).OfType<Document>().FirstOrDefault() is { } document
+						&& !(await document.GetTextAsync(cancellationToken)).ContentEquals(file.Text!))
+						behind.Add(file.Relative);
+				
+				var remaining = limit - clock.Elapsed;
+				var verdict   = await plan.RunAsync(path => TryMakeRelative(path, members[0].Root), remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1), cancellationToken);
+				
+				added.AddRange(verdict.Added);
+				
+				projects += verdict.Projects;
+				left     += verdict.Left;
+			}
+			
+			if(uncompiled.Count > 0)
+				cautions.Add($"Not compiled, as no loaded project has it as a source file: {string.Join(", ", uncompiled)}.");
+			
+			if(behind.Count > 0)
+				cautions.Add($"The workspace held another text of {string.Join(", ", behind)} than the file on disk, so it is behind the disk and the compile check may have judged other files as they were: roslyn_check_drift says which.");
+			
+			if(left > 0)
+				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left} project(s) not compiled"
+					+ (added.Count > 0 ? "; the errors listed are those found until then." : ": that the batch compiles is not known. Raise maxSeconds, or check with roslyn_get_diagnostics."));
+			
+			return new([..added], projects, left, clock.ElapsedMilliseconds);
+		}
+		finally {
 			
 			if(CallLanding.Current is { } landing)
-				landing.Solution = file.Landed;
-			
-			if(!TryResolveSolution(file.ProjectPath, out var solution, out _)) {
-				
-				uncompiled.Add(file.Relative);
-				continue;
-			}
-			
-			if(!groups.TryGetValue(solution.Id, out var group))
-				groups[solution.Id] = group = (solution, []);
-			
-			group.Files.Add(file);
+				landing.Solution = landed;
 		}
-		
-		var added    = new List<DiagnosticPlace>();
-		var projects = 0;
-		
-		foreach(var (solution, members) in groups.Values) {
-			
-			var plan = CompileCheck.Plan(solution, [..members.Select(file => new CompileCheck.Change([file.FullPath, file.Physical], SourceText.From(file.NewContent, file.Encoding)))]);
-			
-			uncompiled.AddRange(plan.Untracked.Select(index => members[index].Relative));
-			
-			if(!plan.HasWork)
-				continue;
-			
-			if(CallLanding.Current is { } landing)
-				landing.Solution = members[0].Landed;
-			
-			// A project that loaded without its references has errors for every name of a package,
-			// and new code that uses one would be refused for an error that is the load's.
-			if(TryGetHealth(members[0].ProjectPath)?.Covering(solution, plan.ProjectFiles) is { IsHealthy: false } health) {
-				
-				cautions.Add($"The compile check was not run: the workspace {health.Problem}, so its errors would not be the code's. roslyn_check_drift says more.");
-				continue;
-			}
-			
-			var verdict = await plan.RunAsync(path => TryMakeRelative(path, members[0].Root), cancellationToken);
-			
-			added.AddRange(verdict.Added);
-			
-			projects += verdict.Projects;
-		}
-		
-		if(uncompiled.Count > 0)
-			cautions.Add($"Not compiled, as no loaded project has it as a source file: {string.Join(", ", uncompiled)}.");
-		
-		return new([..added], projects, clock.ElapsedMilliseconds);
 	}
 	
 	// An op is the name of the tool it stands for, and is reported under that name. The name
