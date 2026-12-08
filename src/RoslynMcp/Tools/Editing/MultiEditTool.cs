@@ -49,6 +49,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		public required string Physical    { get; init; }
 		public required string ProjectPath { get; init; }
 		
+		// The root the file's path was resolved from: what an error in another file is named from.
+		public required string Root        { get; init; }
+		
 		// The solution this file's edits landed in (#501): the landing is the call's, and a
 		// batch resolves every file before it writes one, so each write puts its own back.
 		public string? Landed { get; init; }
@@ -87,17 +90,20 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		"A project's XML files (.csproj, .props, .targets, .slnx and the like) are checked the same way for being well-formed XML as the batch leaves them. " +
 		"A roslyn_replace_in_code edit lays claim to its whole node: another edit inside that node is an overlap, also where the two would not change the same characters. " +
 		"On success, files[] lists each file with the line ranges that changed, in the file as it is now, and the backup token that restores it with roslyn_local_history. " +
-		"Supports dryRun=true: everything is resolved and checked, nothing is written. " +
+		"checkCompiles: true also compiles the batch before it is written, in a copy of the solution, and refuses one that adds compile errors, listed in added_errors as roslyn_get_diagnostics lists findings: also errors in files the batch does not touch, such as the callers of a signature it changes. For a change that must compile as a whole; leave it out for one half of a change. " +
+		"Supports dryRun=true: everything is resolved and checked, nothing is written; with checkCompiles it answers whether a change would compile. " +
 		"For a single edit, the tool of that kind is simpler; for a whole new file, roslyn_write_file."
 	)]
 	public async Task<object> MultiEdit(
 		[Description("The edits, at most 100. Each names an op, a filePath and that op's parameters; positions refer to the file as it is before the batch.")] MultiEditEntry[] edits,
+		CancellationToken cancellationToken,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Resolve and check every edit without writing. Returns what would change. Default: false.")] bool dryRun = false,
-		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false
+		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false,
+		[Description("Compile the batch in a copy of the solution before writing, and write nothing when it adds compile errors, in the files of the batch or in any other. Errors the code already had do not count. Default: false — only the syntax of each file is checked.")] bool checkCompiles = false
 	)
 	{
-		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors });
+		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors, checkCompiles });
 		
 		if(edits is null or { Length: 0 })
 			
@@ -199,6 +205,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					FullPath    = fullPath,
 					Physical    = physical,
 					ProjectPath = fileProject,
+					Root        = rootPath,
 					Landed      = CallLanding.Current?.Solution,
 					Content     = content,
 					Encoding    = encoding,
@@ -340,6 +347,38 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				Hint = "Correct the edits of those files. When the batch is one half of a change that a later one completes, pass allowSyntaxErrors: true.",
 			});
 		
+		// The last check, and before the dry run's answer, which is then the answer to "would this
+		// compile" (#630). After the syntax check: a file that does not parse has errors enough.
+		string? compiled = null;
+		
+		if(checkCompiles) {
+			
+			var check = await CheckCompilesAsync(files.Values, cautions, cancellationToken);
+			
+			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added");
+			
+			if(check.Added.Length > 0) {
+				
+				// More than these is one mistake many times over: a removed member with its uses.
+				var listed = check.Added.AsSpan(0, Math.Min(check.Added.Length, MaxAddedErrors)).ToArray();
+				
+				return scope.Failed("would add compile errors", new MultiEditResult(false, edits.Length, null, null,
+					$"Nothing was written: the batch would add {check.Added.Length} compile error(s)"
+					+ (listed.Length < check.Added.Length ? $", the first {listed.Length} of them" : "")
+					+ " listed in added_errors. The line numbers there are those of the files as the batch would leave them.")
+				{
+					AddedErrorCount    = check.Added.Length,
+					AddedErrors        = DiagnosticPlace.Group(listed) is { Length: > 0 } grouped ? grouped : null,
+					AddedErrorsGeneral = DiagnosticPlace.General(listed),
+					Hint               = "Correct the edits, or add the edits that complete the change (the callers of a changed signature) to the batch. Without checkCompiles the batch is written as it is.",
+					Caution            = cautions.Count > 0 ? string.Join(" ", cautions) : null,
+				});
+			}
+			
+			if(check.Projects > 0)
+				compiled = $"no new compile errors in {check.Projects} project(s)";
+		}
+		
 		var caution = cautions.Count > 0 ? string.Join(" ", cautions) : null;
 		
 		// Every edit can be made, so the answer names only the ones that changed another number of
@@ -351,7 +390,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		if(dryRun)
 			
 			return scope.Outcome("dry run", new MultiEditResult(false, edits.Length, named, [..files.Values.Select(file => new MultiEditFile(file.Relative, ChangedLines(file)))],
-				$"Dry run: {edits.Length} edit(s) in {files.Count} file(s) would be made.") { Caution = caution });
+				$"Dry run: {edits.Length} edit(s) in {files.Count} file(s) would be made.") { Caution = caution, CompileCheck = compiled });
 		
 		// Every backup before the first write: a batch whose backups cannot all be saved has
 		// changed nothing.
@@ -407,7 +446,84 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				Hint = "Undo a written file with roslyn_local_history (action: apply) and its backup_token, or send the edits of the other files again.",
 			});
 		
-		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution });
+		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled });
+	}
+	
+	const int MaxAddedErrors = 50;
+	
+	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, long ElapsedMs);
+	
+	// The batch's C# files, compiled as the batch leaves them (CompileCheck), one solution at a
+	// time: a batch may cross workspaces (#605), and each file's project is a path of its own
+	// though most are projects of one solution. What cannot be checked is said in the cautions
+	// and never passed over: "no new errors" must not cover a file nobody compiled.
+	async Task<CompileOutcome> CheckCompilesAsync(IReadOnlyCollection<BatchFile> files, List<string> cautions, CancellationToken cancellationToken)
+	{
+		var clock      = System.Diagnostics.Stopwatch.StartNew();
+		var groups     = new Dictionary<SolutionId, (Solution Solution, List<BatchFile> Files)>();
+		var uncompiled = new List<string>();
+		
+		foreach(var file in files) {
+			
+			if(file.Text is null) {
+				
+				// A project file changes what is compiled and with which references, and only a
+				// reload says how.
+				if(EditChecks.IsProjectXml(file.Physical))
+					cautions.Add($"The compile check does not cover the change to {file.Relative}: a project file takes effect with the reload that follows the write.");
+				
+				continue;
+			}
+			
+			if(CallLanding.Current is { } landing)
+				landing.Solution = file.Landed;
+			
+			if(!TryResolveSolution(file.ProjectPath, out var solution, out _)) {
+				
+				uncompiled.Add(file.Relative);
+				continue;
+			}
+			
+			if(!groups.TryGetValue(solution.Id, out var group))
+				groups[solution.Id] = group = (solution, []);
+			
+			group.Files.Add(file);
+		}
+		
+		var added    = new List<DiagnosticPlace>();
+		var projects = 0;
+		
+		foreach(var (solution, members) in groups.Values) {
+			
+			var plan = CompileCheck.Plan(solution, [..members.Select(file => new CompileCheck.Change([file.FullPath, file.Physical], SourceText.From(file.NewContent, file.Encoding)))]);
+			
+			uncompiled.AddRange(plan.Untracked.Select(index => members[index].Relative));
+			
+			if(!plan.HasWork)
+				continue;
+			
+			if(CallLanding.Current is { } landing)
+				landing.Solution = members[0].Landed;
+			
+			// A project that loaded without its references has errors for every name of a package,
+			// and new code that uses one would be refused for an error that is the load's.
+			if(TryGetHealth(members[0].ProjectPath)?.Covering(solution, plan.ProjectFiles) is { IsHealthy: false } health) {
+				
+				cautions.Add($"The compile check was not run: the workspace {health.Problem}, so its errors would not be the code's. roslyn_check_drift says more.");
+				continue;
+			}
+			
+			var verdict = await plan.RunAsync(path => TryMakeRelative(path, members[0].Root), cancellationToken);
+			
+			added.AddRange(verdict.Added);
+			
+			projects += verdict.Projects;
+		}
+		
+		if(uncompiled.Count > 0)
+			cautions.Add($"Not compiled, as no loaded project has it as a source file: {string.Join(", ", uncompiled)}.");
+		
+		return new([..added], projects, clock.ElapsedMilliseconds);
 	}
 	
 	// An op is the name of the tool it stands for, and is reported under that name. The name

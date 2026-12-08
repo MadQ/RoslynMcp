@@ -43,6 +43,22 @@ static class MultiEditTests
 		fx.Write("lost.props", Props);
 		fx.Write("adjacent.cs", "class Adjacent\n{\n\tint One() => 1;\n\tint Two() => 2;\n}\n");
 		
+		// #630: a library and its one caller, in two files; twice, since one pair is written. And a
+		// file that does not compile as it is, with a member beside the error.
+		string LibOf(string name)  => $"static class Lib_{name}\n{{\n\tpublic static int Twice(int value) => value * 2;\n}}\n";
+		string UserOf(string name) => $"static class User_{name}\n{{\n\tstatic int Use() => Lib_{name}.Twice(2);\n}}\n";
+		
+		foreach(var name in new[] { "refused", "whole" }) {
+			
+			fx.Write($"compile_{name}_lib.cs", LibOf(name));
+			fx.Write($"compile_{name}_user.cs", UserOf(name));
+		}
+		
+		const string Broken = "static class CompileBroken\n{\n\tstatic int Bad() => NoSuchType630.Value;\n\tstatic int Fine() => 1;\n}\n";
+		
+		fx.Write("compile_broken.cs", Broken);
+		fx.Write("compile.props", Props);
+		
 		var real   = fx.Write("real_A.cs", CodeOf("real"));
 		var linked = false;
 		
@@ -460,6 +476,89 @@ static class MultiEditTests
 				return Verdict(Ok(answer) is [false] && detail.Contains("is null") && !detail.Contains("op is required"), answer, detail);
 			}),
 		};
+		
+		// #630. The syntax check stops at the file: a signature changed in one file while its caller
+		// in another is not was written without a word. With checkCompiles the batch is compiled in
+		// a copy of the solution first. The error is in a file the batch does not name, which is
+		// the case the check exists for, and both files must be as they were.
+		object Signature(string name) => new { op = "roslyn_replace_in_file", filePath = $"compile_{name}_lib.cs", pattern = "Twice(int value) => value * 2", replacement = "Twice(int value, int times) => value * times" };
+		
+		Task<JsonNode?> Checked(bool dryRun, params object[] edits) => ctx.CallToolJsonAsync("roslyn_multi_edit", new { edits, dryRun, checkCompiles = true, projectPath = fx.Csproj });
+		
+		static bool NamesCaller(JsonNode? answer, string file) => answer?["added_error_count"]?.GetValue<int>() == 1
+			&& answer?["added_errors"]?.AsArray() is [var group]
+			&& (group?["file"]?.GetValue<string>() ?? "").EndsWith(file, StringComparison.Ordinal)
+			&& group?["in"]?[0]?["findings"]?[0]?["code"]?.GetValue<string>() == "CS7036"
+			&& group?["in"]?[0]?["findings"]?[0]?["places"]?[0]?["line"]?.GetValue<int>() == 3;
+		
+		tests.Add(new("multi edit: checkCompiles refuses a batch that breaks a caller in a file it does not name, and writes nothing", async () => {
+			
+			var answer = await Checked(false, Signature("refused"));
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == false
+				&& NamesCaller(answer, "compile_refused_user.cs")
+				&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written", StringComparison.Ordinal)
+				&& Read("compile_refused_lib.cs") == LibOf("refused")
+				&& Read("compile_refused_user.cs") == UserOf("refused"), answer, Read("compile_refused_lib.cs"));
+		}));
+		
+		// The dry run is the question "would this compile": the write's verdict, the same list.
+		tests.Add(new("multi edit: a dry run with checkCompiles lists the errors the batch would add", async () => {
+			
+			var answer = await Checked(true, Signature("refused"));
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == false && NamesCaller(answer, "compile_refused_user.cs")
+				&& Read("compile_refused_lib.cs") == LibOf("refused"), answer, null);
+		}));
+		
+		// The same change with its other half in the batch compiles, is written, and says what was
+		// checked. Without that line a caller could not tell a check that passed from one that
+		// never ran.
+		tests.Add(new("multi edit: checkCompiles writes a batch that changes the signature and its caller together", async () => {
+			
+			var answer = await Checked(false, Signature("whole"),
+				new { op = "roslyn_replace_in_file", filePath = "compile_whole_user.cs", pattern = "Twice(2)", replacement = "Twice(2, 3)" });
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == true
+				&& (answer?["compile_check"]?.GetValue<string>() ?? "").Contains("no new compile errors in 1 project(s)")
+				&& answer?["added_errors"] is null
+				&& Read("compile_whole_lib.cs").Contains("int times")
+				&& Read("compile_whole_user.cs").Contains("Twice(2, 3)"), answer, Read("compile_whole_user.cs"));
+		}));
+		
+		// The project has an error from the start (compile_broken.cs), and the edit is in that very
+		// file: errors are compared with the ones the code had, so a file that does not compile
+		// stays editable. A check that counted every error would refuse every batch of this group.
+		tests.Add(new("multi edit: checkCompiles does not count the errors the code already had", async () => {
+			
+			var answer = await Checked(false, new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "Fine() => 1", replacement = "Fine() => 2" });
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == true && Read("compile_broken.cs") == Broken.Replace("=> 1", "=> 2"), answer, Read("compile_broken.cs"));
+		}));
+		
+		// A second error of the kind the file already has is one added: compared by code, message
+		// and file alone, it would pass as the one that was there.
+		tests.Add(new("multi edit: checkCompiles counts a second error of a kind the file already has", async () => {
+			
+			var before = Read("compile_broken.cs");
+			var answer = await Checked(false, new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "Fine() => 2", replacement = "Fine() => NoSuchType630.Value" });
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == false && answer?["added_error_count"]?.GetValue<int>() == 1 && Read("compile_broken.cs") == before, answer, before);
+		}));
+		
+		// What the check cannot judge is said: a project file takes effect with a reload, and "no
+		// new errors" beside it would read as covering it. Last, since the write flags a reload.
+		tests.Add(new("multi edit: checkCompiles says that a project file in the batch is not covered", async () => {
+			
+			var answer = await Checked(false,
+				new { op = "roslyn_replace_in_file", filePath = "compile.props", pattern = "<Foo>1</Foo>", replacement = "<Foo>2</Foo>" },
+				new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "Fine() => 2", replacement = "Fine() => 3" });
+			
+			var caution = answer?["_caution"]?.GetValue<string>() ?? "";
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == true && caution.Contains("does not cover the change to compile.props")
+				&& (answer?["compile_check"]?.GetValue<string>() ?? "").Contains("no new compile errors"), answer, caution);
+		}));
 		
 		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); beside.Dispose(); return Task.CompletedTask; });
 	}
