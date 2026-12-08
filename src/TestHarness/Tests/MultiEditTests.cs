@@ -557,6 +557,19 @@ static class MultiEditTests
 			return Verdict(answer?["applied"]?.GetValue<bool>() == true && answer?["added_errors"] is null && Read("compile_broken.cs").Contains("NoSuchType631"), answer, Read("compile_broken.cs"));
 		}));
 		
+		// The other side of that second comparison: the batch repairs the error in Bad and adds
+		// one of the same code in Fine. By code and file alone the repaired error paid for the
+		// new one, and the batch was written as adding nothing; the declaration tells them apart.
+		tests.Add(new("multi edit: checkCompiles does not let a repaired error pay for a new one in another member", async () => {
+			
+			var before = Read("compile_broken.cs");
+			var answer = await Checked(false,
+				new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "NoSuchType631.Value", replacement = "0" },
+				new { op = "roslyn_replace_in_file", filePath = "compile_broken.cs", pattern = "Fine() => 2", replacement = "Fine() => NoSuchType632.Value" });
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == false && answer?["added_error_count"]?.GetValue<int>() == 1 && Read("compile_broken.cs") == before, answer, before);
+		}));
+		
 		// A C# file under bin is compiled by nothing. The batch is written, since the check has
 		// nothing against it, but the answer must not read as if the file had been compiled.
 		tests.Add(new("multi edit: checkCompiles names a C# file that no project compiles", async () => {

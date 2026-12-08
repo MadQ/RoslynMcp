@@ -109,8 +109,11 @@ internal sealed class CompileCheck
 	///     <para>
 	///         An error that was there and now reads differently is still that error: a type the
 	///         changes rename is named in the messages of the errors around it. So what the first
-	///         comparison leaves over is compared once more by code and file alone. An error that
-	///         moved to another file with its code is not recognised, and counts as added.
+	///         comparison leaves over is compared once more by code, file and the declaration the
+	///         error is in: by code and file alone, an error the changes repair paid for any new
+	///         one of its code in the file. Two limits remain. An error that moved to another
+	///         file or another member with its code is not recognised, and counts as added; and
+	///         within one member, a repaired error still pays for a new one of the same code.
 	///     </para>
 	///     <para>
 	///         A project of the copy without errors is not compiled as it was: nothing can have
@@ -135,13 +138,28 @@ internal sealed class CompileCheck
 				: []
 		;
 		
+		// The declaration an error is in, by kind and name, or nothing for one outside any.
+		static string DeclarationOf(Diagnostic error, CancellationToken cancellationToken)
+		{
+			if(error.Location.SourceTree is not { } tree)
+				
+				return "";
+			
+			var source = tree.GetText(cancellationToken);
+			
+			return EnclosingDeclaration.At(tree.GetRoot(cancellationToken), source, Math.Min(error.Location.SourceSpan.Start, source.Length)).Declaration is { } inside
+				? $"{inside.Kind} {inside.Name}"
+				: ""
+			;
+		}
+		
 		using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		
 		timed.CancelAfter(limit);
 		
 		var added    = new List<DiagnosticPlace>();
 		var compiled = new HashSet<string>(SecurityBoundary.PathComparer);
-		var done     = 0;
+		var reached  = new HashSet<ProjectId>();
 		
 		try {
 			
@@ -153,33 +171,43 @@ internal sealed class CompileCheck
 				
 				if(has.Length > 0) {
 					
-					var known = new Dictionary<(string, string, string), int>();
+					var known = new Dictionary<(string, string, string), List<Diagnostic>>();
 					
-					foreach(var error in await ErrorsAsync(before, id, timed.Token))
-						known[Key(error)] = known.GetValueOrDefault(Key(error)) + 1;
+					foreach(var error in await ErrorsAsync(before, id, timed.Token)) {
+						
+						if(!known.TryGetValue(Key(error), out var same))
+							known[Key(error)] = same = [];
+						
+						same.Add(error);
+					}
 					
 					var unmatched = new List<Diagnostic>();
 					
 					foreach(var error in has)
-						if(known.GetValueOrDefault(Key(error)) > 0)
-							known[Key(error)]--;
+						if(known.TryGetValue(Key(error), out var same) && same.Count > 0)
+							same.RemoveAt(same.Count - 1);
 						else
 							unmatched.Add(error);
 					
-					// What neither side matched, by code and file alone.
-					var reworded = new Dictionary<(string, string), int>();
+					// What neither side matched, by code, file and the declaration it is in.
+					var reworded = new Dictionary<(string, string, string), int>();
 					
-					foreach(var ((code, _, file), count) in known)
-						if(count > 0)
-							reworded[(code, file)] = reworded.GetValueOrDefault((code, file)) + count;
+					if(unmatched.Count > 0)
+						foreach(var error in known.Values.SelectMany(left => left)) {
+							
+							var within = (error.Id, Key(error).File, DeclarationOf(error, timed.Token));
+							
+							reworded[within] = reworded.GetValueOrDefault(within) + 1;
+						}
 					
 					foreach(var error in unmatched) {
 						
-						var (code, _, file) = Key(error);
+						var file   = Key(error).File;
+						var within = (error.Id, file, DeclarationOf(error, timed.Token));
 						
-						if(reworded.GetValueOrDefault((code, file)) > 0) {
+						if(reworded.GetValueOrDefault(within) > 0) {
 							
-							reworded[(code, file)]--;
+							reworded[within]--;
 							continue;
 						}
 						
@@ -187,7 +215,7 @@ internal sealed class CompileCheck
 					}
 				}
 				
-				done++;
+				reached.Add(id);
 				
 				// A project with several target frameworks is one project to whoever reads the count.
 				compiled.Add(after.GetProject(id)?.FilePath ?? id.Id.ToString());
@@ -198,6 +226,16 @@ internal sealed class CompileCheck
 		
 		// A file of a project with several target frameworks is compiled once for each, with the
 		// same error at the same place.
-		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, affected.Length - done);
+		// Left as compiled is counted, by project file: a project the limit cut between two of its
+		// target frameworks is left, and not compiled as well.
+		var left = affected
+			.Where(id => !reached.Contains(id))
+			.Select(id => after.GetProject(id)?.FilePath ?? id.Id.ToString())
+			.ToHashSet(SecurityBoundary.PathComparer)
+		;
+		
+		compiled.ExceptWith(left);
+		
+		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, left.Count);
 	}
 }

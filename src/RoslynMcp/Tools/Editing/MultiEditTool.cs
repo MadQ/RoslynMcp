@@ -532,7 +532,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				// that it is behind the disk, and then it may be behind in other files too, where
 				// nothing compares: a change it has not seen is missing from both sides.
 				foreach(var file in members)
-					if(solution.GetDocumentIdsWithFilePath(file.FullPath).Select(solution.GetDocument).OfType<Document>().FirstOrDefault() is { } document
+					if(new[] { file.FullPath, file.Physical }.SelectMany(path => solution.GetDocumentIdsWithFilePath(path)).Select(solution.GetDocument).OfType<Document>().FirstOrDefault() is { } document
 						&& !(await document.GetTextAsync(cancellationToken)).ContentEquals(file.Text!))
 						behind.Add(file.Relative);
 				
