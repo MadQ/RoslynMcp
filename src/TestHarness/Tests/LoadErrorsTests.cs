@@ -557,6 +557,35 @@ static class LoadErrorsTests
 					? (true, "PASS  (cautioned, and as many findings as without it)")
 					: (false, $"FAIL  (expected the caution and the whole list: {answer?.ToJsonString()})");
 			}),
+			
+			// The compile check of roslyn_multi_edit, asked as dry runs so the fixture stays as it
+			// is. New code in Short that uses the package its restore lacks is an unknown name the
+			// load explains: refusing it would refuse every use of that package until a restore.
+			// It is not counted, the answer says so with the project and the package, and it does
+			// not claim that the batch compiles. Two things must still refuse, or the rule has
+			// switched the check off: an error of another kind in Short, and an unknown name in
+			// Beside, whose restore is whole.
+			new("load errors: the compile check of roslyn_multi_edit sets an unknown name aside only where the restore is short", async () =>
+			{
+				if(setupProblem is not null)
+					
+					return Skip.SetupUnavailable(setupProblem);
+				
+				Task<JsonNode?> Would(string filePath, string pattern, string replacement) => ctx.CallToolJsonAsync("roslyn_multi_edit", new {
+					edits = new[] { new { op = "roslyn_replace_in_file", filePath, pattern, replacement } }, dryRun = true, checkCompiles = true, projectPath = staleSln });
+				
+				var aside   = await Would("Short/Real.cs", "int number = \"text\";", "int number = \"text\"; Fake.Gateway.Client client;");
+				var other   = await Would("Short/Real.cs", "int number = \"text\";", "int number = \"text\"; int more = \"text\";");
+				var whole   = await Would("Beside/Miss.cs", "Nowhere.Thing f)", "Nowhere.Thing f, Nowhere.Thing g)");
+				var caution = Text(aside, "_caution");
+				
+				return aside?["added_errors"] is null && aside?["compile_check"] is null && Text(aside, "message").StartsWith("Dry run", StringComparison.Ordinal)
+					&& caution.Contains("1 error(s) the batch would add") && caution.Contains("Short (Fake.Gateway)") && caution.Contains("roslyn_restore_packages")
+					&& other?["added_error_count"]?.GetValue<int>() == 1
+					&& whole?["added_error_count"]?.GetValue<int>() == 1
+					? (true, "PASS  (the use of the missing package was set aside and said; the other error and the other project's unknown name were refused)")
+					: (false, $"FAIL  (expected one set aside and two refused: {aside?.ToJsonString()} / {other?.ToJsonString()} / {whole?.ToJsonString()})");
+			}),
 		};
 		
 		return new TestGroup($"Load Errors ({tests.Count} tests)", tests, Teardown: () => {
