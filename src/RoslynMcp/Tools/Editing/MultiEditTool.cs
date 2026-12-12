@@ -391,7 +391,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					$"Nothing was written: the compile check stopped at its limit of {check.LimitSeconds} s with {check.Left.Length} of {total} project(s) not compiled ({names}), so whether the batch compiles is not known."
 					+ (check.Uncompared is { } uncompared ? $" {uncompared}." : ""))
 				{
-					Hint    = $"Raise maxSeconds ({MaxCompileSeconds} at most). Or send the batch without checkCompiles, which writes it as it is, and check with roslyn_get_diagnostics.",
+					Hint    = (check.LimitSeconds < MaxCompileSeconds ? $"Raise maxSeconds ({MaxCompileSeconds} at most). Or send" : "Send")
+						+ " the batch without checkCompiles, which writes it as it is, and check with roslyn_get_diagnostics.",
 					Caution = cautions.Count > 0 ? string.Join(" ", cautions) : null,
 				});
 			}
@@ -604,7 +605,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				cautions.Add($"The workspace held another text of {string.Join(", ", behind)} than the file on disk, so it is behind the disk and the compile check may have judged other files as they were: roslyn_check_drift says which.");
 			
 			if(fromLoad > 0)
-				cautions.Add($"{fromLoad} error(s) the batch would add are for types and namespaces that were not found and were not counted against it: "
+				cautions.Add($"{fromLoad} error(s) the batch would add are for names, types and namespaces that were not found and were not counted against it: "
 					+ (stale.Count > 0
 						? $"the restore lacks packages the project files declare, on {LoadErrors.Describe([..stale.DistinctBy(one => one.File, SecurityBoundary.PathComparer)])}, so they may be the load's and not the code's. roslyn_restore_packages restores them; roslyn_get_diagnostics lists the errors."
 						: "the workspace was loaded from source files alone, without a project file, and already had such errors, so they may be for references it does not hold. roslyn_get_diagnostics lists the errors."));
@@ -613,7 +614,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			if(left.Count > 0 && added.Count > 0)
 				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left.Count} project(s) not compiled; the errors listed are those found until then.");
 			
-			return new([..added], projects, [..left], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad);
+			// A project two workspaces of the batch hold is named once.
+			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad);
 		}
 		finally {
 			

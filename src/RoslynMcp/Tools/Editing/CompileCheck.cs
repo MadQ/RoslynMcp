@@ -132,7 +132,7 @@ internal sealed class CompileCheck
 	/// <param name="nameOf">A file's path as the answer names it.</param>
 	/// <param name="isShort">
 	///     Whether a project's restore lacks packages its project file declares. Asked only of a
-	///     project the changes add an error to for a type or namespace that was not found, and of
+	///     project the changes add an error to for a name, type or namespace that was not found, and of
 	///     the projects it is built on: such an error there is what the missing package comes out
 	///     as for new code that uses it, so it is counted in <see cref="Verdict.FromLoad"/> and
 	///     refuses nothing. Every other added error of the project still counts.
@@ -274,24 +274,28 @@ internal sealed class CompileCheck
 				reached.Add(id);
 				
 				// A project with several target frameworks is one project to whoever reads the count.
-				compiled.Add(after.GetProject(id)?.FilePath ?? id.Id.ToString());
+				if(after.GetProject(id) is { } done)
+					compiled.Add(done.FilePath ?? done.Name);
 			}
 		}
 		// The limit's, and not the call's: a cancelled call ends as every cancelled call does.
-		catch(OperationCanceledException) when(!cancellationToken.IsCancellationRequested) { }
+		catch(OperationCanceledException) when(timed.IsCancellationRequested && !cancellationToken.IsCancellationRequested) { }
 		
 		// A file of a project with several target frameworks is compiled once for each, with the
 		// same error at the same place.
 		// Left as compiled is counted, by project file: a project the limit cut between two of its
 		// target frameworks is left, and not compiled as well.
-		var left = affected
-			.Where(id => !reached.Contains(id))
-			.Select(id => after.GetProject(id)?.FilePath ?? id.Id.ToString())
-			.ToHashSet(SecurityBoundary.PathComparer)
-		;
+		// Named as a reader knows it: the project file's name, or the project's own where a
+		// workspace of sources alone has no project file.
+		var left = new Dictionary<string, string>(SecurityBoundary.PathComparer);
 		
-		compiled.ExceptWith(left);
+		foreach(var id in affected)
+			if(!reached.Contains(id) && after.GetProject(id) is { } project)
+				left.TryAdd(project.FilePath ?? project.Name, project.FilePath is { } file ? Path.GetFileNameWithoutExtension(file) : project.Name);
 		
-		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Select(project => Path.GetFileNameWithoutExtension(project)).Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count);
+		foreach(var key in left.Keys)
+			compiled.Remove(key);
+		
+		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Values.Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count);
 	}
 }

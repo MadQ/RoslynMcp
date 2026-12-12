@@ -631,8 +631,14 @@ static class MultiEditTests
 			var answer = await ctx.CallToolJsonAsync("roslyn_multi_edit", new {
 				edits = new[] { new { op = "roslyn_replace_in_file", filePath = "Plain.cs", pattern = "=> 1", replacement = "=> Unknown630.Value" } }, checkCompiles = true, projectPath = sound.Dir });
 			
+			// Such a workspace's project has no project file to be named by: at the limit it is
+			// named by the directory it was loaded from, which a reader knows, and not by an id.
+			var stopped = await ctx.CallToolJsonAsync("roslyn_multi_edit", new {
+				edits = new[] { new { op = "roslyn_replace_in_file", filePath = "Plain.cs", pattern = "=> 1", replacement = "=> 2" } }, checkCompiles = true, maxSeconds = 0, projectPath = sound.Dir });
+			
 			return Verdict(answer?["applied"]?.GetValue<bool>() == false && answer?["added_error_count"]?.GetValue<int>() == 1
-				&& File.ReadAllText(sound.PathOf("Plain.cs")) == Plain, answer, null);
+				&& (stopped?["message"]?.GetValue<string>() ?? "").Contains("1 of 1 project(s) not compiled (MultiEditSound", StringComparison.Ordinal)
+				&& File.ReadAllText(sound.PathOf("Plain.cs")) == Plain, answer, stopped?.ToJsonString());
 		}));
 		
 		// A C# file under bin is compiled by nothing. The batch is written, since the check has
