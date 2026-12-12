@@ -52,6 +52,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		// the SDK took to bind the arguments, resolve the tool and get it a thread. A tool's own
 		// clock starts in BeginTool and cannot see it.
 		internal readonly long Arrived = Stopwatch.GetTimestamp();
+		
+		// What a call to a tool that only reads passed without the tool having a parameter for it
+		// (#634): the tool runs, and its scope says so in the answer and the log.
+		internal UnknownArguments? Unknown;
 	}
 	
 	/// <summary>
@@ -69,6 +73,17 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			var clock = Stopwatch.StartNew();
 			
 			callFrame.Value = frame;
+			
+			// An argument the tool has no parameter for (#634). A tool that writes is not run with
+			// one: the argument may have been the one that made the call safe (dryRun).
+			if(UnknownArgumentsOf(request) is { } unknown) {
+				
+				if(!unknown.ReadOnly)
+					
+					return RefuseUnknownArguments(request, unknown, clock.ElapsedMilliseconds);
+				
+				frame.Unknown = unknown;
+			}
 			
 			try {
 				
@@ -238,6 +253,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			if(waited >= WaitWorthLoggingMs)
 				scope.Record($"waited {waited} ms before the tool ran ({ThreadPoolProbe.Describe()})");
+			
+			if(frame.Unknown is { } unknown)
+				scope.NoteUnknownArguments(unknown);
 		}
 		
 		return scope;

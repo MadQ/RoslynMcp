@@ -87,6 +87,28 @@ internal abstract partial class RoslynMcpTool
 				addedCaution = $"{addedCaution} {caution}";
 		}
 		
+		string? unknownArguments;
+		
+		/// <summary>
+		///     Arguments the call passed that the tool has no parameter for (#634). Said in the log
+		///     entry and in the answer, an error included: a filter that was ignored explains a
+		///     "not found" as well as a result that is too wide.
+		/// </summary>
+		internal void NoteUnknownArguments(UnknownArguments unknown)
+		{
+			unknownArguments = unknown.Text;
+			
+			AddCaution(unknown.Text);
+			Record($"unknown argument(s): {string.Join(", ", unknown.Names)}");
+		}
+		
+		// The failure terminals do not go through Complete, which joins the added cautions.
+		T WithUnknownArguments<T>(T returnValue)
+			=> unknownArguments is not null && returnValue is ToolResult result
+				? (T)(object)(result with { Caution = result.Caution is null ? unknownArguments : $"{result.Caution} {unknownArguments}" })
+				: returnValue
+		;
+		
 		WorkspaceChangeCounter? usedWorkspace;
 		long                    usedWorkspaceAt;
 		bool                    usedWorkspaceForCode;
@@ -392,6 +414,7 @@ internal abstract partial class RoslynMcpTool
 		/// <summary>Marks the invocation as failed, estimates tokens, and returns the typed error result for fluent use.</summary>
 		public T Error<T>(T returnValue) where T : ToolResult, IToolError
 		{
+			returnValue                     = WithUnknownArguments(returnValue);
 			failed                          = true;
 			completed                       = true;
 			detail                          = returnValue.Error;
@@ -407,6 +430,7 @@ internal abstract partial class RoslynMcpTool
 		/// </summary>
 		public ToolResult Error(ToolResult returnValue)
 		{
+			returnValue                     = WithUnknownArguments(returnValue);
 			failed                          = true;
 			completed                       = true;
 			detail                          = returnValue.Error;
@@ -418,6 +442,7 @@ internal abstract partial class RoslynMcpTool
 		/// <summary>Marks the invocation as failed and returns <paramref name="returnValue"/> for fluent use in return statements.</summary>
 		public T Failed<T>(string reason, T returnValue)
 		{
+			returnValue                     = WithUnknownArguments(returnValue);
 			failed                          = true;
 			completed                       = true;
 			detail                          = reason;
