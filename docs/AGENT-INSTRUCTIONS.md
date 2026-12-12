@@ -133,7 +133,9 @@ built-in tools only if a roslyn tool fails.
   content -- no need to construct surrounding-context patterns.
 - `roslyn_multi_edit` — Several edits of the three tools above in one call, in
   one file or several. Positions refer to the files as last read, and all edits
-  are written or none. Use whenever a change is more than one edit.
+  are written or none. Use whenever a change is more than one edit. With
+  `checkCompiles: true` the batch is compiled first, in a copy of the solution,
+  and refused when it adds compile errors, also in files it does not touch.
 - `roslyn_write_file` — Write or create files atomically with automatic
   crash-safe backup snapshots. Use for wholesale file rewrites or creating new files.
   Returns a backup token usable with `roslyn_local_history` to undo.
