@@ -56,6 +56,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		// What a call to a tool that only reads passed without the tool having a parameter for it
 		// (#634): the tool runs, and its scope says so in the answer and the log.
 		internal UnknownArguments? Unknown;
+		
+		// The scope put them into the answer. It can only where the answer is a ToolResult; for
+		// any other the filter adds a block of its own, so that no answer leaves them out.
+		internal bool UnknownSaid;
 	}
 	
 	/// <summary>
@@ -91,6 +95,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				
 				// A tool that returned without a terminal call: its entry, as it was always written.
 				frame.Unfinished?.WriteDeferred(null);
+				
+				if(frame is { Unknown: { } ignored, UnknownSaid: false })
+					result.Content = [..result.Content, new TextContentBlock { Text = JsonSerializer.Serialize(new ErrorResult { Caution = ignored.Text }, RoslynMcpJson.Header) + "\n" }];
 				
 				return result;
 			}

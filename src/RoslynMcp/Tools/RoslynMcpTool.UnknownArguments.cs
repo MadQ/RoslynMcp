@@ -32,6 +32,7 @@ internal abstract partial class RoslynMcpTool
 	// A name comes from the caller and goes into the answer and the log.
 	const int MaxUnknownNames      = 5;
 	const int MaxUnknownNameLength = 60;
+	const int MaxEntriesNamed      = 5;
 	
 	/// <summary>
 	///     Compares the names of a call's arguments with the input schema of the tool it matched.
@@ -49,13 +50,15 @@ internal abstract partial class RoslynMcpTool
 		if(parametersByTool.GetOrAdd(name, static (_, tool) => ParametersOf(tool), tool) is not { } parameters)
 			return null;
 		
-		// Name: the unknown name. Of: what it is no parameter of. Known: the names it could have been.
-		List<(string Name, string Of, string[] Known)>? unknown = null;
+		// Name: the unknown name. List: the list parameter whose entries have it, null for an
+		// argument of the call. Known: the names it could have been. Entries: where it was, by
+		// position from 1, so that one name in every entry of a batch is one sentence.
+		List<(string Name, string? List, string[] Known, List<int> Entries)>? unknown = null;
 		
 		foreach(var (argument, value) in arguments) {
 			
 			if(Array.IndexOf(parameters.Names, argument) < 0)
-				(unknown ??= []).Add((argument, name, parameters.Names));
+				(unknown ??= []).Add((argument, null, parameters.Names, []));
 			
 			else if(value.ValueKind == JsonValueKind.Array && parameters.ItemNames.TryGetValue(argument, out var itemNames)) {
 				
@@ -68,9 +71,20 @@ internal abstract partial class RoslynMcpTool
 					if(item.ValueKind != JsonValueKind.Object)
 						continue;
 					
-					foreach(var property in item.EnumerateObject())
-						if(Array.IndexOf(itemNames, property.Name) < 0)
-							(unknown ??= []).Add((property.Name, $"an entry of {argument} (entry {position})", itemNames));
+					// Without regard to case, unlike the arguments themselves: an entry is
+					// deserialized with the web defaults, which bind 'FilePath' to filePath.
+					foreach(var property in item.EnumerateObject()) {
+						
+						if(itemNames.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
+							continue;
+						
+						var seen = (unknown ??= []).FindIndex(u => u.List == argument && u.Name == property.Name);
+						
+						if(seen < 0)
+							unknown.Add((property.Name, argument, itemNames, [position]));
+						else
+							unknown[seen].Entries.Add(position);
+					}
 				}
 			}
 		}
@@ -80,12 +94,24 @@ internal abstract partial class RoslynMcpTool
 		
 		var text = new StringBuilder();
 		
-		foreach(var (argument, of, known) in unknown.Take(MaxUnknownNames)) {
+		foreach(var (argument, list, known, entries) in unknown.Take(MaxUnknownNames)) {
 			
 			if(text.Length > 0)
 				text.Append(' ');
 			
-			text.Append('\'').Append(Cap(argument, MaxUnknownNameLength)).Append("' is no parameter of ").Append(of);
+			text.Append('\'').Append(Cap(argument, MaxUnknownNameLength)).Append("' is no parameter of ");
+			
+			if(list is null)
+				text.Append(name);
+			else {
+				
+				text.Append("an entry of ").Append(list).Append(entries.Count == 1 ? " (entry " : " (entries ").AppendJoin(", ", entries.Take(MaxEntriesNamed));
+				
+				if(entries.Count > MaxEntriesNamed)
+					text.Append(" and ").Append(entries.Count - MaxEntriesNamed).Append(" more");
+				
+				text.Append(')');
+			}
 			
 			if(parameters.ReadOnly)
 				text.Append(" and was ignored");
@@ -96,8 +122,17 @@ internal abstract partial class RoslynMcpTool
 		if(unknown.Count > MaxUnknownNames)
 			text.Append($" {unknown.Count - MaxUnknownNames} more argument(s) are no parameters either.");
 		
-		if(!parameters.ReadOnly)
-			text.Append($" Nothing was run: a tool that writes is not run with an argument it does not know. Parameters: {string.Join(", ", parameters.Names)}.");
+		if(!parameters.ReadOnly) {
+			
+			text.Append(" Nothing was run: a tool that writes is not run with an argument it does not know.");
+			
+			// The names of the level each unknown name was at, each level once.
+			if(unknown.Any(u => u.List is null))
+				text.Append($" Parameters: {string.Join(", ", parameters.Names)}.");
+			
+			foreach(var list in unknown.Where(u => u.List is not null).Select(u => u.List!).Distinct(StringComparer.Ordinal))
+				text.Append($" An entry of {list} takes: {string.Join(", ", parameters.ItemNames[list])}.");
+		}
 		
 		return new UnknownArguments([..unknown.Take(MaxUnknownNames).Select(argument => Cap(argument.Name, MaxUnknownNameLength))], text.ToString(), parameters.ReadOnly);
 	}
@@ -129,8 +164,10 @@ internal abstract partial class RoslynMcpTool
 	/// <summary>
 	///     The parameter an unknown name most likely stands for: the same name in another case or
 	///     with separators (<c>file_path</c>, <c>FilePath</c>), else the one a third of its length
-	///     or fewer edits away, else the only one that contains it or is contained in it. Null when
-	///     nothing is near, since a guess that is wrong sends the next call astray.
+	///     or fewer edits away, else the only one that contains it or is contained in it, where the
+	///     shorter of the two is four characters or more and half the longer: every name with
+	///     "op" in it is not <c>op</c>. Null when nothing is near, since a guess that is wrong
+	///     sends the next call astray.
 	/// </summary>
 	static string? Nearest(string name, string[] parameters)
 	{
@@ -158,7 +195,7 @@ internal abstract partial class RoslynMcpTool
 				tied = true;
 		}
 		
-		if(best is not null && !tied && bestDistance <= Math.Max(1, plain.Length / 3))
+		if(best is not null && !tied && plain.Length >= 3 && bestDistance <= Math.Max(1, plain.Length / 3))
 			return best;
 		
 		string? holding = null;
@@ -167,7 +204,9 @@ internal abstract partial class RoslynMcpTool
 			
 			var candidate = Plain(parameter);
 			
-			if(!candidate.Contains(plain, StringComparison.Ordinal) && !plain.Contains(candidate, StringComparison.Ordinal))
+			var (shorter, longer) = candidate.Length <= plain.Length ? (candidate, plain) : (plain, candidate);
+			
+			if(shorter.Length < 4 || shorter.Length * 2 < longer.Length || !longer.Contains(shorter, StringComparison.Ordinal))
 				continue;
 			
 			if(holding is not null)

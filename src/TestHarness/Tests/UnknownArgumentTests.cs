@@ -27,6 +27,7 @@ static class UnknownArgumentTests
 		var fx = TestFixtures.NewAdhocDir("UnknownArguments");
 		
 		fx.Write("notes.txt", "alpha\nbeta\ngamma\n");
+		fx.Write("cased.txt", "alpha\nbeta\n");
 		
 		Task<JsonNode?> Call(string tool, object arguments) => ctx.CallToolJsonAsync(tool, arguments);
 		
@@ -50,6 +51,16 @@ static class UnknownArgumentTests
 				var caution = Caution(await Call("roslyn_info", new { zzzqqq = 1 }));
 				
 				return caution.Contains("'zzzqqq' is no parameter of roslyn_info and was ignored.", StringComparison.Ordinal) && !caution.Contains("did you mean", StringComparison.Ordinal)
+					? (true, "PASS")
+					: (false, $"FAIL  (caution: {caution})");
+			}),
+			
+			new("unknown arguments: a short name is not taken for the parameter that contains it", async () => {
+				
+				// 'k' is in 'marker', as 'op' is in every name with those letters: no guess.
+				var caution = Caution(await Call("roslyn_info", new { k = 1 }));
+				
+				return caution.Contains("'k' is no parameter of roslyn_info and was ignored.", StringComparison.Ordinal) && !caution.Contains("did you mean", StringComparison.Ordinal)
 					? (true, "PASS")
 					: (false, $"FAIL  (caution: {caution})");
 			}),
@@ -81,7 +92,8 @@ static class UnknownArgumentTests
 				// explains an error as well as a result that is too wide.
 				var answer = await Call("roslyn_read_file", new { filePath = "missing.txt", end_line = 3, projectPath = fx.Dir });
 				
-				return answer?["error"] is not null && Caution(answer).Contains("did you mean 'endLine'?", StringComparison.Ordinal)
+				// Once: the failure terminals and the success path must not both add it.
+				return answer?["error"] is not null && Caution(answer).Split("did you mean 'endLine'?").Length == 2
 					? (true, "PASS")
 					: (false, $"FAIL  ({answer?.ToJsonString()})");
 			}),
@@ -116,12 +128,30 @@ static class UnknownArgumentTests
 				var answer = await Call("roslyn_multi_edit", new { projectPath = fx.Dir, edits = new object[] {
 					new { op = "roslyn_replace_in_file", filePath = "notes.txt", pattern = "beta", replacement = "BETA" },
 					new { op = "roslyn_replace_in_file", filePath = "notes.txt", pattern = "a", replacement = "A", replace_all = true },
+					new { op = "roslyn_replace_in_file", filePath = "notes.txt", pattern = "m", replacement = "M", replace_all = true },
 				} });
 				var text   = File.ReadAllText(fx.PathOf("notes.txt"));
 				var hint   = answer?["hint"]?.GetValue<string>() ?? "";
 				
 				return answer?["error"]?.GetValue<string>() == "unknown_argument" && text == "alpha\nbeta\ngamma\n"
-					&& hint.Contains("'replace_all' is no parameter of an entry of edits (entry 2); did you mean 'replaceAll'?", StringComparison.Ordinal)
+					// One sentence for the name with both entries, and the names an entry takes, not
+					// the tool's own parameters, which the name was never one of.
+					&& hint.Contains("'replace_all' is no parameter of an entry of edits (entries 2, 3); did you mean 'replaceAll'?", StringComparison.Ordinal)
+					&& hint.Contains("An entry of edits takes: ", StringComparison.Ordinal) && !hint.Contains("Parameters: ", StringComparison.Ordinal)
+					? (true, "PASS")
+					: (false, $"FAIL  (file: {text.ReplaceLineEndings("\\n")}, answer {answer?.ToJsonString()})");
+			}),
+			
+			new("unknown arguments: an entry's names in another case are its parameters", async () => {
+				
+				// An entry is deserialized without regard to case, unlike the arguments of the call,
+				// so 'FilePath' in an entry always worked and must not be refused.
+				var answer = await Call("roslyn_multi_edit", new { projectPath = fx.Dir, edits = new object[] {
+					new { Op = "roslyn_replace_in_file", FilePath = "cased.txt", Pattern = "beta", Replacement = "BETA" },
+				} });
+				var text   = File.ReadAllText(fx.PathOf("cased.txt"));
+				
+				return answer?["error"] is null && text == "alpha\nBETA\n"
 					? (true, "PASS")
 					: (false, $"FAIL  (file: {text.ReplaceLineEndings("\\n")}, answer {answer?.ToJsonString()})");
 			}),
