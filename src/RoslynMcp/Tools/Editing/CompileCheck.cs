@@ -29,10 +29,12 @@ internal sealed class CompileCheck
 	/// <summary>
 	///     The errors the changes add, as places in the changed text, and the number of projects
 	///     compiled for them, each project file once whatever the number of its target frameworks.
-	///     <see cref="Left"/> is the number the time limit left uncompiled: with any, no errors
-	///     found is not "it compiles".
+	///     <see cref="Left"/> names the projects the time limit left uncompiled: with any, no errors
+	///     found is not "it compiles". <see cref="Uncompared"/> says of the project the limit ended in,
+	///     once its errors were in hand and before they were compared with the ones it had, how
+	///     many it has; <see cref="FromLoad"/> is the number of added errors set aside as the load's.
 	/// </summary>
-	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, int Left);
+	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, string[] Left, string? Uncompared, int FromLoad);
 	
 	readonly Solution    before;
 	readonly Solution    after;
@@ -128,7 +130,20 @@ internal sealed class CompileCheck
 	///     </para>
 	/// </summary>
 	/// <param name="nameOf">A file's path as the answer names it.</param>
-	public async Task<Verdict> RunAsync(Func<string, string?> nameOf, TimeSpan limit, CancellationToken cancellationToken)
+	/// <param name="isShort">
+	///     Whether a project's restore lacks packages its project file declares. Asked only of a
+	///     project the changes add an error to for a type or namespace that was not found, and of
+	///     the projects it is built on: such an error there is what the missing package comes out
+	///     as for new code that uses it, so it is counted in <see cref="Verdict.FromLoad"/> and
+	///     refuses nothing. Every other added error of the project still counts.
+	/// </param>
+	/// <param name="sourceOnly">
+	///     A workspace without project files, which has no references to be short of and nobody
+	///     to ask. There the same errors are set aside in a project that had one of them before
+	///     the changes: its sources name something the workspace does not hold.
+	/// </param>
+	/// <param name="limit">The time the check may take; none left ends it before the first project.</param>
+	public async Task<Verdict> RunAsync(Func<string, string?> nameOf, Func<Project, bool>? isShort, bool sourceOnly, TimeSpan limit, CancellationToken cancellationToken)
 	{
 		static (string Code, string Message, string File) Key(Diagnostic error) => (error.Id, error.GetMessage(), error.Location.GetLineSpan().Path ?? "");
 		
@@ -153,13 +168,26 @@ internal sealed class CompileCheck
 			;
 		}
 		
+		bool ShortAt(Project project) => isShort is not null && (isShort(project) || after.GetProjectDependencyGraph()
+			.GetProjectsThatThisProjectTransitivelyDependsOn(project.Id)
+			.Any(id => after.GetProject(id) is { } dependency && isShort(dependency)))
+		;
+		
 		using var timed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		
-		timed.CancelAfter(limit);
+		// A timer of no length fires when the pool gets to it, and a project compiled until then
+		// would make the answer depend on the pool.
+		if(limit <= TimeSpan.Zero)
+			timed.Cancel();
+		else
+			timed.CancelAfter(limit);
 		
 		var added    = new List<DiagnosticPlace>();
 		var compiled = new HashSet<string>(SecurityBoundary.PathComparer);
 		var reached  = new HashSet<ProjectId>();
+		var fromLoad = new HashSet<(string Code, string File, int Start)>();
+		
+		string? uncompared = null;
 		
 		try {
 			
@@ -167,9 +195,16 @@ internal sealed class CompileCheck
 				
 				timed.Token.ThrowIfCancellationRequested();
 				
+				var fresh         = new List<Diagnostic>();
+				var hadLoadErrors = false;
+				
 				var has = await ErrorsAsync(after, id, timed.Token);
 				
 				if(has.Length > 0) {
+					
+					// From here to the comparison's end the limit can still fall, and then these errors
+					// are known and their being new is not: said, since the project counts as left.
+					uncompared = $"{after.GetProject(id)?.Name ?? "A project"} has {has.Length} error(s) as the batch leaves it, which were not compared with the ones it had";
 					
 					var known = new Dictionary<(string, string, string), List<Diagnostic>>();
 					
@@ -180,6 +215,8 @@ internal sealed class CompileCheck
 						
 						same.Add(error);
 					}
+					
+					hadLoadErrors = known.Keys.Any(key => LoadErrors.IsOne(key.Item1));
 					
 					var unmatched = new List<Diagnostic>();
 					
@@ -211,9 +248,28 @@ internal sealed class CompileCheck
 							continue;
 						}
 						
-						added.Add(DiagnosticPlace.Of(error, null, file.Length > 0 ? nameOf(file) ?? file : null, cancellationToken));
+						fresh.Add(error);
 					}
 				}
+				
+				// What a missing reference comes out as, where the load is known to be short of one:
+				// new code that uses the package is not what is wrong there.
+				if(fresh.Exists(error => LoadErrors.IsOne(error.Id)) && after.GetProject(id) is { } project && (sourceOnly ? hadLoadErrors : ShortAt(project))) {
+					
+					foreach(var error in fresh.Where(error => LoadErrors.IsOne(error.Id)))
+						fromLoad.Add((error.Id, Key(error).File, error.Location.SourceSpan.Start));
+					
+					fresh.RemoveAll(error => LoadErrors.IsOne(error.Id));
+				}
+				
+				foreach(var error in fresh) {
+					
+					var file = Key(error).File;
+					
+					added.Add(DiagnosticPlace.Of(error, null, file.Length > 0 ? nameOf(file) ?? file : null, cancellationToken));
+				}
+				
+				uncompared = null;
 				
 				reached.Add(id);
 				
@@ -236,6 +292,6 @@ internal sealed class CompileCheck
 		
 		compiled.ExceptWith(left);
 		
-		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, left.Count);
+		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Select(project => Path.GetFileNameWithoutExtension(project)).Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count);
 	}
 }

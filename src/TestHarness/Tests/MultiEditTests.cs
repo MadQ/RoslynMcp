@@ -59,6 +59,17 @@ static class MultiEditTests
 		fx.Write("compile_broken.cs", Broken);
 		fx.Write("compile.props", Props);
 		fx.Write("bin/Loose630.cs", "static class Loose630\n{\n\tstatic int One() => 1;\n}\n");
+		fx.Write("compile_limit.cs", "static class CompileLimit\n{\n\tstatic int One() => 1;\n}\n");
+		
+		// Two workspaces without a project file: one whose source names a namespace it does not
+		// hold, as a directory opened without its project does, and one that compiles.
+		const string Plain = "static class Plain630\n{\n\tstatic int One() => 1;\n}\n";
+		
+		var lacking = TestFixtures.NewAdhocDir("MultiEditLacking");
+		var sound   = TestFixtures.NewAdhocDir("MultiEditSound");
+		
+		lacking.Write("Plain.cs", "using Missing630.Package;\n\n" + Plain);
+		sound.Write("Plain.cs", Plain);
 		
 		var real   = fx.Write("real_A.cs", CodeOf("real"));
 		var linked = false;
@@ -570,6 +581,60 @@ static class MultiEditTests
 			return Verdict(answer?["applied"]?.GetValue<bool>() == false && answer?["added_error_count"]?.GetValue<int>() == 1 && Read("compile_broken.cs") == before, answer, before);
 		}));
 		
+		// A check that ran out of time has no verdict, and the batch was written all the same, with
+		// a caution: whoever asked for the check got a write nobody had compiled. No time at all
+		// is the one limit that falls on every machine, so the check ends before its first
+		// project. The second call, with the default limit, shows that only the limit refused it.
+		tests.Add(new("multi edit: checkCompiles writes nothing when its time limit left a project uncompiled", async () => {
+			
+			object edit = new { op = "roslyn_replace_in_file", filePath = "compile_limit.cs", pattern = "=> 1", replacement = "=> 2" };
+			
+			var before  = Read("compile_limit.cs");
+			var stopped = await ctx.CallToolJsonAsync("roslyn_multi_edit", new { edits = new[] { edit }, checkCompiles = true, maxSeconds = 0, projectPath = fx.Csproj });
+			var message = stopped?["message"]?.GetValue<string>() ?? "";
+			var kept    = Read("compile_limit.cs") == before;
+			var whole   = await Checked(false, edit);
+			
+			return Verdict(stopped?["applied"]?.GetValue<bool>() == false
+				&& message.StartsWith("Nothing was written: the compile check stopped at its limit of 0 s with 1 of 1 project(s) not compiled", StringComparison.Ordinal)
+				&& (stopped?["hint"]?.GetValue<string>() ?? "").Contains("maxSeconds")
+				&& stopped?["compile_check"] is null
+				&& kept
+				&& whole?["applied"]?.GetValue<bool>() == true
+				&& Read("compile_limit.cs").Contains("=> 2"), stopped, whole?.ToJsonString());
+		}));
+		
+		// A directory loaded without a project file has no packages, and its source says so: the
+		// using directive is an error from the start. New code that names something unknown there
+		// is as likely a use of the same missing reference as a mistake, so it is not counted,
+		// and said; the answer must not claim that the batch compiles. An error of another kind
+		// (a call with an argument too many) is the code's in any workspace and still refuses.
+		tests.Add(new("multi edit: checkCompiles sets unknown names aside in a source-only workspace that already has some", async () => {
+			
+			Task<JsonNode?> In(string replacement) => ctx.CallToolJsonAsync("roslyn_multi_edit", new {
+				edits = new[] { new { op = "roslyn_replace_in_file", filePath = "Plain.cs", pattern = "=> 1", replacement } }, checkCompiles = true, projectPath = lacking.Dir });
+			
+			var refused = await In("=> One(2)");
+			var written = await In("=> Unknown630.Value");
+			var caution = written?["_caution"]?.GetValue<string>() ?? "";
+			
+			return Verdict(refused?["applied"]?.GetValue<bool>() == false && refused?["added_error_count"]?.GetValue<int>() == 1
+				&& written?["applied"]?.GetValue<bool>() == true
+				&& caution.Contains("1 error(s) the batch would add") && caution.Contains("source files alone")
+				&& written?["compile_check"] is null, written, refused?.ToJsonString());
+		}));
+		
+		// The other side: where the workspace had no such error, an unknown name is the batch's.
+		// Setting it aside for every source-only workspace would switch the check off there.
+		tests.Add(new("multi edit: checkCompiles refuses an unknown name in a source-only workspace that had none", async () => {
+			
+			var answer = await ctx.CallToolJsonAsync("roslyn_multi_edit", new {
+				edits = new[] { new { op = "roslyn_replace_in_file", filePath = "Plain.cs", pattern = "=> 1", replacement = "=> Unknown630.Value" } }, checkCompiles = true, projectPath = sound.Dir });
+			
+			return Verdict(answer?["applied"]?.GetValue<bool>() == false && answer?["added_error_count"]?.GetValue<int>() == 1
+				&& File.ReadAllText(sound.PathOf("Plain.cs")) == Plain, answer, null);
+		}));
+		
 		// A C# file under bin is compiled by nothing. The batch is written, since the check has
 		// nothing against it, but the answer must not read as if the file had been compiled.
 		tests.Add(new("multi edit: checkCompiles names a C# file that no project compiles", async () => {
@@ -595,6 +660,6 @@ static class MultiEditTests
 				&& (answer?["compile_check"]?.GetValue<string>() ?? "").Contains("no new compile errors"), answer, caution);
 		}));
 		
-		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); beside.Dispose(); return Task.CompletedTask; });
+		return new TestGroup($"Multi Edit ({tests.Count} tests)", tests, Teardown: () => { fx.Dispose(); beside.Dispose(); lacking.Dispose(); sound.Dispose(); return Task.CompletedTask; });
 	}
 }
