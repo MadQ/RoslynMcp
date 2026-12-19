@@ -56,8 +56,12 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		
 		else {
 			
-			var anchor  = AnchorLines(insertAfter ?? insertBefore!);
-			var matches = MatchesOf(lines, anchor);
+			var given   = insertAfter ?? insertBefore!;
+			var anchor  = AnchorLines(given);
+			
+			// An anchor that is a line break and nothing else names a blank line. Left as the one
+			// empty line it is cut to, it was contained in every line, and the text went to line 1.
+			var matches = MatchesOf(lines, anchor, blankLine: anchor.Length == 1 && anchor[0].Length < given.Length && string.IsNullOrWhiteSpace(anchor[0]));
 			
 			if(matches.Count == 0) {
 				
@@ -156,10 +160,10 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 	
 	/// <summary>
 	///     The 0-based lines an anchor begins on. An anchor of one line is on every line that
-	///     contains it. One of several lines is on consecutive lines, each matched as
-	///     <see cref="PartMatches"/> says.
+	///     contains it, or for <paramref name="blankLine"/> on every blank line. One of several
+	///     lines is on consecutive lines, each matched as <see cref="PartMatches"/> says.
 	/// </summary>
-	static List<int> MatchesOf(string[] lines, string[] anchor)
+	static List<int> MatchesOf(string[] lines, string[] anchor, bool blankLine)
 	{
 		var matches = new List<int>();
 		
@@ -167,7 +171,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 			
 			if(anchor.Length == 1) {
 				
-				if(lines[start].Contains(anchor[0], StringComparison.Ordinal))
+				if(blankLine ? string.IsNullOrWhiteSpace(lines[start]) : lines[start].Contains(anchor[0], StringComparison.Ordinal))
 					matches.Add(start);
 				
 				continue;
@@ -234,11 +238,12 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		
 		var (nearest, most) = (-1, 0);
 		
-		for(var start = 0; start + anchor.Length <= lines.Length; start++) {
+		// Also where the anchor runs past the end of the file: its first lines may be the file's last.
+		for(var start = 0; start < lines.Length; start++) {
 			
 			var matching = 0;
 			
-			for(var part = 0; part < anchor.Length; part++)
+			for(var part = 0; part < anchor.Length && start + part < lines.Length; part++)
 				if(PartMatches(anchor, part, lines[start + part]))
 					matching++;
 			
@@ -252,9 +257,12 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 			
 			return rule + "None of its lines is in the file that way.";
 		
-		var off = Enumerable.Range(0, anchor.Length).First(part => !PartMatches(anchor, part, lines[nearest + part]));
+		var off = Enumerable.Range(0, anchor.Length).First(part => nearest + part >= lines.Length || !PartMatches(anchor, part, lines[nearest + part]));
 		
-		return rule + $"The nearest place is line {nearest + 1}, where {most} of its {anchor.Length} lines match: its line {off + 1} does not match line {nearest + off + 1}, which is '{Cut(lines[nearest + off])}'.";
+		return rule + $"The nearest place is line {nearest + 1}, where {most} of its {anchor.Length} lines match: its line {off + 1} " +
+			(nearest + off >= lines.Length
+				? "would be past the end of the file."
+				: $"does not match line {nearest + off + 1}, which is '{Cut(lines[nearest + off])}'.");
 	}
 	
 	public InsertLinesTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache, BackupStore backups)

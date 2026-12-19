@@ -426,6 +426,18 @@ static class DocAttachmentTests
 				var blank  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// after", insertAfter = "public void One() { }\n\n", projectPath = fx.Csproj });
 				var text   = Text("AnchorBlank");
 				
+				// An anchor that is a line break alone is the first blank line, line 2, below the
+				// namespace: cut to one empty line it was contained in every line, and the text went
+				// after line 1, above that blank line. And an anchor that runs past
+				// the file's end is still told where it nearly is: its first line is the last line.
+				var alone  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// blank", insertAfter = "\n", projectPath = fx.Csproj });
+				var past   = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// x", insertAfter = "public void Two() { }\n}\nclass Next", projectPath = fx.Csproj });
+				var last   = Text("AnchorBlank");
+				
+				if(!last.StartsWith("namespace DocSplits;\n\n\t// blank\nclass AnchorBlank", StringComparison.Ordinal) || past?["hint"]?.GetValue<string>().Contains("would be past the end of the file") != true)
+					
+					return Verdict(false, alone, $"{past?.ToJsonString()} {last}");
+				
 				return Verdict(none?["error"]?.GetValue<string>().Contains("pattern not found") == true && kept
 					&& text.Contains("\tpublic void One() { }\n\t\n\t// after\n\t[System.Obsolete(\"a\")]\n\tpublic void Two"), none, $"{blank?.ToJsonString()} {text}");
 			}),
