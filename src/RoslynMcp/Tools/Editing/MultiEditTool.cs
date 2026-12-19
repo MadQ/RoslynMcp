@@ -101,7 +101,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		[Description("Resolve and check every edit without writing. Returns what would change. Default: false.")] bool dryRun = false,
 		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false,
 		[Description("Compile the batch in a copy of the solution before writing, and write nothing when it adds compile errors, in the files of the batch or in any other. Errors the code already had do not count. Compiles the projects of the changed files and every project built on them, so the cost grows with what depends on the change. Default: false — only the syntax of each file is checked.")] bool checkCompiles = false,
-		[Description("With checkCompiles: the seconds the compile check may take, 600 at most. Past it the errors found so far still refuse the batch; with none found the batch is written and _caution says that not every project was compiled. Default: 60.")] int maxSeconds = 60
+		[Description("With checkCompiles: the seconds the compile check may take, 600 at most. Past it nothing is written: a batch that was not compiled whole is refused, with the errors found so far or, with none, the projects that were not compiled. Default: 60.")] int maxSeconds = 60
 	)
 	{
 		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors, checkCompiles, maxSeconds });
@@ -356,7 +356,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			var check = await CheckCompilesAsync(files.Values, cautions, maxSeconds, cancellationToken);
 			
-			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added" + (check.Left > 0 ? $", {check.Left} project(s) left at the limit" : ""));
+			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added" + (check.Left.Length > 0 ? $", {check.Left.Length} project(s) left at the limit" : "")
+				+ (check.FromLoad > 0 ? $", {check.FromLoad} error(s) set aside as the load's" : ""));
 			
 			if(check.Added.Length > 0) {
 				
@@ -376,8 +377,28 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				});
 			}
 			
-			// Not where the limit cut the check short: no errors in half the projects is no verdict.
-			if(check.Projects > 0 && check.Left == 0)
+			// No errors in half the projects is no verdict, and whoever asked for the check did not
+			// ask for a write without one: written with a caution, the batch was in the files
+			// before anybody had read that it was never compiled.
+			if(check.Left.Length > 0) {
+				
+				const int byName = 5;
+				
+				var total = check.Projects + check.Left.Length;
+				var names = string.Join(", ", check.Left.Take(byName)) + (check.Left.Length > byName ? $" and {check.Left.Length - byName} more" : "");
+				
+				return scope.Failed("compile check not finished", new MultiEditResult(false, edits.Length, null, null,
+					$"Nothing was written: the compile check stopped at its limit of {check.LimitSeconds} s with {check.Left.Length} of {total} project(s) not compiled ({names}), so whether the batch compiles is not known."
+					+ (check.Uncompared is { } uncompared ? $" {uncompared}." : ""))
+				{
+					Hint    = (check.LimitSeconds < MaxCompileSeconds ? $"Raise maxSeconds ({MaxCompileSeconds} at most). Or send" : "Send")
+						+ " the batch without checkCompiles, which writes it as it is, and check with roslyn_get_diagnostics.",
+					Caution = cautions.Count > 0 ? string.Join(" ", cautions) : null,
+				});
+			}
+			
+			// Not beside errors that were set aside either: they may be the code's.
+			if(check.Projects > 0 && check.FromLoad == 0)
 				compiled = $"no new compile errors in {check.Projects} project(s)";
 		}
 		
@@ -455,7 +476,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	
 	const int MaxCompileSeconds = 600;
 	
-	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, int Left, long ElapsedMs);
+	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, string[] Left, long ElapsedMs, int LimitSeconds, string? Uncompared, int FromLoad);
 	
 	// The batch's C# files, compiled as the batch leaves them (CompileCheck), one solution at a
 	// time: a batch may cross workspaces (#605), and each file's project is a path of its own
@@ -464,7 +485,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	async Task<CompileOutcome> CheckCompilesAsync(IReadOnlyCollection<BatchFile> files, List<string> cautions, int maxSeconds, CancellationToken cancellationToken)
 	{
 		var clock      = System.Diagnostics.Stopwatch.StartNew();
-		var limit      = TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 1, MaxCompileSeconds));
+		var limit      = TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 0, MaxCompileSeconds));
 		var groups     = new Dictionary<SolutionId, (Solution Solution, List<BatchFile> Files)>();
 		var uncompiled = new List<string>();
 		
@@ -504,8 +525,12 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			var added    = new List<DiagnosticPlace>();
 			var projects = 0;
-			var left     = 0;
+			var left     = new List<string>();
 			var behind   = new List<string>();
+			var stale    = new List<LoadErrors.Stale>();
+			var fromLoad = 0;
+			
+			string? uncompared = null;
 			
 			foreach(var (solution, members) in groups.Values) {
 				
@@ -536,13 +561,41 @@ internal sealed class MultiEditTool : RoslynMcpTool
 						&& !(await document.GetTextAsync(cancellationToken)).ContentEquals(file.Text!))
 						behind.Add(file.Relative);
 				
+				// A load can be healthy and still lack packages (#603): restored under another
+				// configuration, each project has an assets file and every reference it lists, and
+				// new code that uses such a package is an unknown name. Asked by the check only of
+				// a project with such an error: it reads files.
+				var projectPath = members[0].ProjectPath;
+				var asked       = new Dictionary<ProjectId, bool>();
+				
+				bool IsShort(Project project)
+				{
+					if(asked.TryGetValue(project.Id, out var known))
+						
+						return known;
+					
+					LoadErrors.Stale[] found = TryResolveFileContext(projectPath, out _, out var boundary, out _)
+						? LoadErrors.StaleRestores([project], boundary, BuildSettingsOf(projectPath))
+						: []
+					;
+					
+					stale.AddRange(found);
+					
+					return asked[project.Id] = found.Length > 0;
+				}
+				
+				// A workspace without project files has no restore to be short of.
+				var sourceOnly = TryResolveWorkspaceInfo(projectPath, out _, out var isMSBuild, out _, out _) && !isMSBuild;
+				
 				var remaining = limit - clock.Elapsed;
-				var verdict   = await plan.RunAsync(path => TryMakeRelative(path, members[0].Root), remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1), cancellationToken);
+				var verdict   = await plan.RunAsync(path => TryMakeRelative(path, members[0].Root), sourceOnly ? null : IsShort, sourceOnly, remaining, cancellationToken);
 				
 				added.AddRange(verdict.Added);
+				left.AddRange(verdict.Left);
 				
-				projects += verdict.Projects;
-				left     += verdict.Left;
+				projects   += verdict.Projects;
+				fromLoad   += verdict.FromLoad;
+				uncompared ??= verdict.Uncompared;
 			}
 			
 			if(uncompiled.Count > 0)
@@ -551,11 +604,18 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			if(behind.Count > 0)
 				cautions.Add($"The workspace held another text of {string.Join(", ", behind)} than the file on disk, so it is behind the disk and the compile check may have judged other files as they were: roslyn_check_drift says which.");
 			
-			if(left > 0)
-				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left} project(s) not compiled"
-					+ (added.Count > 0 ? "; the errors listed are those found until then." : ": that the batch compiles is not known. Raise maxSeconds, or check with roslyn_get_diagnostics."));
+			if(fromLoad > 0)
+				cautions.Add($"{fromLoad} error(s) the batch would add are for names, types and namespaces that were not found and were not counted against it: "
+					+ (stale.Count > 0
+						? $"the restore lacks packages the project files declare, on {LoadErrors.Describe([..stale.DistinctBy(one => one.File, SecurityBoundary.PathComparer)])}, so they may be the load's and not the code's. roslyn_restore_packages restores them; roslyn_get_diagnostics lists the errors."
+						: "the workspace was loaded from source files alone, without a project file, and already had such errors, so they may be for references it does not hold. roslyn_get_diagnostics lists the errors."));
 			
-			return new([..added], projects, left, clock.ElapsedMilliseconds);
+			// With errors the answer is their list; without, the refusal says the rest itself.
+			if(left.Count > 0 && added.Count > 0)
+				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left.Count} project(s) not compiled; the errors listed are those found until then.");
+			
+			// A project two workspaces of the batch hold is named once.
+			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad);
 		}
 		finally {
 			
