@@ -53,6 +53,22 @@ static class FileRewriteTests
 		var script  = fx.Write("run.sh",          "#!/bin/sh\necho one\n");
 		var secret  = fx.Write(privateName,       "first\n");
 		var real    = fx.Write("shared/real.txt", "behind the link\n");
+		
+		// Line endings of a new file (#637). `eol` says them in an .editorconfig that is a root,
+		// so that nothing above the fixture is asked, and says another for one extension; the
+		// two directories beside it say them only through the files they hold.
+		fx.Write("eol/.editorconfig", "root = true\n\n[*]\nend_of_line = lf\n\n[*.txt]\nend_of_line = crlf\n");
+		fx.Write("eol/Beside.cs",     "class Beside\r\n{\r\n}\r\n");
+		fx.Write("unix/Old.cs",       "class Old\n{\n}\n");
+		fx.Write("dos/Old.cs",        "class Old\r\n{\r\n}\r\n");
+		
+		// One file in the other style, first by name, among files that agree; and a directory
+		// whose .editorconfig is no .editorconfig.
+		fx.Write("mixed/A.cs",        "class A\r\n{\r\n}\r\n");
+		fx.Write("mixed/B.cs",        "class B\n{\n}\n");
+		fx.Write("mixed/C.cs",        "class C\n{\n}\n");
+		fx.Write("broken/.editorconfig", "[[[*\nend_of_line\n= = =\n\u0001]\nroot\n[*.{cs\nend_of_line = \n");
+		fx.Write("broken/Old.cs",     "class Old\n{\n}\n");
 		var link    = fx.PathOf("linked.txt");
 		var linked  = false;
 		
@@ -132,6 +148,112 @@ static class FileRewriteTests
 						&& result["backupToken"] is null && result["lineCount"] is null && result["filePath"] is null
 						? (true,  "PASS")
 						: (false, $"FAIL  (result: {result?.ToJsonString() ?? "none"})");
+				}),
+			
+			// A new file got CRLF on every system, whatever the repository used (#637): the
+			// commonest entry of the agents' feedback log, each one followed by a conversion by
+			// hand. The .editorconfig that applies to the path decides, per section: LF for the
+			// C# file though the content was sent with CRLF and the file beside it has CRLF, and
+			// CRLF for the text file though its content was sent with LF. The answer says which
+			// was written and where it was taken from, so that nobody counts bytes to find out: the config by its path, since
+			// the one that decides may be a forgotten one above the repository.
+			new("file rewrite: a new file takes its line endings from the .editorconfig that applies to it",
+				async () => {
+					
+					var code = await Call("roslyn_write_file", new { filePath = "eol/New.cs",  content = "class New\r\n{\r\n}\r\n", createNew = true, projectPath = fx.Dir });
+					var text = await Call("roslyn_write_file", new { filePath = "eol/New.txt", content = "one\ntwo\n",            createNew = true, projectPath = fx.Dir });
+					
+					var codeOnDisk = File.ReadAllText(fx.PathOf("eol/New.cs"));
+					var textOnDisk = File.ReadAllText(fx.PathOf("eol/New.txt"));
+					
+					return codeOnDisk == "class New\n{\n}\n" && textOnDisk == "one\r\ntwo\r\n"
+						&& code?["line_endings"]?.GetValue<string>() == "lf"   && code["line_endings_from"]?.GetValue<string>().Replace('\\', '/') == "eol/.editorconfig"
+						&& text?["line_endings"]?.GetValue<string>() == "crlf" && text["line_endings_from"]?.GetValue<string>().Replace('\\', '/') == "eol/.editorconfig"
+						? (true,  "PASS")
+						: (false, $"FAIL  (code: {code?.ToJsonString() ?? "none"}; text: {text?.ToJsonString() ?? "none"})");
+				}),
+			
+			// Without an .editorconfig the files of the same extension say it: the one beside the
+			// new file, or, for a file in a directory made by the write, the one in the nearest
+			// directory above. That is also what covers a repository whose line endings are only
+			// in .gitattributes. Both directions, so that neither is the default showing through.
+			new("file rewrite: a new file takes its line endings from the files of its kind beside or above it",
+				async () => {
+					
+					var unix = await Call("roslyn_write_file", new { filePath = "unix/deeper/New.cs", content = "class New\r\n{\r\n}\r\n", createNew = true, projectPath = fx.Dir });
+					var dos  = await Call("roslyn_write_file", new { filePath = "dos/New.cs",         content = "class New\n{\n}\n",       createNew = true, projectPath = fx.Dir });
+					
+					return File.ReadAllText(fx.PathOf("unix/deeper/New.cs")) == "class New\n{\n}\n" && File.ReadAllText(fx.PathOf("dos/New.cs")) == "class New\r\n{\r\n}\r\n"
+						&& unix?["line_endings"]?.GetValue<string>() == "lf"   && unix["line_endings_from"]?.GetValue<string>().Replace('\\', '/') == "unix/Old.cs"
+						&& dos?["line_endings"]?.GetValue<string>()  == "crlf" && dos["line_endings_from"]?.GetValue<string>().Replace('\\', '/')  == "dos/Old.cs"
+						? (true,  "PASS")
+						: (false, $"FAIL  (unix: {unix?.ToJsonString() ?? "none"}; dos: {dos?.ToJsonString() ?? "none"})");
+				}),
+			
+			// One file in the other style must not decide for a directory: the first few files in
+			// name order are asked and the majority is taken, which is also what makes two systems
+			// answer the same where a directory is listed in another order. And the lookup reads
+			// files nobody wrote for it: an .editorconfig that is no .editorconfig decides nothing
+			// and fails nothing, and the files beside the new one are asked as if it were not there.
+			new("file rewrite: the majority of the files beside a new file decides, and a broken .editorconfig decides nothing",
+				async () => {
+					
+					var mixed  = await Call("roslyn_write_file", new { filePath = "mixed/New.cs",  content = "class New\r\n{\r\n}\r\n", createNew = true, projectPath = fx.Dir });
+					var broken = await Call("roslyn_write_file", new { filePath = "broken/New.cs", content = "class New\r\n{\r\n}\r\n", createNew = true, projectPath = fx.Dir });
+					
+					return File.ReadAllText(fx.PathOf("mixed/New.cs")) == "class New\n{\n}\n" && File.ReadAllText(fx.PathOf("broken/New.cs")) == "class New\n{\n}\n"
+						&& mixed?["line_endings_from"]?.GetValue<string>().Replace('\\', '/')  == "mixed/B.cs"
+						&& broken?["line_endings_from"]?.GetValue<string>().Replace('\\', '/') == "broken/Old.cs"
+						? (true,  "PASS")
+						: (false, $"FAIL  (mixed: {mixed?.ToJsonString() ?? "none"}; broken: {broken?.ToJsonString() ?? "none"})");
+				}),
+			
+			// A file that is written over keeps what it has, whatever the .editorconfig says: the
+			// rule above is for a file with nothing to keep, and must not convert one on the way.
+			new("file rewrite: a file written over keeps its line endings where the .editorconfig says others",
+				async () => {
+					
+					var result = await Call("roslyn_write_file", new { filePath = "eol/Beside.cs", content = "class Beside\n{\n\tint field;\n}\n", projectPath = fx.Dir });
+					
+					return File.ReadAllText(fx.PathOf("eol/Beside.cs")) == "class Beside\r\n{\r\n\tint field;\r\n}\r\n"
+						&& result?["line_endings"]?.GetValue<string>() == "crlf" && result["line_endings_from"] is null && result["_caution"] is null
+						? (true,  "PASS")
+						: (false, $"FAIL  (result: {result?.ToJsonString() ?? "none"})");
+				}),
+			
+			// A path that names no file was refused unless createNew was set, after the whole
+			// content had been sent, and the content was sent again (#637). In a directory that
+			// exists the file is now created, and the answer says that it was, since the path may
+			// have been meant for a file that exists. A dry run says the same and writes nothing.
+			// A directory that is missing is still refused, and so is a name alone: that is what
+			// createNew is left for.
+			new("file rewrite: a path that names no file is created in a directory that exists, and says so",
+				async () => {
+					
+					var dry     = await Call("roslyn_write_file", new { filePath = "unix/Fresh.cs", content = "class Fresh { }\n", dryRun = true, projectPath = fx.Dir });
+					var dryLeft = File.Exists(fx.PathOf("unix/Fresh.cs"));
+					var made    = await Call("roslyn_write_file", new { filePath = "unix/Fresh.cs", content = "class Fresh { }\n", projectPath = fx.Dir });
+					var refused = await Call("roslyn_write_file", new { filePath = "nowhere637/Lone637.cs", content = "class Lone { }\n", projectPath = fx.Dir });
+					
+					// One file of the name is elsewhere and may be the one meant: not created, in a
+					// directory that exists either, and the refusal names createNew for a new file.
+					var namesake = await Call("roslyn_write_file", new { filePath = "dos/Fresh.cs", content = "class Fresh { }\n", projectPath = fx.Dir });
+					
+					// A name alone is how a file that exists is named by the end of its path: one that
+					// matches nothing is more likely mistyped than new, and is not made in the root.
+					var bare     = await Call("roslyn_write_file", new { filePath = "Bare637.cs", content = "class Bare { }\n", projectPath = fx.Dir });
+					
+					return !dryLeft && dry?["created"]?.GetValue<bool>() == true && dry["written"]?.GetValue<bool>() == false
+						&& dry["_caution"]?.GetValue<string>().Contains("would be created", StringComparison.Ordinal) == true
+						&& made?["created"]?.GetValue<bool>() == true && made["written"]?.GetValue<bool>() == true
+						&& made["_caution"]?.GetValue<string>().Contains("did not exist and was created", StringComparison.Ordinal) == true
+						&& File.ReadAllText(fx.PathOf("unix/Fresh.cs")) == "class Fresh { }\n"
+						&& refused?["error"]?.GetValue<string>().Contains("createNew: true", StringComparison.Ordinal) == true
+						&& !Directory.Exists(fx.PathOf("nowhere637"))
+						&& namesake?["hint"]?.GetValue<string>().Contains("createNew: true", StringComparison.Ordinal) == true && !File.Exists(fx.PathOf("dos/Fresh.cs"))
+						&& bare?["error"]?.GetValue<string>().Contains("A name alone is not created", StringComparison.Ordinal) == true && !File.Exists(fx.PathOf("Bare637.cs"))
+						? (true,  "PASS")
+						: (false, $"FAIL  (dry run left a file: {dryLeft}; dry: {dry?.ToJsonString() ?? "none"}; made: {made?.ToJsonString() ?? "none"}; refused: {refused?.ToJsonString() ?? "none"}; namesake: {namesake?.ToJsonString() ?? "none"}; bare: {bare?.ToJsonString() ?? "none"})");
 				}),
 			
 			// Restoring content must not also reset who may read or run the file.
