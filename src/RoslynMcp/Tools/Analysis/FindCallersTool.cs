@@ -87,6 +87,7 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		
 		// Position (line > 0) pinpoints one symbol — the precise way to target one overload.
 		ISymbol[] symbols;
+		string?   positionNote = null;
 		
 		if(line > 0) {
 			
@@ -103,6 +104,12 @@ internal sealed class FindCallersTool : RoslynMcpTool
 			symbols = await FindSymbolAtPosition(compilation, tree, line, column, cancellationToken) is { } positional
 				? [positional]
 				: [];
+			
+			// A position that is on no name resolves to the declaration around it: the callers of
+			// another symbol than the one named are not what was asked for (#639). Said, not
+			// refused: a position is documented to resolve instead of the name.
+			if(tree is not null && symbols.Length == 1 && await PositionMismatchAsync(symbols[0], symbolName, tree, line, column, cancellationToken) is { } mismatch)
+				positionNote = $"{mismatch}The callers listed are those of the symbol at the position.";
 		}
 		else {
 			
@@ -124,7 +131,7 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		var allResults = await CallersAsync(symbols, solution, isDirect, rootPath, cancellationToken);
 		
 		// In the page shape, so that a later page cut from the kept result says it too.
-		var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
+		var caution = JoinCautions(positionNote, JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath)));
 		
 		if(allSolutions) {
 			

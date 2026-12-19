@@ -129,6 +129,7 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		ISymbol[]     searched;
 		Solution      searchedIn;
 		string        reportRoot;
+		string?       positionNote = null;
 		
 		// By name: when containingType is specified, one symbol; without it ALL symbols matching the
 		// name, which prevents silently incomplete results when multiple types share a member name.
@@ -183,6 +184,14 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 				
 				return scope.Failed("symbol not found", SymbolNotFoundError(symbolName, projectPath));
 			
+			// A position that is on no name resolves to the declaration around it, and a line number
+			// from before an edit answered with the references of the class a member is in, as if
+			// they were the member's (#639). The name given says which symbol was meant. Said, not
+			// refused: a position is documented to resolve instead of the name, so a call may give
+			// any name with one, and nothing is written from this answer.
+			if(tree is not null && await PositionMismatchAsync(positional, symbolName, tree, line, column, cancellationToken) is { } mismatch)
+				positionNote = $"{mismatch}The references listed are those of the symbol at the position.";
+			
 			// The position was found against the call's own root; the places are reported against this one.
 			reportRoot = ReportRootFor(allSolutions, rootPath);
 			
@@ -191,7 +200,7 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		}
 		
 		// In the page shape, so that a later page cut from the kept result says it too.
-		var caution = JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath));
+		var caution = JoinCautions(positionNote, JoinCautions(AdhocCaution(projectPath), IncompleteLoadCaution(projectPath)));
 		
 		if(allSolutions) {
 			
