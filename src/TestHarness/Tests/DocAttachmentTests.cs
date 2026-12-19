@@ -60,6 +60,17 @@ static class DocAttachmentTests
 		// The template with Windows line endings.
 		fx.Write("Crlf.cs", Source("Crlf").ReplaceLineEndings("\r\n"));
 		
+		// Two members that open with the same attribute, for anchors that one line cannot tell
+		// apart (#641): one file per test, since each test reads the lines of the file as written.
+		foreach(var name in (string[]) ["AnchorBefore", "AnchorAfter", "AnchorMissing", "AnchorTwice", "AnchorBatch", "AnchorBlank", "AnchorLoose", "AnchorCrlf"])
+			fx.Write($"{name}.cs", $"namespace DocSplits;\n\nclass {name}\n{{\n\t[System.Obsolete(\"a\")]\n\tpublic void One() {{ }}\n\t\n\t[System.Obsolete(\"a\")]\n\tpublic void Two() {{ }}\n}}\n");
+		
+		File.WriteAllText(fx.PathOf("AnchorCrlf.cs"), File.ReadAllText(fx.PathOf("AnchorCrlf.cs")).ReplaceLineEndings("\r\n"));
+		
+		// A doc comment of three lines, whose second line is the anchor.
+		foreach(var name in (string[]) ["DocInside", "DocInsideKept", "DocAtLine", "DocSplitKept"])
+			fx.Write($"{name}.cs", $"namespace DocSplits;\n\nclass {name}\n{{\n\t/// <summary>\n\t/// Documents Beta.\n\t/// </summary>\n\tpublic void Beta() {{ }}\n}}\n");
+		
 		static string Source(string type) => $$"""
 			namespace DocSplits;
 			
@@ -325,6 +336,160 @@ static class DocAttachmentTests
 				return Verdict(CautionOf(answer)?.Contains("moved up") == true
 					&& Attached("Crlf", "Beta", "Beta")
 					&& raw.Replace("\r\n", "").IndexOf('\n') < 0, answer, raw);
+			}),
+		]);
+		
+		tests.AddRange([
+			
+			// An anchor of two lines (#641): '[System.Obsolete("a")]' is on lines 5 and 8, and only
+			// with the signature below it does it name the second. Matched within one line, such an
+			// anchor was 'pattern not found' though both lines are there in that order. insertBefore
+			// goes before the anchor's first line, so the attribute stays with Two.
+			new("anchors: insertBefore with an anchor of two lines inserts before its first line", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBefore.cs"), text = "\tpublic void Mid() { }\n\t\n", insertBefore = "\t[System.Obsolete(\"a\")]\n\tpublic void Two", projectPath = fx.Csproj });
+				var text   = Text("AnchorBefore");
+				
+				return Verdict(CautionOf(answer) is null && text.Contains("\tpublic void One() { }\n\t\n\tpublic void Mid() { }\n\t\n\t[System.Obsolete(\"a\")]\n\tpublic void Two() { }\n"), answer, text);
+			}),
+			
+			// insertAfter goes after the anchor's last line: behind Two, not behind the attribute the
+			// anchor begins with.
+			new("anchors: insertAfter with an anchor of two lines inserts after its last line", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorAfter.cs"), text = "\t\n\tpublic void Last() { }", insertAfter = "\t[System.Obsolete(\"a\")]\n\tpublic void Two() { }", projectPath = fx.Csproj });
+				var text   = Text("AnchorAfter");
+				
+				return Verdict(text.EndsWith("\tpublic void Two() { }\n\t\n\tpublic void Last() { }\n}\n", StringComparison.Ordinal), answer, text);
+			}),
+			
+			// An anchor that is not found says where it nearly is: at line 5 its first line matches
+			// and its second does not, with the line that is there, which is what to correct. And one line typed with spaces for the file's tab is
+			// named as the line that differs in whitespace alone. Neither writes.
+			new("anchors: an anchor that is not found says where its lines are, and which line differs in whitespace", async () => {
+				
+				var before = Text("AnchorMissing");
+				var lines  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorMissing.cs"), text = "\t// x", insertBefore = "\t[System.Obsolete(\"a\")]\n\tpublic void Three", projectPath = fx.Csproj });
+				var spaces = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorMissing.cs"), text = "\t// x", insertBefore = "    public void Two", projectPath = fx.Csproj });
+				
+				static string HintOf(JsonNode? answer) => answer?["hint"]?.GetValue<string>() ?? "";
+				
+				return Verdict(lines?["error"]?.GetValue<string>().Contains("insertBefore pattern not found") == true
+					&& HintOf(lines).Contains("The nearest place is line 5") && HintOf(lines).Contains("its line 2 does not match line 6, which is 'public void One() { }'")
+					&& HintOf(spaces).Contains("is on line 9 with other whitespace")
+					&& Text("AnchorMissing") == before, lines, $"{spaces?.ToJsonString()}");
+			}),
+			
+			// An anchor on two lines still inserts at the first, as documented, and says that there
+			// is a second: taken without a word, the first was a line the agent had not meant.
+			new("anchors: an anchor on several lines takes the first and names the others", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorTwice.cs"), text = "\t// note", insertBefore = "[System.Obsolete(\"a\")]", projectPath = fx.Csproj });
+				var text   = Text("AnchorTwice");
+				
+				return Verdict(CautionOf(answer) is { } caution && caution.Contains("also on line 8") && caution.Contains("line 5, was taken")
+					&& text.Contains("{\n\t// note\n\t[System.Obsolete(\"a\")]\n\tpublic void One"), answer, text);
+			}),
+			
+			// The same anchor as an edit of a batch, where 'pattern not found' refused every edit.
+			new("anchors: a batch takes an anchor of two lines", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_multi_edit", new {
+					edits = new object[] { new { op = "roslyn_insert_lines", filePath = fx.PathOf("AnchorBatch.cs"), text = "\tpublic void Mid() { }\n\t\n", insertBefore = "\t[System.Obsolete(\"a\")]\n\tpublic void Two" } },
+					projectPath = fx.Csproj });
+				var text   = Text("AnchorBatch");
+				
+				return Verdict(answer?["applied"]?.GetValue<bool>() == true && text.Contains("\tpublic void Mid() { }\n\t\n\t[System.Obsolete(\"a\")]\n\tpublic void Two() { }\n"), answer, text);
+			}),
+			
+			// The anchor is the second line of a doc comment, and the text a member: inserted there it
+			// stood between '/// <summary>' and the summary's text. It goes above the whole comment.
+			new("anchors: a member anchored on a line inside a doc comment goes above the comment", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("DocInside.cs"), text = "\tpublic void Inserted() { }\n\t\n", insertBefore = "/// Documents Beta.", projectPath = fx.Csproj });
+				var text   = Text("DocInside");
+				
+				return Verdict(CautionOf(answer)?.Contains("inside a doc comment") == true
+					&& text.Contains("{\n\tpublic void Inserted() { }\n\t\n\t/// <summary>\n\t/// Documents Beta.\n\t/// </summary>\n\tpublic void Beta"), answer, text);
+			}),
+			
+			// An empty line of an anchor is a blank line of the file and nothing else: matched as a
+			// suffix it was every line, and the attribute followed by 'public void One' took the anchor
+			// 'attribute, blank line', with the text written between the attribute and its member.
+			// The blank line of the fixture is a tab, which counts. A line break at the anchor's very
+			// end ends its last line, so two are needed to name a blank line.
+			new("anchors: an empty line of an anchor matches a blank line only", async () => {
+				
+				var before = Text("AnchorBlank");
+				var none   = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// x", insertAfter = "[System.Obsolete(\"a\")]\n\n", projectPath = fx.Csproj });
+				var kept   = Text("AnchorBlank") == before;
+				var blank  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// after", insertAfter = "public void One() { }\n\n", projectPath = fx.Csproj });
+				var text   = Text("AnchorBlank");
+				
+				// An anchor that is a line break alone is the first blank line, line 2, below the
+				// namespace: cut to one empty line it was contained in every line, and the text went
+				// after line 1, above that blank line. And an anchor that runs past
+				// the file's end is still told where it nearly is: its first line is the last line.
+				var alone  = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// blank", insertAfter = "\n", projectPath = fx.Csproj });
+				var past   = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorBlank.cs"), text = "\t// x", insertAfter = "public void Two() { }\n}\nclass Next", projectPath = fx.Csproj });
+				var last   = Text("AnchorBlank");
+				
+				if(!last.StartsWith("namespace DocSplits;\n\n\t// blank\nclass AnchorBlank", StringComparison.Ordinal) || past?["hint"]?.GetValue<string>().Contains("would be past the end of the file") != true)
+					
+					return Verdict(false, alone, $"{past?.ToJsonString()} {last}");
+				
+				return Verdict(none?["error"]?.GetValue<string>().Contains("pattern not found") == true && kept
+					&& text.Contains("\tpublic void One() { }\n\t\n\t// after\n\t[System.Obsolete(\"a\")]\n\tpublic void Two"), none, $"{blank?.ToJsonString()} {text}");
+			}),
+			
+			// An anchor of one line never needed its indentation, and agents leave it out of the
+			// second line of two as well: where the lines of an anchor meet, whitespace is not compared.
+			new("anchors: an anchor of two lines matches without the indentation of its second line", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorLoose.cs"), text = "\tpublic void Mid() { }\n\t\n", insertBefore = "[System.Obsolete(\"a\")]\npublic void Two", projectPath = fx.Csproj });
+				var text   = Text("AnchorLoose");
+				
+				return Verdict(text.Contains("\tpublic void Mid() { }\n\t\n\t[System.Obsolete(\"a\")]\n\tpublic void Two() { }\n"), answer, text);
+			}),
+			
+			// Windows line endings in the file and in the anchor: the same place, and the file keeps them.
+			new("anchors: an anchor of two lines in a file with Windows line endings", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("AnchorCrlf.cs"), text = "\tpublic void Mid() { }\r\n\t\r\n", insertBefore = "\t[System.Obsolete(\"a\")]\r\n\tpublic void Two", projectPath = fx.Csproj });
+				var raw    = File.ReadAllText(fx.PathOf("AnchorCrlf.cs"));
+				
+				return Verdict(raw.Contains("\tpublic void Mid() { }\r\n\t\r\n\t[System.Obsolete(\"a\")]\r\n\tpublic void Two() { }\r\n") && raw.Replace("\r\n", "").IndexOf('\n') < 0, answer, raw);
+			}),
+			
+			// A line number is a place like an anchor's: line 6 is the comment's second line.
+			new("anchors: a member inserted at a line number inside a doc comment goes above the comment", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("DocAtLine.cs"), text = "\tpublic void Inserted() { }\n\t\n", atLine = 6, projectPath = fx.Csproj });
+				var text   = Text("DocAtLine");
+				
+				return Verdict(CautionOf(answer)?.Contains("inside a doc comment") == true
+					&& text.Contains("{\n\tpublic void Inserted() { }\n\t\n\t/// <summary>\n\t/// Documents Beta.\n"), answer, text);
+			}),
+			
+			// Text that ends the comment, adds a member and begins the next comment makes two documented
+			// members of one: it begins and ends with a doc comment line, is meant for the place, and stays.
+			new("anchors: text that splits a doc comment on purpose stays inside it", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("DocSplitKept.cs"), text = "\t/// </summary>\n\tpublic void A() { }\n\t\n\t/// <summary>", insertBefore = "/// Documents Beta.", projectPath = fx.Csproj });
+				var text   = Text("DocSplitKept");
+				
+				return Verdict(CautionOf(answer)?.Contains("inside a doc comment") != true
+					&& text.Contains("\t/// <summary>\n\t/// </summary>\n\tpublic void A() { }\n\t\n\t/// <summary>\n\t/// Documents Beta.\n"), answer, text);
+			}),
+			
+			// The control: a doc comment line anchored there is meant for the comment and stays.
+			new("anchors: a doc comment line anchored inside a doc comment stays there", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("DocInsideKept.cs"), text = "\t/// More.", insertBefore = "/// Documents Beta.", projectPath = fx.Csproj });
+				var text   = Text("DocInsideKept");
+				
+				return Verdict(CautionOf(answer)?.Contains("inside a doc comment") != true
+					&& text.Contains("\t/// <summary>\n\t/// More.\n\t/// Documents Beta.\n\t/// </summary>\n\tpublic void Beta"), answer, text);
 			}),
 		]);
 		
