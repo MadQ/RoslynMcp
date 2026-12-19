@@ -673,7 +673,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	static EditPlan PlanInsert(MultiEditEntry edit, BatchFile file)
 		=> edit.Text is null
 			? Refused("roslyn_insert_lines needs text.", null)
-			: InsertLinesTool.Plan(file.Content, edit.Text, edit.AtLine, edit.InsertAfter, edit.InsertBefore)
+			: InsertLinesTool.Plan(file.Content, edit.Text, edit.AtLine, edit.InsertAfter, edit.InsertBefore, file.Text is not null)
 	;
 	
 	static EditPlan PlanCodeReplace(MultiEditEntry edit, BatchFile file)
@@ -780,10 +780,10 @@ internal sealed class MultiEditEntry
 	[Description("roslyn_insert_lines: the 1-based line to insert before, in the file as it is before the batch.")]
 	public int? AtLine { get; set; }
 	
-	[Description("roslyn_insert_lines: insert after the first line that contains this literal text.")]
+	[Description("roslyn_insert_lines: insert after the first line that contains this literal text; with line breaks, after the last of the consecutive lines it matches.")]
 	public string? InsertAfter { get; set; }
 	
-	[Description("roslyn_insert_lines: insert before the first line that contains this literal text.")]
+	[Description("roslyn_insert_lines: insert before the first line that contains this literal text; with line breaks, before the first of the consecutive lines it matches.")]
 	public string? InsertBefore { get; set; }
 	
 	[Description("roslyn_replace_in_code: the syntax node kind, e.g. 'method', 'property', 'class', 'IfStatement'.")]
