@@ -84,7 +84,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		"The price: one edit cannot build on another of the same batch (insert a method, then edit it — put the final text in the insert), and two edits that change the same text are an error. " +
 		"An insertion at the edge of a replaced span is fine, and two insertions at one place are written in the order given. " +
 		"Nothing is written when any edit cannot be made: a pattern or a node that is not found, a literal pattern that matches several times without replaceAll, a replacement that does not parse, an overlap. " +
-		"When an edit cannot be made, the answer names each edit's outcome (edits[], by its 1-based position in the call), so the one to correct is known. " +
+		"When an edit cannot be made, the answer begins with applied: false and a message that names the edits to correct by their 1-based position in the call, and edits[] has those edits only, each with its tool's own answer. " +
 		"A batch that was written answers edit_count and the files with their changed lines, and names only the edits that changed another number of places than one. " +
 		"A C# file is parsed as the batch leaves it: a batch that adds a syntax error is refused, quoting the parser — the check is on the result of all edits together, so two edits that are each half of a change pass. allowSyntaxErrors: true writes anyway. The replacement text of a roslyn_replace_in_code edit must itself parse, whatever the rest of the batch does. " +
 		"A project's XML files (.csproj, .props, .targets, .slnx and the like) are checked the same way for being well-formed XML as the batch leaves them. " +
@@ -284,10 +284,20 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		var failed = outcomes.Count(outcome => !outcome.Ok);
 		
-		if(failed > 0)
+		// Only the edits that cannot be made are listed, and the message, which comes before them,
+		// names them (#643): behind ten entries that said ok: true with "1 replacement(s)", the one
+		// that did not and the sentence that nothing was written were read past, and the tests
+		// were run against files that had not changed.
+		if(failed > 0) {
 			
-			return scope.Failed($"{failed} of {edits.Length} edit(s) cannot be made", new MultiEditResult(false, edits.Length, outcomes, null,
-				$"Nothing was written: {failed} of {edits.Length} edit(s) cannot be made. Correct the ones with ok: false and send the batch again."));
+			MultiEditOutcome[] unmade = [..outcomes.Where(outcome => !outcome.Ok)];
+			
+			var which = $"edit{(failed == 1 ? "" : "s")} {string.Join(", ", unmade.Take(20).Select(outcome => outcome.Edit))}{(failed > 20 ? $" and {failed - 20} more" : "")} of {edits.Length} cannot be made";
+			var rest  = edits.Length - failed;
+			
+			return scope.Failed($"{failed} of {edits.Length} edit(s) cannot be made", new MultiEditResult(false, edits.Length, unmade, null,
+				$"Nothing was written: {which}{(rest > 0 ? $"; the other {rest} can" : "")}. Correct {(failed == 1 ? "it" : "them")} and send the whole batch again: edits[] has {(failed == 1 ? "that edit" : "those edits")} only."));
+		}
 		
 		// The syntax check is on each file as the whole batch leaves it, which is what lets two
 		// edits that are each half of a change go in together.
@@ -334,7 +344,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(unwritable.Count > 0)
 			
-			return scope.Failed("character not in the file's encoding", new MultiEditResult(false, edits.Length, outcomes, [..unwritable],
+			return scope.Failed("character not in the file's encoding", new MultiEditResult(false, edits.Length, null, [..unwritable],
 				$"Nothing was written: {unwritable.Count} file(s) cannot hold a character the batch writes, named in files[].")
 			{
 				Hint = "Write the character another way (an escape in a string literal, an entity in markup), or save the file as UTF-8 first; the edit tools keep a file in the code page it is in.",
@@ -342,7 +352,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(broken.Count > 0)
 			
-			return scope.Failed("would add syntax errors", new MultiEditResult(false, edits.Length, outcomes, [..broken],
+			return scope.Failed("would add syntax errors", new MultiEditResult(false, edits.Length, null, [..broken],
 				$"Nothing was written: the batch would add syntax errors to {broken.Count} file(s), named in files[]. The line numbers there are those of the file as the batch would leave it.")
 			{
 				Hint = "Correct the edits of those files. When the batch is one half of a change that a later one completes, pass allowSyntaxErrors: true.",
