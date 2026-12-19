@@ -72,7 +72,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 			// The first match is the one taken, as documented, and an anchor that is on other lines
 			// too is said (#641): it was a doc comment in an enum above the class that was meant.
 			if(matches.Count > 1)
-				caution = $"The anchor is also on line {string.Join(", ", matches.Skip(1).Take(5).Select(match => match + 1))}{(matches.Count > 6 ? $" and {matches.Count - 6} more" : "")}: the first, line {matches[0] + 1}, was taken. A longer anchor, or one with a second line, names another.";
+				caution = $"The anchor is also on line {string.Join(", ", matches.Skip(1).Take(5).Select(match => match + 1))}{(matches.Count > 6 ? $" and {matches.Count - 6} more" : "")}: the first, line {matches[0] + 1}, was taken. If another was meant, a longer anchor or one with a second line names it.";
 		}
 		
 		// A line break at the end of the text ends its last line, as every line-oriented tool reads
@@ -91,16 +91,19 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		
 		// Between two lines of one doc comment, text that is no doc comment itself splits the
 		// comment: a new member went in between a summary's first line and its text, because the
-		// anchor was the comment's second line (#641). Such text goes above the comment.
+		// anchor was the comment's second line (#641). Such text goes above the comment. Text that
+		// begins and ends with a doc comment line is meant for the place: more lines of the comment,
+		// or the end of it, a member and the start of the next, which makes two members of one.
 		if(docComments && insertIndex > 0 && insertIndex < lines.Length && IsDocLine(lines[insertIndex - 1]) && IsDocLine(lines[insertIndex])
-		   && newLines.Any(line => !string.IsNullOrWhiteSpace(line) && !IsDocLine(line))) {
+		   && newLines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line)) is { } opening && newLines.Last(line => !string.IsNullOrWhiteSpace(line)) is var closing
+		   && !(IsDocLine(opening) && IsDocLine(closing))) {
 			
 			var inside = insertIndex;
 			
 			while(insertIndex > 0 && IsDocLine(lines[insertIndex - 1]))
 				insertIndex--;
 			
-			caution = JoinNotes(caution, $"Line {inside + 1} is inside a doc comment, which the inserted text would have split: it was inserted above the comment, at line {insertIndex + 1}.");
+			caution = JoinNotes(caution, $"Line {inside + 1} is inside a doc comment, which the inserted text would have split: it was inserted above the comment.");
 		}
 		
 		// The same insertion as one change to the text: before the line's first character, or at
@@ -134,7 +137,8 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		};
 	}
 	
-	static bool IsDocLine(string line) => line.AsSpan().TrimStart().StartsWith("///");
+	// Four slashes are a comment that is no doc comment: code commented out, a banner.
+	static bool IsDocLine(string line) => line.AsSpan().TrimStart() is var text && text.StartsWith("///") && !text.StartsWith("////");
 	
 	static string JoinNotes(string? first, string second) => first is null ? second : $"{first} {second}";
 	
@@ -152,8 +156,8 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 	
 	/// <summary>
 	///     The 0-based lines an anchor begins on. An anchor of one line is on every line that
-	///     contains it. One of several lines is the literal text it is: its first line ends a line
-	///     of the file, the lines between are whole lines, and its last begins the line after them.
+	///     contains it. One of several lines is on consecutive lines, each matched as
+	///     <see cref="PartMatches"/> says.
 	/// </summary>
 	static List<int> MatchesOf(string[] lines, string[] anchor)
 	{
@@ -169,53 +173,88 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 				continue;
 			}
 			
-			if(!lines[start].EndsWith(anchor[0], StringComparison.Ordinal) || !lines[start + anchor.Length - 1].StartsWith(anchor[^1], StringComparison.Ordinal))
-				continue;
+			var all = true;
 			
-			var whole = true;
+			for(var part = 0; all && part < anchor.Length; part++)
+				all = PartMatches(anchor, part, lines[start + part]);
 			
-			for(var between = 1; whole && between < anchor.Length - 1; between++)
-				whole = lines[start + between] == anchor[between];
-			
-			if(whole)
+			if(all)
 				matches.Add(start);
 		}
 		
 		return matches;
 	}
+
+	/// <summary>
+	///     Whether a line of the file is one line of an anchor of several. The anchor is one text
+	///     that runs over line breaks: its first line ends a line of the file, the lines between are
+	///     whole lines, its last begins one. Whitespace where two lines meet is not compared, since
+	///     an anchor of one line never needed its indentation and agents leave it out of the second
+	///     line too. A line of the anchor that is empty is a blank line of the file, and nothing
+	///     else: compared as a prefix or suffix, it was every line.
+	/// </summary>
+	static bool PartMatches(string[] anchor, int index, string line)
+	{
+		var part = anchor[index].AsSpan();
+		var text = line.AsSpan();
+		
+		if(part.IsWhiteSpace())
+			
+			return text.IsWhiteSpace();
+		
+		if(index == 0)
+			
+			return text.TrimEnd().EndsWith(part.TrimEnd(), StringComparison.Ordinal);
+		
+		return index == anchor.Length - 1
+			? text.TrimStart().StartsWith(part.TrimStart(), StringComparison.Ordinal)
+			: text.Trim().SequenceEqual(part.Trim());
+	}
 	
 	/// <summary>
-	///     What to do about an anchor that is not in the file: for one of several lines, where each
-	///     of its lines is on its own, since the usual causes are lines that are not consecutive and
-	///     one line that is off; for any anchor, the line that differs from it in whitespace alone.
+	///     What to do about an anchor that is not in the file. For an anchor of one line, the line
+	///     that differs from it in whitespace alone. For one of several, the place where most of its
+	///     lines match and the first line that does not there: the first occurrence of each line on
+	///     its own read as "not consecutive" where the lines were adjacent and one was off.
 	/// </summary>
 	static string WhyNotFound(string[] lines, string[] anchor)
 	{
 		static string Squeezed(string line) => string.Concat(line.Where(character => !char.IsWhiteSpace(character)));
 		
-		string Where(string part)
-		{
-			if(string.IsNullOrWhiteSpace(part))
-				
-				return "is blank";
+		static string Cut(string line) => line.Trim() is { Length: > 80 } wide ? wide[..80] + "…" : line.Trim();
+		
+		if(anchor.Length == 1) {
 			
-			if(Array.FindIndex(lines, line => line.Contains(part, StringComparison.Ordinal)) is >= 0 and var exact)
-				
-				return $"is on line {exact + 1}";
+			var squeezed = Squeezed(anchor[0]);
 			
-			var squeezed = Squeezed(part);
-			
-			return Array.FindIndex(lines, line => Squeezed(line).Contains(squeezed, StringComparison.Ordinal)) is >= 0 and var loose
-				? $"is on line {loose + 1} with other whitespace (tabs and spaces are not interchangeable)"
-				: "is not in the file";
+			return squeezed.Length > 0 && Array.FindIndex(lines, line => Squeezed(line).Contains(squeezed, StringComparison.Ordinal)) is >= 0 and var loose
+				? $"The anchor is matched literally, case and whitespace exact: it is on line {loose + 1} with other whitespace (tabs and spaces are not interchangeable)."
+				: "The anchor is matched literally, case and whitespace exact: it is not in the file.";
 		}
 		
-		if(anchor.Length == 1)
-			
-			return $"The anchor is matched literally, case and whitespace exact: it {Where(anchor[0])}.";
+		var (nearest, most) = (-1, 0);
 		
-		return $"An anchor of {anchor.Length} lines is matched by {anchor.Length} consecutive lines, case and whitespace exact: its first line must end a line, its last begin the next. " +
-			string.Join("; ", anchor.Take(6).Select((part, index) => $"its line {index + 1} {Where(part)}")) + ".";
+		for(var start = 0; start + anchor.Length <= lines.Length; start++) {
+			
+			var matching = 0;
+			
+			for(var part = 0; part < anchor.Length; part++)
+				if(PartMatches(anchor, part, lines[start + part]))
+					matching++;
+			
+			if(matching > most)
+				(nearest, most) = (start, matching);
+		}
+		
+		var rule = $"An anchor of {anchor.Length} lines is matched by {anchor.Length} consecutive lines, case exact: its first line ends a line, its last begins one, the lines between are whole lines, and an empty line is a blank one. ";
+		
+		if(nearest < 0)
+			
+			return rule + "None of its lines is in the file that way.";
+		
+		var off = Enumerable.Range(0, anchor.Length).First(part => !PartMatches(anchor, part, lines[nearest + part]));
+		
+		return rule + $"The nearest place is line {nearest + 1}, where {most} of its {anchor.Length} lines match: its line {off + 1} does not match line {nearest + off + 1}, which is '{Cut(lines[nearest + off])}'.";
 	}
 	
 	public InsertLinesTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache, BackupStore backups)
@@ -233,9 +272,10 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		"Text that is no doc comment and would land between two lines of one doc comment goes above the comment, also said. " +
 		"Anchor patterns use case-sensitive, whitespace-exact substring matching against line content — " +
 		"tabs and spaces are NOT interchangeable. An anchor may span lines, to tell one place from another like it " +
-		"(an attribute and the signature below it): it is then matched by consecutive lines, and the text goes before its first line or after its last. " +
-		"The first match is taken, and _caution names the other lines an anchor is on. An anchor that is not found is answered with where its lines are, " +
-		"or the line that differs in whitespace alone. " +
+		"(an attribute and the signature below it): it is then matched by consecutive lines, without regard to indentation or trailing whitespace where its lines meet, " +
+		"an empty line of it being a blank line, and the text goes before its first line or after its last. " +
+		"The first match is taken, and _caution names the other lines an anchor is on. An anchor that is not found is answered with the nearest place and the line that differs there, " +
+		"or for one line the line that differs in whitespace alone. " +
 		"Supports dryRun=true to preview the insertion without writing. Returns inserted_line_ranges as inclusive { start, end } 1-based line ranges; start equals end for a single inserted line. " +
 		"For replacing existing C# syntax nodes, prefer roslyn_replace_in_code; " +
 		"for text-level find/replace in any file type, use roslyn_replace_in_file."
