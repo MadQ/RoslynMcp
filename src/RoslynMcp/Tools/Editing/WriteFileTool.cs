@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text;
 using System.Text.Json.Serialization;
+using Microsoft.CodeAnalysis;
 using ModelContextProtocol.Server;
 namespace RoslynMcp.Tools;
 
@@ -20,8 +21,10 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		"Writes full file content — the nuclear option when surgical edits are impractical. " +
 		"Use roslyn_replace_in_file, roslyn_replace_in_code, or roslyn_insert_lines for targeted edits instead. " +
 		"Agents should reach for this when creating a new file or when the content is so restructured that anchored edits would be fragile. " +
-		"By default (createNew: false) the file must already exist — prevents accidental path creation. " +
-		"Set createNew: true to create a new file or overwrite an existing one. " +
+		"A path that names no file creates one when its directory exists, and the answer says so (created: true, with a _caution, since an existing file may have been meant); " +
+		"createNew: true also creates the directories that are missing, and is needed where one other file has the new file's name. " +
+		"A file with no line endings of its own to keep (a new one) takes them from the end_of_line of the .editorconfig files that apply to it, " +
+		"else from the files of its extension beside it or in the nearest directory above, else the platform's; line_endings says which were written, whatever the content was sent with. " +
 		"For existing files, a crash-safe backup is taken automatically before writing; the returned backup_token " +
 		"can be passed to roslyn_local_history (action: apply) to restore (backups are branch-agnostic — verify your current branch before restoring). " +
 		"SDK-style .NET projects auto-include new .cs files via implicit glob — no .csproj edit required. " +
@@ -32,7 +35,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		[Description("Relative path to the file from the workspace root.")]                                                                          string  filePath,
 		[Description("Full file content to write.")]                                                                                                 string  content,
 		[Description(OptionalProjectPathDescription)]                                                                                                string? projectPath = null,
-		[Description("false (default): file must already exist. true: create new file or overwrite existing.")]                                      bool    createNew = false,
+		[Description("true: create the file together with any directory that is missing. false (default): a new file is created only in a directory that exists.")] bool    createNew = false,
 		[Description("Preview without writing — returns the line count. Default: false.")]                                                           bool    dryRun    = false
 	)
 	{
@@ -60,13 +63,32 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			var existing = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
 			
+			// A path that names no file while one file of its name is elsewhere is not created
+			// without being asked to: that file may be the one meant. The refusal names the way
+			// on for a file that is new, which it used not to (#637).
 			if(ambiguousFile is not null)
 				
-				return scope.Error(ambiguousFile);
+				return scope.Error(ambiguousFile.Error == "file_not_found"
+					? ambiguousFile with { Hint = $"{ambiguousFile.Hint} For a new file at this path, set createNew: true." }
+					: ambiguousFile);
 			
-			if(existing is null)
+			if(existing is null) {
 				
-				return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}. Set createNew: true to create a new file.") { Hint = TakenFrom(filePath, rootPath) });
+				// A path that names no file, in a directory that exists, is created (#637). The
+				// refusal came after the whole content had been sent, which was then sent a second
+				// time; the answer's caution is what is left of the guard against a mistyped path.
+				// A directory that is missing is still refused: a path that is wrong from its
+				// first part on would otherwise make a tree.
+				if(!TryResolveTargetPath(filePath, rootPath, boundary, out var target, out var pathError))
+					
+					return scope.Error(pathError);
+				
+				if(!Directory.Exists(Path.GetDirectoryName(target)))
+					
+					return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}, and its directory does not exist. Set createNew: true to create the file together with its directory.") { Hint = TakenFrom(filePath, rootPath) });
+				
+				existing = target;
+			}
 			
 			fullPath = existing;
 		}
@@ -97,9 +119,26 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		// file was written (#622).
 		var relative = TryMakeRelative(fullPath, rootPath) ?? filePath;
 		
-		// Detect line ending style from existing file; a new file is UTF-8 without a byte order mark.
-		var hasCrlf        = existingContent?.Contains("\r\n") ?? true; // CRLF default for new files on Windows
+		// A file that is written over keeps its line endings. One that has none to keep (a new
+		// file, or one without a line break) takes the repository's (#637): it used to get CRLF
+		// on every system, in a repository whose .editorconfig said LF, and every such file was
+		// converted by hand before its commit. A new file is UTF-8 without a byte order mark.
+		var hasCrlf           = false;
+		string? endingsFrom   = null;
+		
+		if(existingContent is not null && existingContent.Contains('\n'))
+			hasCrlf = existingContent.Contains("\r\n");
+		else if(content.Contains('\n'))
+			(hasCrlf, endingsFrom) = NewFileLineEndings.For(fullPath, rootPath, boundary);
+		
 		var normalizedContent = NormalizeContentLineEndings(content, hasCrlf);
+		var lineEndings       = normalizedContent.Contains('\n') ? hasCrlf ? "crlf" : "lf" : null;
+		
+		// Said for a file nobody asked to be created: the path may have been meant to name one
+		// that exists, by the end of its path or with a typing error.
+		var createdCaution = isNewFile && !createNew
+			? $"'{relative}' did not exist and was created. If a file that exists was meant, this path named none: delete the new file and name the other by its path from the workspace root."
+			: null;
 		
 		var lineCount = CountLines(normalizedContent);
 		
@@ -117,8 +156,10 @@ internal sealed class WriteFileTool : RoslynMcpTool
 				LineCount:    lineCount,
 				Created:      isNewFile,
 				BackupToken:  null,
-				Message:      $"Dry run: {lineCount} line(s) would be written to '{filePath}'."
-			));
+				Message:      $"Dry run: {lineCount} line(s) would be written to '{filePath}'.",
+				LineEndings:     lineEndings,
+				LineEndingsFrom: endingsFrom
+			) { Caution = isNewFile && !createNew ? $"'{relative}' does not exist and would be created." : null });
 		
 		// Compute the exact bytes that will land on disk so we can pass them to BackupStore.
 		// This lets Save() do correct dedup (skip if identical) and store PostWriteHash upfront.
@@ -162,8 +203,10 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			FilePath:    relative,
 			LineCount:   lineCount,
 			Created:     isNewFile,
-			BackupToken: preToken
-		));
+			BackupToken: preToken,
+			LineEndings:     lineEndings,
+			LineEndingsFrom: endingsFrom
+		) { Caution = createdCaution });
 	}
 	
 	static string NormalizeContentLineEndings(string content, bool hasCrlf)
@@ -173,6 +216,160 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		;
 		
 		return hasCrlf ? lf.Replace("\n", "\r\n") : lf;
+	}
+	
+	/// <summary>
+	///     The line endings of a file that has none of its own to keep (#637), and where they were
+	///     taken from, as the answer says it: the <c>end_of_line</c> of the <c>.editorconfig</c>
+	///     files that apply to the path, else the files of its extension beside it or in the
+	///     nearest directory above that has one, else the platform's. A repository that says its
+	///     line endings only in <c>.gitattributes</c> is covered by the second: its working tree
+	///     is already in that style.
+	/// </summary>
+	static class NewFileLineEndings
+	{
+		// How much of a neighbouring file is read, and how many are tried in one directory.
+		const int ProbeBytes = 64 * 1024;
+		const int ProbeFiles = 8;
+		
+		// How far above the file a neighbour is looked for when the workspace root is not on the way.
+		const int MaxLevels = 16;
+		
+		internal static (bool Crlf, string From) For(string fullPath, string rootPath, SecurityBoundary boundary)
+		{
+			if(FromEditorConfig(fullPath) is { } configured)
+				
+				return (configured, ".editorconfig");
+			
+			if(FromNeighbours(fullPath, rootPath, boundary) is var (crlf, file))
+				
+				return (crlf, TryMakeRelative(file, rootPath) ?? Path.GetFileName(file));
+			
+			return (Environment.NewLine == "\r\n", "the platform's default");
+		}
+		
+		// Roslyn's own reader of .editorconfig files decides which sections apply to the path and
+		// where a `root = true` ends the way up; it keeps every key, not only the compiler's. It
+		// does not say which file is a root, so every file up to the drive is handed to it.
+		static bool? FromEditorConfig(string fullPath)
+		{
+			try {
+				
+				var configs = new List<AnalyzerConfig>();
+				
+				for(var dir = Path.GetDirectoryName(fullPath); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir)) {
+					
+					var path = Path.Combine(dir, ".editorconfig");
+					
+					if(File.Exists(path))
+						configs.Add(AnalyzerConfig.Parse(FileReader.ReadAllText(path, FileReader.ConfigLimit), path));
+				}
+				
+				if(configs.Count == 0)
+					
+					return null;
+				
+				var options = AnalyzerConfigSet.Create(configs).GetOptionsForSourcePath(fullPath).AnalyzerOptions;
+				
+				if(!options.TryGetValue("end_of_line", out var value))
+					
+					return null;
+				
+				// `cr` alone is no style the tool writes, and is left to the next source.
+				return value.Trim().ToLowerInvariant() switch {
+					"lf"   => false,
+					"crlf" => true,
+					_      => (bool?) null,
+				};
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
+				
+				// A config that cannot be read decides nothing; the neighbours are asked.
+				return null;
+			}
+		}
+		
+		static (bool Crlf, string File)? FromNeighbours(string fullPath, string rootPath, SecurityBoundary boundary)
+		{
+			var extension = Path.GetExtension(fullPath);
+			
+			if(extension.Length == 0)
+				
+				return null;
+			
+			var listing = new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = false };
+			var dir     = Path.GetDirectoryName(fullPath);
+			
+			for(var level = 0; level < MaxLevels && !string.IsNullOrEmpty(dir) && boundary.IsPathAllowed(dir); level++, dir = Path.GetDirectoryName(dir)) {
+				
+				try {
+					
+					var tried = 0;
+					
+					if(Directory.Exists(dir))
+						foreach(var file in Directory.EnumerateFiles(dir, "*" + extension, listing)) {
+							
+							if(SecurityBoundary.PathComparer.Equals(file, fullPath) || !boundary.IsPathAllowed(file))
+								continue;
+							
+							if(Probe(file) is { } crlf)
+								
+								return (crlf, file);
+							
+							if(++tried == ProbeFiles)
+								break;
+						}
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+				
+				if(SecurityBoundary.PathComparer.Equals(dir, rootPath))
+					break;
+			}
+			
+			return null;
+		}
+		
+		// The line endings of the start of a file: null for one without a line break there, for
+		// one that cannot be read, and for one with a NUL, which is no text of one byte a character.
+		static bool? Probe(string file)
+		{
+			var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ProbeBytes);
+			
+			try {
+				
+				int read;
+				
+				using(var stream = FileReader.OpenRead(file, FileReader.DocumentLimit))
+					read = stream.ReadAtLeast(buffer.AsSpan(0, ProbeBytes), ProbeBytes, throwOnEndOfStream: false);
+				
+				var bytes = buffer.AsSpan(0, read);
+				
+				if(bytes.Contains((byte) 0))
+					
+					return null;
+				
+				int crlf = 0, lf = 0;
+				
+				for(var i = 0; i < bytes.Length; i++)
+					if(bytes[i] == (byte) '\n') {
+						
+						if(i > 0 && bytes[i - 1] == (byte) '\r')
+							crlf++;
+						else
+							lf++;
+					}
+				
+				return crlf + lf == 0 ? null : crlf > lf;
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+				
+				return null;
+			}
+			finally {
+				
+				System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+			}
+		}
 	}
 	
 	static int CountLines(string content)
@@ -205,5 +402,7 @@ internal sealed record WriteFileResult(
 	[property: JsonPropertyName("line_count")]   int     LineCount,
 	bool    Created,
 	[property: JsonPropertyName("backup_token")] string? BackupToken,
-	string? Message = null
-);
+	string? Message = null,
+	[property: JsonPropertyName("line_endings")]      string? LineEndings     = null,
+	[property: JsonPropertyName("line_endings_from")] string? LineEndingsFrom = null
+) : ToolResult;
