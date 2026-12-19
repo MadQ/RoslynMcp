@@ -472,6 +472,15 @@ static class AnswerFixTests
 				var accessor    = await Call("roslyn_preview_rename", new { symbolName = "Count", newName = "Size", filePath = "App/Moved.cs", line = 24, column = 3, projectPath = solution });
 				var otherCase   = await Call("roslyn_preview_rename", new { symbolName = "body", newName = "Whole", filePath = "App/Moved.cs", line = 10, column = 2, projectPath = solution });
 				
+				// Another case counts only where the file has no identifier of the spelling given:
+				// 'count' is the field beside the property 'Count', and line 22, the property's brace,
+				// must not preview the property for it.
+				var fieldName = await Call("roslyn_preview_rename", new { symbolName = "count", newName = "total", filePath = "App/Moved.cs", line = 22, column = 2, projectPath = solution });
+				
+				if(fieldName?["token"] is not null || fieldName?["message"]?.GetValue<string>().Contains("not to 'count'") != true)
+					
+					return (false, $"FAIL  (the property was taken for the field: {Show(fieldName)})");
+				
 				return explicitOne?["token"] is not null && accessor?["token"] is not null && otherCase?["token"] is not null
 					? (true, "PASS  (all three previewed)")
 					: (false, $"FAIL  (explicit: {Show(explicitOne)}; accessor: {Show(accessor)}; other case: {Show(otherCase)})");

@@ -3088,12 +3088,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// <summary>
 	///     Whether the symbol a position resolved to is the one the call names (#639). A position
 	///     resolves to the declaration around it where it is on no name, and the name given is then
-	///     all that says whether that declaration was meant. Compared without regard to case, and
+	///     all that says whether that declaration was meant. Compared by <paramref name="comparison"/>
 	///     with every name the symbol goes by in source: an explicit interface implementation by its
 	///     member's name, an accessor by its property's or event's, a constructor or finalizer by its
 	///     type's, an indexer by <c>this</c>.
 	/// </summary>
-	protected static bool AnswersTo(ISymbol symbol, string given)
+	protected static bool AnswersTo(ISymbol symbol, string given, StringComparison comparison)
 	{
 		// An operator or a conversion has no identifier of its own, and every spelling of one
 		// (operator +, op_Addition, implicit operator int) would have to be read: not judged.
@@ -3103,7 +3103,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		var sought = SoughtName(given);
 		
-		return Names(symbol).Any(name => string.Equals(name, sought, StringComparison.OrdinalIgnoreCase));
+		return Names(symbol).Any(name => string.Equals(name, sought, comparison));
 		
 		static IEnumerable<string> Names(ISymbol symbol)
 		{
@@ -3135,18 +3135,32 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// </summary>
 	protected static async Task<string?> PositionMismatchAsync(ISymbol symbol, string given, SyntaxTree tree, int line, int column, CancellationToken cancellationToken)
 	{
-		if(AnswersTo(symbol, given))
+		if(AnswersTo(symbol, given, StringComparison.Ordinal))
 			
 			return null;
 		
 		var sought = SoughtName(given);
 		var root   = await tree.GetRootAsync(cancellationToken);
 		var text   = await tree.GetTextAsync(cancellationToken);
-		var held   = new SortedSet<int>();
+		var exact  = new SortedSet<int>();
+		var loose  = new SortedSet<int>();
 		
-		foreach(var token in root.DescendantTokens())
-			if(token.IsKind(SyntaxKind.IdentifierToken) && string.Equals(token.ValueText, sought, StringComparison.OrdinalIgnoreCase))
-				held.Add(text.Lines.GetLineFromPosition(token.SpanStart).LineNumber + 1);
+		foreach(var token in root.DescendantTokens()) {
+			
+			if(!token.IsKind(SyntaxKind.IdentifierToken) || !string.Equals(token.ValueText, sought, StringComparison.OrdinalIgnoreCase))
+				continue;
+			
+			(token.ValueText == sought ? exact : loose).Add(text.Lines.GetLineFromPosition(token.SpanStart).LineNumber + 1);
+		}
+		
+		// A name in another case is the symbol's own name mistyped only where the file holds no
+		// identifier of the spelling given: a field 'count' beside its property 'Count' is another
+		// symbol, and a stale line inside the property must not rename it for the field.
+		if(exact.Count == 0 && AnswersTo(symbol, given, StringComparison.OrdinalIgnoreCase))
+			
+			return null;
+		
+		var held = exact.Count > 0 ? exact : loose;
 		
 		var nearest = held.OrderBy(holding => Math.Abs(holding - line)).Take(3).Order();
 		
