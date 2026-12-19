@@ -293,10 +293,13 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			MultiEditOutcome[] unmade = [..outcomes.Where(outcome => !outcome.Ok)];
 			
 			var which = $"edit{(failed == 1 ? "" : "s")} {string.Join(", ", unmade.Take(20).Select(outcome => outcome.Edit))}{(failed > 20 ? $" and {failed - 20} more" : "")} of {edits.Length} cannot be made";
+			
+			// "Fine as given", not "can be made": the file as the whole batch leaves it has not been
+			// parsed, encoded or compiled yet, and the next answer may refuse it for that.
 			var rest  = edits.Length - failed;
 			
 			return scope.Failed($"{failed} of {edits.Length} edit(s) cannot be made", new MultiEditResult(false, edits.Length, unmade, null,
-				$"Nothing was written: {which}{(rest > 0 ? $"; the other {rest} can" : "")}. Correct {(failed == 1 ? "it" : "them")} and send the whole batch again: edits[] has {(failed == 1 ? "that edit" : "those edits")} only."));
+				$"Nothing was written: {which}{(rest == 1 ? "; the other one is fine as given" : rest > 1 ? $"; the other {rest} are fine as given" : "")}. Correct {(failed == 1 ? "it" : "them")} and send the whole batch again: edits[] has {(failed == 1 ? "that edit" : "those edits")} only."));
 		}
 		
 		// The syntax check is on each file as the whole batch leaves it, which is what lets two

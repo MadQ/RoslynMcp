@@ -155,6 +155,8 @@ static class MultiEditTests
 				
 				return Verdict(answer?["applied"]?.GetValue<bool>() == false
 					&& Ok(answer) is [false, false]
+					// Every edit of the batch: the message names both and has no word of others (#643).
+					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edits 1, 2 of 2 cannot be made. Correct them", StringComparison.Ordinal)
 					&& (answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "").Contains("same text as edit 2")
 					&& Read("overlap_A.cs") == CodeOf("overlap"), answer, Read("overlap_A.cs"));
 			}),
@@ -163,7 +165,7 @@ static class MultiEditTests
 			// is read at once (#643): the message stands before every list and names the edit by its
 			// number, and edits[] has that edit alone, with the answer its own tool gives. Listed
 			// behind two entries that said ok: true, the refusal was read past as a batch that was
-			// written. The order of the properties is checked on the text, since a parsed answer has none.
+			// written. The order of the properties is read off the parsed answer, which keeps the order it was sent in.
 			new("multi edit: one edit that cannot be made stops the batch and is named", async () => {
 				
 				var answer = await Batch(
@@ -175,8 +177,8 @@ static class MultiEditTests
 					&& Ok(answer) is [false]
 					&& answer?["edits"]?[0]?["edit"]?.GetValue<int>() == 2
 					&& answer?["edits"]?[0]?["error"]?["candidates"]?.AsArray() is { Count: 3 }
-					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edit 2 of 3 cannot be made; the other 2 can.", StringComparison.Ordinal)
-					&& answer!.ToJsonString() is var json && json.IndexOf("\"message\"", StringComparison.Ordinal) < json.IndexOf("\"edits\"", StringComparison.Ordinal)
+					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edit 2 of 3 cannot be made; the other 2 are fine as given.", StringComparison.Ordinal)
+					&& answer!.AsObject().Select(property => property.Key).Take(2).SequenceEqual(["applied", "message"])
 					&& Read("miss_A.cs") == CodeOf("miss")
 					&& Read("miss_B.cs") == OtherOf("miss"), answer, Read("miss_A.cs"));
 			}),
