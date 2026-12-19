@@ -21,8 +21,8 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		"Writes full file content — the nuclear option when surgical edits are impractical. " +
 		"Use roslyn_replace_in_file, roslyn_replace_in_code, or roslyn_insert_lines for targeted edits instead. " +
 		"Agents should reach for this when creating a new file or when the content is so restructured that anchored edits would be fragile. " +
-		"A path that names no file creates one when its directory exists, and the answer says so (created: true, with a _caution, since an existing file may have been meant); " +
-		"createNew: true also creates the directories that are missing, and is needed where one other file has the new file's name. " +
+		"A path with a directory that names no file creates one when that directory exists, and the answer says so (created: true, with a _caution, since an existing file may have been meant); " +
+		"createNew: true is needed for a new file that is given by its name alone, whose directory is missing (it is created too), or whose name exactly one other file has. " +
 		"A file with no line endings of its own to keep (a new one) takes them from the end_of_line of the .editorconfig files that apply to it, " +
 		"else from the files of its extension beside it or in the nearest directory above, else the platform's; line_endings says which were written, whatever the content was sent with. " +
 		"For existing files, a crash-safe backup is taken automatically before writing; the returned backup_token " +
@@ -35,7 +35,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		[Description("Relative path to the file from the workspace root.")]                                                                          string  filePath,
 		[Description("Full file content to write.")]                                                                                                 string  content,
 		[Description(OptionalProjectPathDescription)]                                                                                                string? projectPath = null,
-		[Description("true: create the file together with any directory that is missing. false (default): a new file is created only in a directory that exists.")] bool    createNew = false,
+		[Description("true: create the file, together with any directory that is missing. false (default): a new file is created only when its path has a directory and that directory exists.")] bool    createNew = false,
 		[Description("Preview without writing — returns the line count. Default: false.")]                                                           bool    dryRun    = false
 	)
 	{
@@ -68,7 +68,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			// on for a file that is new, which it used not to (#637).
 			if(ambiguousFile is not null)
 				
-				return scope.Error(ambiguousFile.Error == "file_not_found"
+				return scope.Error(ambiguousFile.Error == NamedElsewhere
 					? ambiguousFile with { Hint = $"{ambiguousFile.Hint} For a new file at this path, set createNew: true." }
 					: ambiguousFile);
 			
@@ -78,7 +78,13 @@ internal sealed class WriteFileTool : RoslynMcpTool
 				// refusal came after the whole content had been sent, which was then sent a second
 				// time; the answer's caution is what is left of the guard against a mistyped path.
 				// A directory that is missing is still refused: a path that is wrong from its
-				// first part on would otherwise make a tree.
+				// first part on would otherwise make a tree. So is a name alone: that is how a file
+				// that exists is named by the end of its path, and a mistyped one would become a
+				// new file in the workspace root, which a project there compiles.
+				if(string.IsNullOrEmpty(Path.GetDirectoryName(filePath)))
+					
+					return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}. A name alone is not created, since it may be meant for a file that exists: give the new file's path from the workspace root, or set createNew: true.") { Hint = TakenFrom(filePath, rootPath) });
+				
 				if(!TryResolveTargetPath(filePath, rootPath, boundary, out var target, out var pathError))
 					
 					return scope.Error(pathError);
@@ -135,7 +141,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		var lineEndings       = normalizedContent.Contains('\n') ? hasCrlf ? "crlf" : "lf" : null;
 		
 		// Said for a file nobody asked to be created: the path may have been meant to name one
-		// that exists, by the end of its path or with a typing error.
+		// that exists, with a typing error in it.
 		var createdCaution = isNewFile && !createNew
 			? $"'{relative}' did not exist and was created. If a file that exists was meant, this path named none: delete the new file and name the other by its path from the workspace root."
 			: null;
@@ -237,11 +243,28 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		internal static (bool Crlf, string From) For(string fullPath, string rootPath, SecurityBoundary boundary)
 		{
-			if(FromEditorConfig(fullPath) is { } configured)
-				
-				return (configured, ".editorconfig");
+			// Neither lookup may fail the write: what they read is other people's files, some of
+			// them above the workspace, and the content has been sent by then. Whatever one
+			// throws, the next source is asked.
+			(bool Crlf, string File)? found = null;
 			
-			if(FromNeighbours(fullPath, rootPath, boundary) is var (crlf, file))
+			try {
+				found = FromEditorConfig(fullPath);
+			}
+			catch(Exception) { }
+			
+			// The config is named with its path, since it may be one above the repository that
+			// nobody remembers: a bare ".editorconfig" would not say where to look.
+			if(found is var (configured, config))
+				
+				return (configured, TryMakeRelative(config, rootPath) ?? config);
+			
+			try {
+				found = FromNeighbours(fullPath, rootPath, boundary);
+			}
+			catch(Exception) { }
+			
+			if(found is var (crlf, file))
 				
 				return (crlf, TryMakeRelative(file, rootPath) ?? Path.GetFileName(file));
 			
@@ -250,28 +273,39 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		
 		// Roslyn's own reader of .editorconfig files decides which sections apply to the path and
 		// where a `root = true` ends the way up; it keeps every key, not only the compiler's. It
-		// does not say which file is a root, so every file up to the drive is handed to it.
-		static bool? FromEditorConfig(string fullPath)
+		// does not say which file is a root, so every file up to the drive is handed to it, and
+		// not which file a value is from: the nearest one that has the key alone is that file,
+		// since a nearer file overrides and the set has already left out what is above a root.
+		static (bool Crlf, string File)? FromEditorConfig(string fullPath)
 		{
-			try {
+			var configs = new List<AnalyzerConfig>();
+			var paths   = new List<string>();
+			
+			for(var dir = Path.GetDirectoryName(fullPath); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir)) {
 				
-				var configs = new List<AnalyzerConfig>();
+				var path = Path.Combine(dir, ".editorconfig");
 				
-				for(var dir = Path.GetDirectoryName(fullPath); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir)) {
+				if(!File.Exists(path))
+					continue;
+				
+				configs.Add(AnalyzerConfig.Parse(FileReader.ReadAllText(path, FileReader.ConfigLimit), path));
+				paths.Add(path);
+			}
+			
+			if(configs.Count == 0 || EndOfLine(configs) is not { } crlf)
+				
+				return null;
+			
+			for(var i = 0; i < configs.Count; i++)
+				if(EndOfLine([configs[i]]) is not null)
 					
-					var path = Path.Combine(dir, ".editorconfig");
-					
-					if(File.Exists(path))
-						configs.Add(AnalyzerConfig.Parse(FileReader.ReadAllText(path, FileReader.ConfigLimit), path));
-				}
-				
-				if(configs.Count == 0)
-					
-					return null;
-				
-				var options = AnalyzerConfigSet.Create(configs).GetOptionsForSourcePath(fullPath).AnalyzerOptions;
-				
-				if(!options.TryGetValue("end_of_line", out var value))
+					return (crlf, paths[i]);
+			
+			return (crlf, paths[0]);
+			
+			bool? EndOfLine(IReadOnlyList<AnalyzerConfig> of)
+			{
+				if(!AnalyzerConfigSet.Create(of).GetOptionsForSourcePath(fullPath).AnalyzerOptions.TryGetValue("end_of_line", out var value))
 					
 					return null;
 				
@@ -282,13 +316,12 @@ internal sealed class WriteFileTool : RoslynMcpTool
 					_      => (bool?) null,
 				};
 			}
-			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
-				
-				// A config that cannot be read decides nothing; the neighbours are asked.
-				return null;
-			}
 		}
 		
+		// The first directory, from the file's own upwards, that has files of the extension with a
+		// line break says it: by the majority of the first few in name order, so that one odd file
+		// (a vendored one, a generated one) does not decide and two machines answer the same. The
+		// file named is the first of that majority.
 		static (bool Crlf, string File)? FromNeighbours(string fullPath, string rootPath, SecurityBoundary boundary)
 		{
 			var extension = Path.GetExtension(fullPath);
@@ -302,25 +335,40 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			for(var level = 0; level < MaxLevels && !string.IsNullOrEmpty(dir) && boundary.IsPathAllowed(dir); level++, dir = Path.GetDirectoryName(dir)) {
 				
-				try {
+				if(Directory.Exists(dir)) {
 					
-					var tried = 0;
+					string? firstCrlf = null, firstLf = null;
+					int     crlf      = 0,    lf      = 0, probed = 0;
 					
-					if(Directory.Exists(dir))
-						foreach(var file in Directory.EnumerateFiles(dir, "*" + extension, listing)) {
+					foreach(var file in Directory.EnumerateFiles(dir, "*" + extension, listing).Order(StringComparer.Ordinal)) {
+						
+						if(SecurityBoundary.PathComparer.Equals(file, fullPath) || !boundary.IsPathAllowed(file))
+							continue;
+						
+						if(Probe(file) is { } isCrlf) {
 							
-							if(SecurityBoundary.PathComparer.Equals(file, fullPath) || !boundary.IsPathAllowed(file))
-								continue;
-							
-							if(Probe(file) is { } crlf)
-								
-								return (crlf, file);
-							
-							if(++tried == ProbeFiles)
-								break;
+							if(isCrlf) {
+								crlf++;
+								firstCrlf ??= file;
+							}
+							else {
+								lf++;
+								firstLf ??= file;
+							}
 						}
+						
+						if(++probed == ProbeFiles)
+							break;
+					}
+					
+					if(crlf > lf)
+						
+						return (true, firstCrlf!);
+					
+					if(lf > 0)
+						
+						return (false, firstLf!);
 				}
-				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
 				
 				if(SecurityBoundary.PathComparer.Equals(dir, rootPath))
 					break;
