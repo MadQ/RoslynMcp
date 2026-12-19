@@ -42,7 +42,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Optional containing type to narrow the search when multiple symbols share the same name, e.g. 'WindowTracker'.")] string? containingType = null,
 		[Description("Optional relative file path for position-based resolution, e.g. 'Core/Foo.cs'. Required when line is specified.")] string? filePath = null,
-		[Description("Optional 1-based line number. When > 0, resolves the symbol at filePath:line:column instead of by name.")] int line = 0,
+		[Description("Optional 1-based line number. When > 0, resolves the symbol at filePath:line:column instead of by name; symbolName must still be that symbol's name, and a position that resolves to another symbol is refused with the lines that hold the name.")] int line = 0,
 		[Description("1-based column for position-based resolution. Default: 1.")] int column = 1)
 	{
 		using var scope = BeginTool("roslyn_preview_rename", $"{symbolName}→{newName}", new { containingType, line });
@@ -111,7 +111,7 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			// unbound name ('Missing()') would otherwise be the method it is called in.
 			var named    = 0;
 			var atColumn = symbol;
-			var (onName, atName, onLine, candidates) = await NameOnLineAsync(compilation, tree, line, column, symbolName, cancellationToken);
+			var (onName, atName, onLine, candidates) = await NameOnLineAsync(compilation, tree, line, column, SoughtName(symbolName), cancellationToken);
 			
 			// What the name could have been, where it fits several overloads: the one meant is renamed by
 			// its declaration.
@@ -168,23 +168,21 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 			// it. That is what a position inside a member is for, when the member is the symbol
 			// named; any other symbol is not what was asked for (#639). A line number from before
 			// an edit, off by one, previewed a rename of the class the field was in, across twenty
-			// files and with a token to apply it. The nearest lines that hold the name are said,
-			// since a line that moved is the usual cause. A symbol of a referenced assembly is
-			// left to the refusal below, which says what cannot be renamed at all.
-			if(!nameOnLine && symbol is not null && tree is not null && symbol.Locations.Any(l => l.IsInSource) && SimpleName(symbolName) is var sought && Renamed(symbol)?.Name != sought && symbol.Name != sought) {
-				
-				var lines = await LinesNamingAsync(tree, sought, line, cancellationToken);
+			// files and with a token to apply it. A symbol of a referenced assembly is left to the
+			// refusal below, which says what cannot be renamed at all.
+			if(!nameOnLine && symbol is not null && tree is not null && symbol.Locations.Any(l => l.IsInSource)
+			   && await PositionMismatchAsync(symbol, symbolName, tree, line, column, cancellationToken) is { } mismatch)
 				
 				return scope.Failed("name not at position", new PreviewRenameResult(
 					null, null,
-					$"Line {line} does not hold '{sought}': the position {line}:{column} is in '{symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}', and nothing was previewed. " +
-					(lines.Length > 0
-						? $"In that file '{sought}' is on line {string.Join(", ", lines)}; a line number from before an edit may have moved. "
-						: $"That file holds no identifier '{sought}'. ") +
-					"Pass the line of the name, or omit line to find the symbol by name.",
+					$"{mismatch}Nothing was previewed. Pass the line of the name, or omit line to find the symbol by name.",
 					false
 				));
-			}
+			
+			// Inside an accessor's block the position is the accessor's, and the name given is its
+			// property's or event's, which is what a rename renames.
+			if(!nameOnLine && symbol is IMethodSymbol { AssociatedSymbol: { } owner })
+				symbol = owner;
 			
 			// Roslyn's renamer throws for a symbol of a referenced assembly ('var' is System.String).
 			if(symbol is not null && !symbol.Locations.Any(l => l.IsInSource)) {
@@ -354,29 +352,6 @@ internal sealed class PreviewRenameTool : RoslynMcpTool
 		}
 		
 		return (onName, atName, [.. onLine], [.. candidates.Distinct(SymbolEqualityComparer.Default)]);
-	}
-	
-	// The identifier a name as given ends in: without '@', the types before a dot, and type arguments.
-	static string SimpleName(string name)
-	{
-		var generic = name.IndexOf('<');
-		var simple  = generic < 0 ? name : name[..generic];
-		
-		return simple[(simple.LastIndexOf('.') + 1)..].TrimStart('@').Trim();
-	}
-	
-	// The lines of a file that hold an identifier of the name, the three nearest to a line, in order.
-	static async Task<int[]> LinesNamingAsync(SyntaxTree tree, string name, int line, CancellationToken cancellationToken)
-	{
-		var root  = await tree.GetRootAsync(cancellationToken);
-		var text  = await tree.GetTextAsync(cancellationToken);
-		var lines = new SortedSet<int>();
-		
-		foreach(var token in root.DescendantTokens())
-			if(token.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken) && token.ValueText == name)
-				lines.Add(text.Lines.GetLineFromPosition(token.SpanStart).LineNumber + 1);
-		
-		return [.. lines.OrderBy(held => Math.Abs(held - line)).Take(3).Order()];
 	}
 	
 	/// <summary>

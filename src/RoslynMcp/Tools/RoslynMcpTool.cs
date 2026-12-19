@@ -3066,6 +3066,96 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		return null;
 	}
 	
+	/// <summary>
+	///     The identifier a symbol name as a caller gives it ends in: <c>made</c> for <c>Type.made</c>,
+	///     <c>Evict</c> for <c>Cache&lt;T&gt;.Evict</c> and for <c>void Evict(int key)</c>, <c>Cache</c>
+	///     for <c>Cache`1</c>. What an identifier in source is compared with.
+	/// </summary>
+	protected static string SoughtName(string given)
+	{
+		var name = given.Trim();
+		
+		// A leading dot is a name of its own (.ctor), not a qualifier.
+		if(name.StartsWith('.'))
+			
+			return name;
+		
+		var segments = EnclosingDeclaration.NameSegments(name);
+		
+		return WithoutArity(segments.Length > 0 ? segments[^1] : SimpleNameOf(name)).TrimStart('@');
+	}
+	
+	/// <summary>
+	///     Whether the symbol a position resolved to is the one the call names (#639). A position
+	///     resolves to the declaration around it where it is on no name, and the name given is then
+	///     all that says whether that declaration was meant. Compared without regard to case, and
+	///     with every name the symbol goes by in source: an explicit interface implementation by its
+	///     member's name, an accessor by its property's or event's, a constructor or finalizer by its
+	///     type's, an indexer by <c>this</c>.
+	/// </summary>
+	protected static bool AnswersTo(ISymbol symbol, string given)
+	{
+		// An operator or a conversion has no identifier of its own, and every spelling of one
+		// (operator +, op_Addition, implicit operator int) would have to be read: not judged.
+		if(symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion })
+			
+			return true;
+		
+		var sought = SoughtName(given);
+		
+		return Names(symbol).Any(name => string.Equals(name, sought, StringComparison.OrdinalIgnoreCase));
+		
+		static IEnumerable<string> Names(ISymbol symbol)
+		{
+			yield return symbol.Name;
+			
+			if(symbol.Name.LastIndexOf('.') is > 0 and var dot)
+				yield return symbol.Name[(dot + 1)..];
+			
+			if(symbol is IPropertySymbol { IsIndexer: true })
+				yield return "this";
+			
+			if(symbol is not IMethodSymbol method)
+				yield break;
+			
+			if(method.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor)
+				yield return method.ContainingType.Name;
+			
+			if(method.AssociatedSymbol is { } owner)
+				foreach(var name in Names(owner))
+					yield return name;
+		}
+	}
+	
+	/// <summary>
+	///     What to say when a position resolved to another symbol than the one the call names, or null
+	///     when it is that symbol (<see cref="AnswersTo"/>): what the position resolved to, and the
+	///     three lines of the file nearest to it that hold the name, since a line number from before
+	///     an edit is the usual cause. Ends with a space, for the caller's own last sentence.
+	/// </summary>
+	protected static async Task<string?> PositionMismatchAsync(ISymbol symbol, string given, SyntaxTree tree, int line, int column, CancellationToken cancellationToken)
+	{
+		if(AnswersTo(symbol, given))
+			
+			return null;
+		
+		var sought = SoughtName(given);
+		var root   = await tree.GetRootAsync(cancellationToken);
+		var text   = await tree.GetTextAsync(cancellationToken);
+		var held   = new SortedSet<int>();
+		
+		foreach(var token in root.DescendantTokens())
+			if(token.IsKind(SyntaxKind.IdentifierToken) && string.Equals(token.ValueText, sought, StringComparison.OrdinalIgnoreCase))
+				held.Add(text.Lines.GetLineFromPosition(token.SpanStart).LineNumber + 1);
+		
+		var nearest = held.OrderBy(holding => Math.Abs(holding - line)).Take(3).Order();
+		
+		return $"The position {line}:{column} resolves to '{symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}', not to '{sought}'. " +
+			(held.Count > 0
+				? $"In that file '{sought}' is on line {string.Join(", ", nearest)}; a line number from before an edit may have moved. "
+				: $"That file holds no identifier '{sought}'. ");
+	}
+	
 	/// <summary>Formats one ambiguous-symbol candidate as "kind Display — file:line".</summary>
 	protected static string FormatSymbolCandidate(ISymbol symbol, string rootPath)
 	{

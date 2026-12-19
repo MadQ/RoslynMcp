@@ -82,7 +82,7 @@ static class AnswerFixTests
 		s.Write("Spare.cs", "internal class SpareThing { }\n");
 		o.Write("App/Calls.cs", string.Join("\n", Calls) + "\n");
 		o.Write("App/Alias.cs", "using Text = System.String;\n\nnamespace App;\n\nclass UsesAlias { Text name = \"\"; }\n");
-		o.Write("App/Moved.cs", "namespace App;\n\nclass Mover\n{\n\tint made;\n\n\tint Use() => made;\n\n\tint Body()\n\t{\n\t\treturn 1;\n\t}\n}\n");
+		o.Write("App/Moved.cs", "namespace App;\n\nclass Mover\n{\n\tint made;\n\n\tint Use() => made;\n\n\tint Body()\n\t{\n\t\treturn 1;\n\t}\n}\n\ninterface IRun { void Run(); }\n\nclass Cache<T> : IRun\n{\n\tint count;\n\n\tpublic int Count\n\t{\n\t\tget\n\t\t{\n\t\t\treturn count;\n\t\t}\n\t}\n\n\tvoid IRun.Run()\n\t{\n\t\tcount++;\n\t}\n\n\tpublic void Evict()\n\t{\n\t\tcount = 0;\n\t}\n}\n");
 		
 		// Fixture H is a repository whose solution file is in build/ and lists its project from src/: the
 		// project is outside the solution's directory and still the repository's own.
@@ -429,7 +429,7 @@ static class AnswerFixTests
 				var answer  = await Call("roslyn_preview_rename", new { symbolName = "made", newName = "clearable", filePath = "App/Moved.cs", line = 4, column = 1, projectPath = solution });
 				var message = answer?["message"]?.GetValue<string>() ?? "";
 				
-				return answer?["token"] is null && message.Contains("Line 4 does not hold 'made'") && message.Contains("Mover") && message.Contains("on line 5, 7")
+				return answer?["token"] is null && message.Contains("The position 4:1 resolves to") && message.Contains("Mover") && message.Contains("not to 'made'") && message.Contains("on line 5, 7")
 					? (true, "PASS  (refused, naming lines 5 and 7)")
 					: (false, $"FAIL  ({Show(answer)})");
 			}),
@@ -444,6 +444,56 @@ static class AnswerFixTests
 				return answer?["token"]?.GetValue<string>() is { Length: > 0 }
 					? (true, "PASS  (previewed)")
 					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// The name a call gives is read as the rest of the server reads names, or the check lets the
+			// wrong symbol through: 'Cache<T>.Evict' cut at its type arguments is 'Cache', the class the
+			// stale line 18 (its opening brace) resolves to, which was the failure of #639 again. Read
+			// to its last segment it is 'Evict', declared on line 34.
+			new("answer fixes: a rename names its member through a generic type, and the type around a stale line is not taken for it", async () =>
+			{
+				var stale   = await Call("roslyn_preview_rename", new { symbolName = "Cache<T>.Evict", newName = "Drop", filePath = "App/Moved.cs", line = 18, column = 1, projectPath = solution });
+				var inside  = await Call("roslyn_preview_rename", new { symbolName = "Cache<T>.Evict", newName = "Drop", filePath = "App/Moved.cs", line = 35, column = 2, projectPath = solution });
+				var message = stale?["message"]?.GetValue<string>() ?? "";
+				
+				return stale?["token"] is null && message.Contains("not to 'Evict'") && message.Contains("on line 34") && inside?["token"] is not null
+					? (true, "PASS  (the class is refused, the member's body previews)")
+					: (false, $"FAIL  (stale: {Show(stale)}; inside: {Show(inside)})");
+			}),
+			
+			// Three declarations whose symbol is not named as the source names them, each asked for from
+			// a line of its own body that holds no name (an opening brace): an explicit interface
+			// implementation is 'App.IRun.Run' to the compiler, the block of a getter is 'get_Count',
+			// and a name in another case is still that member's. Each previewed before the check and
+			// must still.
+			new("answer fixes: a rename inside an explicit implementation, an accessor and under another case still previews", async () =>
+			{
+				var explicitOne = await Call("roslyn_preview_rename", new { symbolName = "Run", newName = "Go", filePath = "App/Moved.cs", line = 30, column = 2, projectPath = solution });
+				var accessor    = await Call("roslyn_preview_rename", new { symbolName = "Count", newName = "Size", filePath = "App/Moved.cs", line = 24, column = 3, projectPath = solution });
+				var otherCase   = await Call("roslyn_preview_rename", new { symbolName = "body", newName = "Whole", filePath = "App/Moved.cs", line = 10, column = 2, projectPath = solution });
+				
+				return explicitOne?["token"] is not null && accessor?["token"] is not null && otherCase?["token"] is not null
+					? (true, "PASS  (all three previewed)")
+					: (false, $"FAIL  (explicit: {Show(explicitOne)}; accessor: {Show(accessor)}; other case: {Show(otherCase)})");
+			}),
+			
+			// The reference and caller searches resolve a position the same way, and a stale line there
+			// answered with the uses of the class as if they were the member's, without a word. A
+			// position is documented to resolve instead of the name, so the search is still answered,
+			// and says that it is for another symbol and where the name is. Line 4 is Mover's opening
+			// brace. The position of the name itself (line 5, column 6) is the control: no caution.
+			new("answer fixes: a reference or caller search at a line that does not hold the name says which symbol it answered for", async () =>
+			{
+				var references = await Call("roslyn_find_references", new { symbolName = "made", filePath = "App/Moved.cs", line = 4, column = 1, projectPath = solution });
+				var callers    = await Call("roslyn_find_callers", new { symbolName = "Use", filePath = "App/Moved.cs", line = 4, column = 1, projectPath = solution });
+				var onName     = await Call("roslyn_find_references", new { symbolName = "made", filePath = "App/Moved.cs", line = 5, column = 6, projectPath = solution });
+				
+				static bool Said(JsonNode? answer, string name, string lines)
+					=> answer?["_caution"]?.GetValue<string>() is { } caution && caution.Contains($"not to '{name}'") && caution.Contains(lines);
+				
+				return Said(references, "made", "on line 5, 7") && Said(callers, "Use", "on line 7") && onName?["_caution"] is null && onName?["total_references"]?.GetValue<int>() == 1
+					? (true, "PASS  (both say it, with the lines of the name; the name's own position has no caution)")
+					: (false, $"FAIL  (references: {Show(references)}; callers: {Show(callers)}; on the name: {Show(onName)})");
 			}),
 		};
 		
