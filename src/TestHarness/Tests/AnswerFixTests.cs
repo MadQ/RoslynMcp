@@ -82,6 +82,7 @@ static class AnswerFixTests
 		s.Write("Spare.cs", "internal class SpareThing { }\n");
 		o.Write("App/Calls.cs", string.Join("\n", Calls) + "\n");
 		o.Write("App/Alias.cs", "using Text = System.String;\n\nnamespace App;\n\nclass UsesAlias { Text name = \"\"; }\n");
+		o.Write("App/Moved.cs", "namespace App;\n\nclass Mover\n{\n\tint made;\n\n\tint Use() => made;\n\n\tint Body()\n\t{\n\t\treturn 1;\n\t}\n}\n");
 		
 		// Fixture H is a repository whose solution file is in build/ and lists its project from src/: the
 		// project is outside the solution's directory and still the repository's own.
@@ -416,6 +417,33 @@ static class AnswerFixTests
 				return after.Contains("var message = \"MessageId\";") && after.Contains("return message.Length")
 					? (true, "PASS  (the local was renamed, both of its uses)")
 					: (false, $"FAIL  (apply: {Show(applied)}; file: {after})");
+			}),
+			
+			// A line number from before an edit, off by one: line 4 of Moved.cs is the class's opening
+			// brace above the field 'made', and the position resolved to the class, which was previewed
+			// for a rename across every file that uses it, with a token to apply (#639). The name given
+			// says that the class was not meant: nothing is previewed, and the answer names the lines
+			// that do hold the name (5, the field, and 7, its use), which is where the line went.
+			new("answer fixes: a rename at a line that does not hold the name does not preview the declaration around it", async () =>
+			{
+				var answer  = await Call("roslyn_preview_rename", new { symbolName = "made", newName = "clearable", filePath = "App/Moved.cs", line = 4, column = 1, projectPath = solution });
+				var message = answer?["message"]?.GetValue<string>() ?? "";
+				
+				return answer?["token"] is null && message.Contains("Line 4 does not hold 'made'") && message.Contains("Mover") && message.Contains("on line 5, 7")
+					? (true, "PASS  (refused, naming lines 5 and 7)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
+			
+			// What a position inside a declaration is still for: line 11 is a line of Body's body and
+			// holds no 'Body', and with the method's own name the method is previewed, as before. The
+			// refusal above must not take that away.
+			new("answer fixes: a rename at a line inside the member that is named still previews that member", async () =>
+			{
+				var answer = await Call("roslyn_preview_rename", new { symbolName = "Body", newName = "Whole", filePath = "App/Moved.cs", line = 11, column = 3, projectPath = solution });
+				
+				return answer?["token"]?.GetValue<string>() is { Length: > 0 }
+					? (true, "PASS  (previewed)")
+					: (false, $"FAIL  ({Show(answer)})");
 			}),
 		};
 		
