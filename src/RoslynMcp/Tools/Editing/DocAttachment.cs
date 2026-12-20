@@ -182,11 +182,15 @@ internal static class DocAttachment
 		// The placement the edit was given makes the same text, so a separation is one only when
 		// that placement shows it too (#645): a class appended below one that ends in the same
 		// lines slid up into that class, whose members then read as the new one's.
-		if(splits.Count == 0 || slid.SequenceEqual(sorted) || FindAs(before, sorted).Count > 0)
+		// Each one on its own: in a batch, another edit's real separation must not bring back the
+		// one that is only the slide's.
+		if(splits.Count == 0 || slid.SequenceEqual(sorted))
 			
 			return splits;
 		
-		return [];
+		var given = FindAs(before, sorted);
+		
+		return [..splits.Where(split => given.Any(other => other.Member == split.Member && other.Attribute == split.Attribute))];
 	}
 	
 	/// <summary>The separations of <see cref="Find"/> for one placement of the changes.</summary>

@@ -287,6 +287,11 @@ static class UnrestoredProjectTests
 				var build = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = built.Csproj });
 				var why   = build?["skip_reason"]?.GetValue<string>() ?? "";
 				
+				// An answer that is an error, or none, has no skip reason either, and proves nothing.
+				if(build is null || build["error"] is not null || build["succeeded"] is null && build["build_skipped"] is null)
+					
+					return (false, $"FAIL  (the build after the restore was not answered as a build: {build?.ToJsonString() ?? "no result"})");
+				
 				return why.Contains("never restored")
 					? (false, $"FAIL  (still skipped as never restored after the restore: {why})")
 					: (true, "PASS  (the pending reload ran, and the build was judged by it)");

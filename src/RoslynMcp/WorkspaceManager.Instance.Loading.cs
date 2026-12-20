@@ -50,7 +50,7 @@ internal sealed partial class WorkspaceManager
 			
 			if(bootstrapFailure is not null)
 				throw new WorkspaceUnavailableException($"MSBuild initialization failed: {bootstrapFailure}",
-					"Not transient: MSBuild is set up once per server process, so the same call gives the same answer until what the message names has changed and the server was restarted from the client.");
+					"Not transient: the same call gives the same answer until what the message names has changed. Where it still does after that, restart the server from the client: MSBuild is set up once per server process.");
 			
 			logger.LogInfo("MSBuild", MSBuildBootstrap.DiscoveryMethod);
 		}

@@ -462,6 +462,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			return false;
 		}
+		catch(WorkspaceUnavailableException ex) {
+			
+			error = new ErrorResult(ex.Message, ex.Remedy);
+			logger.LogError("TryGetCompilation", ex.Message);
+			
+			return false;
+		}
 		catch(Exception ex) {
 			
 			error = UnexpectedError(ex);
@@ -566,6 +573,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		catch(SolutionSetNeedsSolutionException ex) {
 			
 			error = SolutionSetError(ex);
+			logger.LogError("TryGetProject", ex.Message);
+			
+			return false;
+		}
+		catch(WorkspaceUnavailableException ex) {
+			
+			error = new ErrorResult(ex.Message, ex.Remedy);
 			logger.LogError("TryGetProject", ex.Message);
 			
 			return false;

@@ -233,7 +233,20 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		// '$' is not before the carriage return, and '.*' takes it into the match, so that a line
 		// replaced whole lost its CR. The matches are mapped back to the file by At; line numbers
 		// are the same in both.
-		var (subject, returns) = matchMode is not MatchMode.Literal && normalizeLineEndings ? WithoutReturns(content, regex) : (content, null);
+		var (subject, returns) = matchMode is not MatchMode.Literal && normalizeLineEndings ? WithoutReturns(content) : (content, null);
+		var pattern            = regex.ToString();
+		
+		// A pattern that names a carriage return is tried against the file as it is first, and
+		// whichever text is tried first, the other is tried when it has no match: a carriage return
+		// has more spellings than can be read off a pattern (\x0D, \cM, a second \s), and the two
+		// characters \r may be an escaped backslash before an r.
+		if(returns is not null) {
+			
+			var rawFirst = pattern.Contains('\r') || pattern.Contains(@"\r", StringComparison.Ordinal);
+			
+			if(rawFirst ? regex.IsMatch(content) || !regex.IsMatch(subject) : !regex.IsMatch(subject) && regex.IsMatch(content))
+				(subject, returns) = (content, null);
+		}
 		
 		int At(int index) => returns is null ? index : index + Before(returns, index);
 		
@@ -393,6 +406,8 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 	
 	// The matches as a text search lists its hits (#460): by the declaration each is in, where the
 	// file is C#, so that the answer shows which of them is meant and what to name in inMember.
+	// The matches' positions are taken as the file's: only a literal pattern's matches are listed,
+	// and those are never matched against the text without carriage returns (#645).
 	static SearchDeclarationGroup[] GroupMatches(Match[] matches, string[] lines, int[] lineStarts, SyntaxTree? tree, SourceText? sourceText)
 	{
 		var groups  = new List<SearchDeclarationGroup>();
@@ -436,14 +451,11 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 	
 	/// <summary>
 	///     <paramref name="content"/> with every CRLF as LF, and for each the index its LF has in that
-	///     text; the content itself, and null, where it has no CRLF or the pattern names a carriage
-	///     return, which then has to be there to be matched.
+	///     text; the content itself, and null, where it has no CRLF.
 	/// </summary>
-	static (string Subject, int[]? Returns) WithoutReturns(string content, Regex regex)
+	static (string Subject, int[]? Returns) WithoutReturns(string content)
 	{
-		var pattern = regex.ToString();
-		
-		if(!content.Contains("\r\n", StringComparison.Ordinal) || pattern.Contains('\r') || pattern.Contains(@"\r", StringComparison.Ordinal))
+		if(!content.Contains("\r\n", StringComparison.Ordinal))
 			
 			return (content, null);
 		

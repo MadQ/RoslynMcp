@@ -522,11 +522,15 @@ static class AnswerFixTests
 				var exact = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^\\tbeta$", replacement = "\tBETA", mode = "regex", projectPath = solution });
 				var whole = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^(.*)gamma.*$", replacement = "$1delta", mode = "regex", projectPath = solution });
 				var glob  = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "*alpha", replacement = "\tfirst", mode = "glob", projectPath = solution });
+				
+				// A carriage return the pattern names in a spelling that is not read off it matches
+				// nothing in the text without carriage returns, and is then matched against the file.
+				var named = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "BETA\\x0D\\n\\tdelta", replacement = "BETA\r\n\tDELTA", mode = "regex", projectPath = solution });
 				var text  = File.ReadAllText(o.PathOf("App/Lines.txt"));
 				
-				return text == "\tfirst\r\n\tBETA\r\n\tdelta\r\n"
-					? (true, "PASS  (each pattern replaced its one line, every CRLF kept)")
-					: (false, $"FAIL  (file: {System.Text.Json.JsonSerializer.Serialize(text)}; exact: {Show(exact)}; whole: {Show(whole)}; glob: {Show(glob)})");
+				return text == "\tfirst\r\n\tBETA\r\n\tDELTA\r\n"
+					? (true, "PASS  (each pattern replaced its one place, every CRLF kept)")
+					: (false, $"FAIL  (file: {System.Text.Json.JsonSerializer.Serialize(text)}; exact: {Show(exact)}; whole: {Show(whole)}; glob: {Show(glob)}; named: {Show(named)})");
 			}),
 			
 			// Without recursion the walk took the root's own files whatever the pattern named, so a

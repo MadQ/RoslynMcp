@@ -139,8 +139,8 @@ internal sealed class BuildTool : RoslynMcpTool
 		
 		// A project target is only as unhealthy as what it is built from (WorkspaceHealth.Covering); a
 		// solution target builds everything, so all of it counts. Narrowed against the workspace as it
-		// stands: asking for the project would run a pending reload, seconds of MSBuild that a build has
-		// no use for.
+		// stands: a reload still pending here is one the health did not call for, and asking for the
+		// project would run it, seconds of MSBuild that a build has no use for.
 		if(health is not null && solutionPath is null && csprojPath is not null)
 			health = health.Covering(workspace.PeekSolution(projectPath), [csprojPath]);
 		

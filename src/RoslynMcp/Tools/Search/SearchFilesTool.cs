@@ -51,7 +51,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 	{
 		using var scope = BeginTool("roslyn_search_files", pattern, new { projectPath, filePattern, caseSensitive, mode, skip, take });
 		
-		var named = projectPath is not null;
+		var named = !string.IsNullOrWhiteSpace(projectPath);
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -147,11 +147,39 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			? null
 			: $"Searched the project {Path.GetFileName(onlyProject)} alone, as projectPath names it. For every project, name the solution as projectPath or leave projectPath out.";
 		
+		static bool Below(string path, string directory)
+			=> path.Length > directory.Length
+			&& (path[directory.Length] == Path.DirectorySeparatorChar || path[directory.Length] == Path.AltDirectorySeparatorChar)
+			&& SecurityBoundary.StartsWithPath(path, directory);
+		
+		// The directories of the solution's other projects below the one searched: a project in a
+		// folder of another's is not that other's, though its directory is below it.
+		string[] nested = onlyDirectory is null ? [] : [..solution!.Projects
+			.Where(one => !IsProject(one, onlyProject!))
+			.Select(one => Path.GetDirectoryName(one.FilePath))
+			.OfType<string>()
+			.Where(directory => Below(directory, onlyDirectory))
+			.Distinct(SecurityBoundary.PathComparer)];
+		
+		// A disk file of the project searched: below its directory, and not another project's. A
+		// file that is a document is the project's whose document it is, wherever it lies below;
+		// any other file is the nearest project's.
 		bool InProject(string path)
-			=> onlyDirectory is null
-			|| path.Length > onlyDirectory.Length
-				&& (path[onlyDirectory.Length] == Path.DirectorySeparatorChar || path[onlyDirectory.Length] == Path.AltDirectorySeparatorChar)
-				&& SecurityBoundary.StartsWithPath(path, onlyDirectory);
+		{
+			if(onlyDirectory is null)
+				
+				return true;
+			
+			if(!Below(path, onlyDirectory))
+				
+				return false;
+			
+			var documents = solution!.GetDocumentIdsWithFilePath(path);
+			
+			return documents.Length > 0
+				? documents.Any(id => solution.GetProject(id.ProjectId) is { } owner && IsProject(owner, onlyProject!))
+				: !nested.Any(directory => Below(path, directory));
+		}
 		
 		var     skipped     = new SkippedFiles();
 		var     diskFiles   = 0;

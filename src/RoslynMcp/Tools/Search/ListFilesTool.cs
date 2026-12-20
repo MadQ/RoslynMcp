@@ -133,11 +133,14 @@ internal sealed class ListFilesTool : RoslynMcpTool
 	/// <summary>The directory a pattern names before its first wildcard, with '/' between its parts; empty for the root.</summary>
 	static string LiteralDirectory(string pattern)
 	{
-		string[] parts = [..pattern.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Where(part => part != ".")];
+		var      plain = pattern.Replace('\\', '/');
+		string[] parts = [..plain.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(part => part != ".")];
 		var      count = 0;
 		
-		// The last part is the file's.
-		while(count < parts.Length - 1 && parts[count].AsSpan().IndexOfAny('*', '?') < 0)
+		// The last part is the file's, unless the pattern ends in a slash and names a directory.
+		var      limit = plain.EndsWith('/') ? parts.Length : parts.Length - 1;
+		
+		while(count < limit && parts[count].AsSpan().IndexOfAny('*', '?') < 0)
 			count++;
 		
 		return string.Join('/', parts.Take(count));
