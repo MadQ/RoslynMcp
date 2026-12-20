@@ -244,7 +244,12 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			
 			var rawFirst = pattern.Contains('\r') || pattern.Contains(@"\r", StringComparison.Ordinal);
 			
-			if(rawFirst ? regex.IsMatch(content) || !regex.IsMatch(subject) : !regex.IsMatch(subject) && regex.IsMatch(content))
+			// For a pattern that does not name one, the file as it is counts only where a match
+			// holds a whole line break: one that ends on the carriage return took it by accident
+			// ('[^;]$', '.+$'), and would write its line back without it.
+			if(rawFirst
+				? regex.IsMatch(content) || !regex.IsMatch(subject)
+				: !regex.IsMatch(subject) && regex.Matches(content).Any(match => match.Value.Contains("\r\n", StringComparison.Ordinal)))
 				(subject, returns) = (content, null);
 		}
 		

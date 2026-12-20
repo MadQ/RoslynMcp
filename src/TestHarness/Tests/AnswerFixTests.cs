@@ -519,6 +519,14 @@ static class AnswerFixTests
 			// '.*' must not take it, or the line replaced whole loses its CR. The file is read raw.
 			new("answer fixes: a regex or glob edit matches at lines, and keeps a CRLF file's line breaks", async () =>
 			{
+				// Every line ends in 'a': a pattern for lines that do not must find none, and not the
+				// carriage return each line has before its line break.
+				var none  = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^.*[^a\\n]$", replacement = "X", mode = "regex", projectPath = solution });
+				
+				if(none?["applied"]?.GetValue<bool>() == true)
+					
+					return (false, $"FAIL  (a line's carriage return was matched: {Show(none)})");
+				
 				var exact = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^\\tbeta$", replacement = "\tBETA", mode = "regex", projectPath = solution });
 				var whole = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^(.*)gamma.*$", replacement = "$1delta", mode = "regex", projectPath = solution });
 				var glob  = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "*alpha", replacement = "\tfirst", mode = "glob", projectPath = solution });
