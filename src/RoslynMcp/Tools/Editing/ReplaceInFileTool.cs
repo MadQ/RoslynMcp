@@ -242,7 +242,8 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		// characters \r may be an escaped backslash before an r.
 		if(returns is not null) {
 			
-			var rawFirst = pattern.Contains('\r') || pattern.Contains(@"\r", StringComparison.Ordinal);
+			var rawFirst = pattern.Contains('\r') || pattern.Contains(@"\r", StringComparison.Ordinal)
+				|| ((string[]) [@"\x0D", @"\u000D", @"\cM"]).Any(spelling => pattern.Contains(spelling, StringComparison.OrdinalIgnoreCase));
 			
 			// For a pattern that does not name one, the file as it is counts only where a match
 			// holds a whole line break: one that ends on the carriage return took it by accident

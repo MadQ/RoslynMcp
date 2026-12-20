@@ -534,9 +534,17 @@ static class AnswerFixTests
 				// A carriage return the pattern names in a spelling that is not read off it matches
 				// nothing in the text without carriage returns, and is then matched against the file.
 				var named = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "BETA\\x0D\\n\\tdelta", replacement = "BETA\r\n\tDELTA", mode = "regex", projectPath = solution });
+				
+				// And one that names it without the line break after it: read off the pattern, since
+				// its match holds no whole line break to tell it by.
+				var alone = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "DELTA\\x0D$", replacement = "omega\r", mode = "regex", projectPath = solution });
 				var text  = File.ReadAllText(o.PathOf("App/Lines.txt"));
 				
-				return text == "\tfirst\r\n\tBETA\r\n\tDELTA\r\n"
+				if(alone?["applied"]?.GetValue<bool>() != true)
+					
+					return (false, $"FAIL  (a carriage return named as \\x0D before the line's end was not matched: {Show(alone)})");
+				
+				return text == "\tfirst\r\n\tBETA\r\n\tomega\r\n"
 					? (true, "PASS  (each pattern replaced its one place, every CRLF kept)")
 					: (false, $"FAIL  (file: {System.Text.Json.JsonSerializer.Serialize(text)}; exact: {Show(exact)}; whole: {Show(whole)}; glob: {Show(glob)}; named: {Show(named)})");
 			}),
