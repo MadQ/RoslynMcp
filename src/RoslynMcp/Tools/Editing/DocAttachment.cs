@@ -176,9 +176,23 @@ internal static class DocAttachment
 	// old one, on the old one's line, does.
 	static List<Split> Find(SyntaxTree before, TextChange[] sorted)
 	{
-		var original = before.GetText();
+		var slid   = Slid(before.GetText().ToString(), sorted);
+		var splits = FindAs(before, slid);
 		
-		sorted = Slid(original.ToString(), sorted);
+		// The placement the edit was given makes the same text, so a separation is one only when
+		// that placement shows it too (#645): a class appended below one that ends in the same
+		// lines slid up into that class, whose members then read as the new one's.
+		if(splits.Count == 0 || slid.SequenceEqual(sorted) || FindAs(before, sorted).Count > 0)
+			
+			return splits;
+		
+		return [];
+	}
+	
+	/// <summary>The separations of <see cref="Find"/> for one placement of the changes.</summary>
+	static List<Split> FindAs(SyntaxTree before, TextChange[] sorted)
+	{
+		var original = before.GetText();
 		
 		var changed  = original.WithChanges(sorted).ToString();
 		var after    = CSharpSyntaxTree.ParseText(changed, (CSharpParseOptions) before.Options, before.FilePath);

@@ -672,7 +672,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		Regex regex;
 		
 		try {
-			regex = BuildContentRegex(edit.Pattern, matchMode, edit.CaseSensitive ?? true);
+			regex = BuildEditRegex(edit.Pattern, matchMode, edit.CaseSensitive ?? true);
 		}
 		catch(ArgumentException ex) {
 			return Refused($"Invalid regex pattern: {ex.Message}", null);

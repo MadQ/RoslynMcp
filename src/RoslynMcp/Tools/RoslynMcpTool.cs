@@ -658,6 +658,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				or InvalidProjectPathException
 				or AmbiguousFileException
 				or WorkspaceLoadTimeoutException
+				or WorkspaceUnavailableException
 				or SolutionSetNeedsSolutionException
 				or ArgumentException);
 	
@@ -1119,6 +1120,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			case SolutionSetNeedsSolutionException e:
 				
 				return SolutionSetError(e);
+			
+			// What no retry mends is not answered as transient (#645).
+			case WorkspaceUnavailableException e:
+				logger.LogError(op, e.Message);
+				
+				return new ErrorResult(e.Message, e.Remedy);
 			
 			case ArgumentException e:
 				logger.LogError(op, e.Message);
@@ -2778,6 +2785,17 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		return new Regex(effective, options, matchTimeout);
 	}
+	
+	/// <summary>
+	///     The regex of an edit, which is matched against a whole file and not line by line: as
+	///     <see cref="BuildContentRegex(string, MatchMode, bool)"/>, with <c>^</c> and <c>$</c> at the lines
+	///     (#645). Without that a pattern tried in a search, where each line is a subject of its own,
+	///     matched nothing in an edit, and a glob, which is anchored at both ends, matched only a file of
+	///     one line.
+	/// </summary>
+	protected static Regex BuildEditRegex(string pattern, MatchMode mode, bool caseSensitive)
+		=> BuildContentRegex(pattern, mode, caseSensitive, Regex.InfiniteMatchTimeout, RegexOptions.Multiline)
+	;
 	
 	/// <summary>
 	///     Lowers a simple content/value glob (<c>*</c> = any characters, <c>?</c> = one character) to an anchored

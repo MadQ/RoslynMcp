@@ -49,7 +49,8 @@ internal sealed partial class WorkspaceManager
 			var bootstrapFailure = MSBuildBootstrap.EnsureReady(mode, vsVersion);
 			
 			if(bootstrapFailure is not null)
-				throw new InvalidOperationException($"MSBuild initialization failed: {bootstrapFailure}");
+				throw new WorkspaceUnavailableException($"MSBuild initialization failed: {bootstrapFailure}",
+					"Not transient: MSBuild is set up once per server process, so the same call gives the same answer until what the message names has changed and the server was restarted from the client.");
 			
 			logger.LogInfo("MSBuild", MSBuildBootstrap.DiscoveryMethod);
 		}

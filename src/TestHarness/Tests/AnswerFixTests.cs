@@ -93,6 +93,14 @@ static class AnswerFixTests
 		h.Write("src/Lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
 		h.Write("src/Lib/Spare.cs", "internal class HomeSpare { }\n");
 		
+		// A text file with CRLF line breaks for the regex edit, written as it is: the edit must keep
+		// every carriage return. And fixture E, a solution file that lists no project (#645).
+		File.WriteAllText(o.PathOf("App/Lines.txt"), "\talpha\r\n\tbeta\r\n\tgamma\r\n");
+		
+		var e = TestFixtures.NewAdhocDir("AnswerFixE");
+		
+		e.Write("Empty.slnx", "<Solution>\n</Solution>\n");
+		
 		Task<JsonNode?> Call(string tool, object args) => ctx.CallToolJsonAsync(tool, args);
 		
 		static string Show(JsonNode? answer) => answer?.ToJsonString() ?? "no result";
@@ -504,6 +512,70 @@ static class AnswerFixTests
 					? (true, "PASS  (both say it, with the lines of the name; the name's own position has no caution)")
 					: (false, $"FAIL  (references: {Show(references)}; callers: {Show(callers)}; on the name: {Show(onName)})");
 			}),
+			
+			// An edit's regex runs over the whole file, where a search's runs over each line: without
+			// line anchors '^\tbeta$' matched nothing, and a glob, anchored at both ends, matched only
+			// a file of one line (#645). The file is CRLF: '$' must be before the carriage return, and
+			// '.*' must not take it, or the line replaced whole loses its CR. The file is read raw.
+			new("answer fixes: a regex or glob edit matches at lines, and keeps a CRLF file's line breaks", async () =>
+			{
+				var exact = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^\\tbeta$", replacement = "\tBETA", mode = "regex", projectPath = solution });
+				var whole = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "^(.*)gamma.*$", replacement = "$1delta", mode = "regex", projectPath = solution });
+				var glob  = await Call("roslyn_replace_in_file", new { filePath = "App/Lines.txt", pattern = "*alpha", replacement = "\tfirst", mode = "glob", projectPath = solution });
+				var text  = File.ReadAllText(o.PathOf("App/Lines.txt"));
+				
+				return text == "\tfirst\r\n\tBETA\r\n\tdelta\r\n"
+					? (true, "PASS  (each pattern replaced its one line, every CRLF kept)")
+					: (false, $"FAIL  (file: {System.Text.Json.JsonSerializer.Serialize(text)}; exact: {Show(exact)}; whole: {Show(whole)}; glob: {Show(glob)})");
+			}),
+			
+			// Without recursion the walk took the root's own files whatever the pattern named, so a
+			// pattern with a directory found nothing (#645). It is the files directly in that directory:
+			// five sources and the project file of App, nothing of its obj. A pattern that names no
+			// directory is still the root alone, which has no source file.
+			new("answer fixes: a listing without recursion is the files directly in the directory the pattern names", async () =>
+			{
+				var inApp  = await Call("roslyn_list_files", new { pattern = "App/*.{cs,csproj}", recursive = false, projectPath = solution });
+				var inRoot = await Call("roslyn_list_files", new { pattern = "**/*.cs", recursive = false, projectPath = solution });
+				var names  = Strings(inApp?["files"]).Select(file => file.Replace('\\', '/')).Order(StringComparer.Ordinal).ToArray();
+				
+				return names.SequenceEqual(["App/Alias.cs", "App/App.csproj", "App/Calls.cs", "App/Moved.cs", "App/Shapes.cs", "App/Spare.cs"]) && Strings(inRoot?["files"]).Length == 0
+					? (true, "PASS  (the six files of App; none for the root)")
+					: (false, $"FAIL  (App: {Show(inApp)}; root: {Show(inRoot)})");
+			}),
+			
+			// A project as projectPath searched its whole solution (#645): 'class \w*Spare' is declared
+			// once in App and once in the solution's other project. Named by its file or its directory,
+			// App is searched alone and the hint says so; the solution, the control, finds both and
+			// says nothing.
+			new("answer fixes: a search with a project as projectPath searches that project alone, and says so", async () =>
+			{
+				var all    = await Call("roslyn_search_files", new { pattern = "class \\w*Spare", projectPath = solution });
+				var byFile = await Call("roslyn_search_files", new { pattern = "class \\w*Spare", projectPath = o.PathOf("App/App.csproj") });
+				var byDir  = await Call("roslyn_search_files", new { pattern = "class \\w*Spare", projectPath = o.PathOf("App") });
+				
+				static bool Alone(JsonNode? answer)
+					=> answer?["total_matches"]?.GetValue<int>() == 1 && answer.ToJsonString().Contains("LocalSpare")
+					&& answer["hint"]?.GetValue<string>().Contains("App.csproj alone") == true;
+				
+				return all?["total_matches"]?.GetValue<int>() == 2 && all["hint"] is null && Alone(byFile) && Alone(byDir)
+					? (true, "PASS  (two in the solution; one in the project, by file and by directory, with the hint)")
+					: (false, $"FAIL  (solution: {Show(all)}; by file: {Show(byFile)}; by directory: {Show(byDir)})");
+			}),
+			
+			// A solution without a project never loads, whatever is retried, and was answered as
+			// \"temporarily unavailable, retry in a moment\" after three attempts (#645). It is answered
+			// as what it is, with what to do.
+			new("answer fixes: a solution without a project is not answered as a transient fault", async () =>
+			{
+				var answer = await Call("roslyn_list_types", new { projectPath = e.PathOf("Empty.slnx") });
+				var error  = answer?["error"]?.GetValue<string>() ?? "";
+				var hint   = answer?["hint"]?.GetValue<string>() ?? "";
+				
+				return error.Contains("contains no projects") && !error.Contains("temporarily") && hint.StartsWith("Not transient", StringComparison.Ordinal) && answer?["retryable"] is null
+					? (true, "PASS  (named as it is, with the remedy)")
+					: (false, $"FAIL  ({Show(answer)})");
+			}),
 		};
 		
 		return new TestGroup($"Answer Fixes ({tests.Count} tests)", tests, Teardown: () => {
@@ -511,6 +583,7 @@ static class AnswerFixTests
 			o.Dispose();
 			s.Dispose();
 			h.Dispose();
+			e.Dispose();
 			
 			return Task.CompletedTask;
 		});

@@ -24,7 +24,7 @@ internal sealed class ListFilesTool : RoslynMcpTool
 	public object ListFiles(
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Glob pattern matching file NAMES/PATHS, not file content (e.g., '*.cs', 'Tools/*Tool.cs', '**/*.json', '*.{cs,csproj}'). {a,b} groups may nest and may appear in directory segments ('{src,tests}/**/*.cs'). Default: '**/*'.")] string? pattern = null,
-		[Description("Include subdirectories. Default: true.")] bool recursive = true,
+		[Description("Include subdirectories. Default: true. false lists only the files directly in the directory the pattern names ('src/Tools/*.cs': that folder; a pattern without a directory: the root).")] bool recursive = true,
 		[Description("Number of files to skip (for paging). Default: 0.")] int skip = 0,
 		[Description("Maximum number of results. Default: 100, max: 500.")] int take = 100,
 		[Description(PageTokenDescription)] string? page_token = null
@@ -56,6 +56,15 @@ internal sealed class ListFilesTool : RoslynMcpTool
 		foreach(var expanded in patterns)
 			matcher.AddInclude(expanded);
 		
+		// Without recursion, the files directly in the directory each pattern names (#645). The
+		// walk used to take the root's own files whatever the pattern said, so a pattern with a
+		// directory in it found nothing.
+		string[]? flat = recursive ? null : [..patterns.Select(LiteralDirectory).Distinct(StringComparer.OrdinalIgnoreCase)];
+		
+		bool Listed(string path)
+			=> matcher.Match(path.Replace('\\', '/')).HasMatches
+			&& (flat is null || flat.Contains((Path.GetDirectoryName(path) ?? "").Replace('\\', '/'), StringComparer.OrdinalIgnoreCase));
+		
 		(string Own, string Reported)[] allRelativePaths;
 		
 		try {
@@ -77,9 +86,12 @@ internal sealed class ListFilesTool : RoslynMcpTool
 			allRelativePaths = WorkspaceWalker.EnumerateFiles(
 				walkRoot,
 				"*",
-				recursive,
+				recursive || flat!.Any(directory => directory.Length > 0),
 				(ref FileSystemEntry directory) =>
-					!IsNamed(named, WorkspaceWalker.RelativeParent(ref directory), directory.FileName)
+					// Only the way down to a named directory is walked; not where the pattern may be
+					// written from another root than the walk's, which the names are then not from.
+					flat is not null && walkRoot == rootPath && !LeadsTo(flat, WorkspaceWalker.RelativeParent(ref directory), directory.FileName)
+					|| !IsNamed(named, WorkspaceWalker.RelativeParent(ref directory), directory.FileName)
 					&& PrunedFromWalk(rules, set, WorkspaceWalker.RelativeParent(ref directory), directory.FileName, Covers(named, WorkspaceWalker.RelativeParent(ref directory)))
 			  )
 				.Select(fullPath => Path.GetRelativePath(walkRoot, fullPath))
@@ -100,7 +112,7 @@ internal sealed class ListFilesTool : RoslynMcpTool
 		}
 		
 		var allResults = allRelativePaths
-			.Where(paths => matcher.Match(paths.Own.Replace('\\', '/')).HasMatches || paths.Reported != paths.Own && matcher.Match(paths.Reported.Replace('\\', '/')).HasMatches)
+			.Where(paths => Listed(paths.Own) || paths.Reported != paths.Own && Listed(paths.Reported))
 			.Select(paths => paths.Reported)
 			.ToArray()
 		;
@@ -116,6 +128,32 @@ internal sealed class ListFilesTool : RoslynMcpTool
 		var result = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		return scope.Outcome($"{result.Items.Length}/{result.Total} file(s)", shape(result));
+	}
+	
+	/// <summary>The directory a pattern names before its first wildcard, with '/' between its parts; empty for the root.</summary>
+	static string LiteralDirectory(string pattern)
+	{
+		string[] parts = [..pattern.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Where(part => part != ".")];
+		var      count = 0;
+		
+		// The last part is the file's.
+		while(count < parts.Length - 1 && parts[count].AsSpan().IndexOfAny('*', '?') < 0)
+			count++;
+		
+		return string.Join('/', parts.Take(count));
+	}
+	
+	/// <summary>Whether a directory is one of <paramref name="named"/> or on the way down to one.</summary>
+	static bool LeadsTo(string[] named, ReadOnlySpan<char> parent, ReadOnlySpan<char> name)
+	{
+		var path = (parent.Length == 0 ? name.ToString() : $"{parent}/{name}").Replace('\\', '/');
+		
+		foreach(var directory in named)
+			if(directory.Length >= path.Length && directory.StartsWith(path, StringComparison.OrdinalIgnoreCase) && (directory.Length == path.Length || directory[path.Length] == '/'))
+				
+				return true;
+		
+		return false;
 	}
 	
 	// Builds every page of one query, first and cached alike, so a cached page has the same fields.

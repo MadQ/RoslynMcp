@@ -55,6 +55,13 @@ static class UnrestoredProjectTests
 		
 		const string packagesName = "UnrestoredPackagesFixture";
 		
+		// Fixture B: as the first, for a restore followed at once by a build, with no call between
+		// them that asks for a compilation and so runs the reload the restore flagged (#645).
+		var built = TestFixtures.NewMsBuildProject("UnrestoredBuilt", extraProjectXml:
+			"<PropertyGroup><DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences></PropertyGroup>");
+		
+		built.Write("Probe.cs", "class Probe { }\n");
+		
 		// Fixture N: a solution of one plain project that a later edit gives a second, unrestored one with a
 		// package, as a pull does (#549 review). The new project cannot have lost a restore it never had, so
 		// the reload that brings it in must be promoted, not discarded as worse than the live workspace.
@@ -70,6 +77,7 @@ static class UnrestoredProjectTests
 		
 		await fx.WarmAsync(ctx);
 		await healthy.WarmAsync(ctx);
+		await built.WarmAsync(ctx);
 		
 		Task<JsonNode?> Drift() => ctx.CallToolJsonAsync("roslyn_check_drift", new { projectPath = fx.Csproj });
 		
@@ -256,6 +264,34 @@ static class UnrestoredProjectTests
 					: (true, "PASS  (reload flagged by the restore, and the reloaded project is no longer 'not restored')");
 			}),
 			
+			// The build read the workspace's health as it stood, and the reload a restore flags runs
+			// only for a call that asks for a compilation, which a skipped build never does (#645): a
+			// build after a restore was skipped as "never restored" again, and so was every build
+			// after it. The test before this one calls roslyn_get_diagnostics between the two, which is
+			// why it never saw that. Whether this build then succeeds is beside the point: the project
+			// has no framework references.
+			new("unrestored project: a build right after the restore is not skipped as never restored", async () =>
+			{
+				var before = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = built.Csproj });
+				
+				if(before?["build_skipped"]?.GetValue<bool>() != true)
+					
+					return (false, $"FAIL  (the fixture was not skipped as never restored to begin with: {before?.ToJsonString()})");
+				
+				var restore = await ctx.CallToolJsonAsync("roslyn_restore_packages", new { projectPath = built.Csproj });
+				
+				if(restore?["success"]?.GetValue<bool>() != true)
+					
+					return Skip.SetupUnavailable($"dotnet restore failed here: {restore?["message"]?.GetValue<string>()}");
+				
+				var build = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = built.Csproj });
+				var why   = build?["skip_reason"]?.GetValue<string>() ?? "";
+				
+				return why.Contains("never restored")
+					? (false, $"FAIL  (still skipped as never restored after the restore: {why})")
+					: (true, "PASS  (the pending reload ran, and the build was judged by it)");
+			}),
+			
 			// A project that was never restored is not retried or healed, but it still counts when a reload is
 			// weighed against the live workspace: one that leaves a working project without references and
 			// without an assets file is discarded, like one that dropped them. Before, it was promoted.
@@ -304,6 +340,7 @@ static class UnrestoredProjectTests
 			}
 			
 			fx.Dispose();
+			built.Dispose();
 			healthy.Dispose();
 			packages.Dispose();
 			grows.Dispose();

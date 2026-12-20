@@ -130,6 +130,13 @@ internal sealed class BuildTool : RoslynMcpTool
 		var health = TryGetHealth(projectPath)
 		;
 		
+		// A restore flags a reload and runs none, so the health above is that of the load before
+		// it (#645): a build after a restore was skipped as "never restored" again, and at every
+		// further call too, since nothing on this path asks for a compilation. Where the health is
+		// bad and a reload is waiting, the reload runs first and is what the build is judged by.
+		if(!forceBuild && health is { IsHealthy: false, ReloadPending: true } && TryResolveSolution(projectPath, out _, out _))
+			health = TryGetHealth(projectPath);
+		
 		// A project target is only as unhealthy as what it is built from (WorkspaceHealth.Covering); a
 		// solution target builds everything, so all of it counts. Narrowed against the workspace as it
 		// stands: asking for the project would run a pending reload, seconds of MSBuild that a build has
