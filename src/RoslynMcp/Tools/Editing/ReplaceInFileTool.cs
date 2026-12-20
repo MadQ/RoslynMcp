@@ -23,7 +23,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		"Glob mode ('*'/'?') is match-only — the replacement text is always inserted literally. " +
 		"A literal pattern must match exactly once: when it matches several times, nothing is replaced and the answer lists the matches " +
 		"(in a C# file, each under the declaration it is in) — make the pattern longer so that it matches once, name the declaration with inMember, " +
-		"or pass replaceAll: true when every match is meant. A regex or glob pattern replaces every match. " +
+		"or pass replaceAll: true when every match is meant. A regex or glob pattern replaces every match; in a regex, ^ and $ are the start and end of a line (\\A and \\z those of the file). " +
 		"In a C# file the result is parsed before it is written: an edit that adds a syntax error (an unbalanced brace, a missing semicolon) " +
 		"is refused with the parser's message and its line, and nothing is written. Errors the file already had do not count, " +
 		"and allowSyntaxErrors: true writes anyway, for an edit that is one half of a change the next edit completes. " +
@@ -113,7 +113,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		Regex regex;
 		
 		try {
-			regex = BuildContentRegex(pattern, matchMode, caseSensitive);
+			regex = BuildEditRegex(pattern, matchMode, caseSensitive);
 		}
 		catch(ArgumentException ex) {
 			return scope.Error(new ErrorResult($"Invalid regex pattern: {ex.Message}"));
@@ -229,11 +229,38 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			
 			return Stopped(EditStopKind.Error, "", new ErrorResult("inMember names a C# declaration, and this is not a C# file (.cs).", "Leave inMember out, and make the pattern longer so that it matches once."));
 		
+		// A regex or a glob is matched against the text with LF line breaks (#645): in a CRLF file
+		// '$' is not before the carriage return, and '.*' takes it into the match, so that a line
+		// replaced whole lost its CR. The matches are mapped back to the file by At; line numbers
+		// are the same in both.
+		var (subject, returns) = matchMode is not MatchMode.Literal && normalizeLineEndings ? WithoutReturns(content) : (content, null);
+		var pattern            = regex.ToString();
+		
+		// A pattern that names a carriage return is tried against the file as it is first, and
+		// whichever text is tried first, the other is tried when it has no match: a carriage return
+		// has more spellings than can be read off a pattern (\x0D, \cM, a second \s), and the two
+		// characters \r may be an escaped backslash before an r.
+		if(returns is not null) {
+			
+			var rawFirst = pattern.Contains('\r') || pattern.Contains(@"\r", StringComparison.Ordinal)
+				|| ((string[]) [@"\x0D", @"\u000D", @"\cM"]).Any(spelling => pattern.Contains(spelling, StringComparison.OrdinalIgnoreCase));
+			
+			// For a pattern that does not name one, the file as it is counts only where a match
+			// holds a whole line break: one that ends on the carriage return took it by accident
+			// ('[^;]$', '.+$'), and would write its line back without it.
+			if(rawFirst
+				? regex.IsMatch(content) || !regex.IsMatch(subject)
+				: !regex.IsMatch(subject) && regex.Matches(content).Any(match => match.Value.Contains("\r\n", StringComparison.Ordinal)))
+				(subject, returns) = (content, null);
+		}
+		
+		int At(int index) => returns is null ? index : index + Before(returns, index);
+		
 		// Split into lines to compute 1-based line numbers for each match position.
-		var lines        = content.Split('\n')
+		var lines        = subject.Split('\n')
 		;
 		var lineStarts   = BuildLineStartMap(lines);
-		Match[] matches  = [..regex.Matches(content).Cast<Match>()];
+		Match[] matches  = [..regex.Matches(subject).Cast<Match>()];
 		var inFile       = matches.Length;
 		
 		if(inMember is not null) {
@@ -257,8 +284,8 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			// an agent quotes a member's end or its start. Left out, it was reported as a match
 			// "elsewhere in the file".
 			matches = [..matches.Where(match => named.Any(declaration => match.Length == 0
-				? declaration.Span.Start <= match.Index && match.Index <= declaration.Span.End
-				: match.Index < declaration.Span.End && match.Index + match.Length > declaration.Span.Start))];
+				? declaration.Span.Start <= At(match.Index) && At(match.Index) <= declaration.Span.End
+				: At(match.Index) < declaration.Span.End && At(match.Index + match.Length) > declaration.Span.Start))];
 		}
 		
 		int[] changedLines = [..
@@ -301,7 +328,15 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		// insert the replacement VERBATIM, so a '$' (or '$1', '$&', '$$') in it stays literal in those
 		// modes. Match by match and not with Regex.Replace: with inMember, only some of the pattern's
 		// matches are replaced, and a batch puts the changes of several edits together.
-		TextChange[] changes = [..matches.Select(match => new TextChange(new TextSpan(match.Index, match.Length), matchMode is MatchMode.Regex ? match.Result(effectiveReplacement) : effectiveReplacement))];
+		// What a group captured from the LF text has LF line breaks, and takes the file's.
+		string Written(Match match)
+		{
+			var text = matchMode is MatchMode.Regex ? match.Result(effectiveReplacement) : effectiveReplacement;
+			
+			return returns is null ? text : NormalizeLineEndings(text, content);
+		}
+		
+		TextChange[] changes = [..matches.Select(match => new TextChange(TextSpan.FromBounds(At(match.Index), At(match.Index + match.Length)), Written(match)))];
 		
 		return new() {
 			
@@ -377,6 +412,8 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 	
 	// The matches as a text search lists its hits (#460): by the declaration each is in, where the
 	// file is C#, so that the answer shows which of them is meant and what to name in inMember.
+	// The matches' positions are taken as the file's: only a literal pattern's matches are listed,
+	// and those are never matched against the text without carriage returns (#645).
 	static SearchDeclarationGroup[] GroupMatches(Match[] matches, string[] lines, int[] lineStarts, SyntaxTree? tree, SourceText? sourceText)
 	{
 		var groups  = new List<SearchDeclarationGroup>();
@@ -416,6 +453,45 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 		Close();
 		
 		return [..groups];
+	}
+	
+	/// <summary>
+	///     <paramref name="content"/> with every CRLF as LF, and for each the index its LF has in that
+	///     text; the content itself, and null, where it has no CRLF.
+	/// </summary>
+	static (string Subject, int[]? Returns) WithoutReturns(string content)
+	{
+		if(!content.Contains("\r\n", StringComparison.Ordinal))
+			
+			return (content, null);
+		
+		var subject = new StringBuilder(content.Length);
+		var returns = new List<int>();
+		
+		for(var i = 0; i < content.Length; i++) {
+			
+			if(content[i] == '\r' && i + 1 < content.Length && content[i + 1] == '\n') {
+				
+				returns.Add(subject.Length);
+				continue;
+			}
+			
+			subject.Append(content[i]);
+		}
+		
+		return (subject.ToString(), [..returns]);
+	}
+	
+	/// <summary>
+	///     How many carriage returns were taken out before <paramref name="index"/> of the LF text. The
+	///     one of a line break at the index itself is not counted, so that a match that ends before a
+	///     line break ends before its CR, and one that begins with the line break takes both.
+	/// </summary>
+	static int Before(int[] returns, int index)
+	{
+		var found = Array.BinarySearch(returns, index);
+		
+		return found >= 0 ? found : ~found;
 	}
 	
 	// Builds a sorted array of character offsets where each line starts.

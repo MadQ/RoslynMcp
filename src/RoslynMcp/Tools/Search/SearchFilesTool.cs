@@ -35,6 +35,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		"and files on one line of which the pattern ran for more than two seconds (a backtracking regex on a very long line). " +
 		"Where the session's root holds several solutions and no projectPath is given, the search covers the whole root and reads " +
 		"every file from disk, source included: name a directory's solution as projectPath, or narrow filePattern, to search less. " +
+		"A project as projectPath (a .csproj, its directory or a file of it) searches that project alone, and the hint says so; a solution, or none, searches every project. " +
 		"Results are paged; pass page_token from a previous response to retrieve the next page.")]
 	public async Task<object> SearchFiles(
 		[Description("Pattern to match against the CONTENT of each source line. Interpretation is controlled by 'mode' (default regex). This is not a filename filter — use filePattern to restrict which files are searched.")] string pattern,
@@ -49,6 +50,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 	)
 	{
 		using var scope = BeginTool("roslyn_search_files", pattern, new { projectPath, filePattern, caseSensitive, mode, skip, take });
+		
+		var named = !string.IsNullOrWhiteSpace(projectPath);
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -126,6 +129,58 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult(globError));
 		
+		// A project named as projectPath is searched alone (#645): the other projects of its
+		// solution were searched with it, and nothing but a file's name could narrow a search.
+		// Only for a path the call gave: the default workspace is searched whole, whatever it is.
+		string? onlyProject = null;
+		
+		bool IsProject(Project one, string file) => one.FilePath is { } own && SecurityBoundary.PathComparer.Equals(own, file);
+		
+		if(named && solution is not null
+			&& workspace.Resolve(projectPath) is (var givenProject, ResolutionKind.Explicit or ResolutionKind.Directory or ResolutionKind.FileWalkUp)
+			&& solution.Projects.Any(one => IsProject(one, givenProject))
+			&& solution.Projects.Any(one => !IsProject(one, givenProject)))
+			onlyProject = givenProject;
+		
+		var onlyDirectory = Path.GetDirectoryName(onlyProject);
+		var narrowedHint  = onlyProject is null
+			? null
+			: $"Searched the project {Path.GetFileName(onlyProject)} alone, as projectPath names it. For every project, name the solution as projectPath or leave projectPath out.";
+		
+		static bool Below(string path, string directory)
+			=> path.Length > directory.Length
+			&& (path[directory.Length] == Path.DirectorySeparatorChar || path[directory.Length] == Path.AltDirectorySeparatorChar)
+			&& SecurityBoundary.StartsWithPath(path, directory);
+		
+		// The directories of the solution's other projects below the one searched: a project in a
+		// folder of another's is not that other's, though its directory is below it.
+		string[] nested = onlyDirectory is null ? [] : [..solution!.Projects
+			.Where(one => !IsProject(one, onlyProject!))
+			.Select(one => Path.GetDirectoryName(one.FilePath))
+			.OfType<string>()
+			.Where(directory => Below(directory, onlyDirectory))
+			.Distinct(SecurityBoundary.PathComparer)];
+		
+		// A disk file of the project searched: below its directory, and not another project's. A
+		// file that is a document is the project's whose document it is, wherever it lies below;
+		// any other file is the nearest project's.
+		bool InProject(string path)
+		{
+			if(onlyDirectory is null)
+				
+				return true;
+			
+			if(!Below(path, onlyDirectory))
+				
+				return false;
+			
+			var documents = solution!.GetDocumentIdsWithFilePath(path);
+			
+			return documents.Length > 0
+				? documents.Any(id => solution.GetProject(id.ProjectId) is { } owner && IsProject(owner, onlyProject!))
+				: !nested.Any(directory => Below(path, directory));
+		}
+		
 		var     skipped     = new SkippedFiles();
 		var     diskFiles   = 0;
 		string? stopCaution = null;
@@ -181,7 +236,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			fallbackHint = $"The pattern matches every line, so this is the content of the files. For their names alone, call roslyn_list_files with this call's projectPath (pattern: '{(filePattern.StartsWith("**/", StringComparison.Ordinal) ? "" : "**/")}{filePattern}').";
 		
 		var allResults = allMatches.ToArray();
-		var shape      = PageShape(ComposeCautions(fallbackCaution, AdhocCaution(projectPath), stopCaution), fallbackHint, skipped.Report());
+		var shape      = PageShape(ComposeCautions(fallbackCaution, AdhocCaution(projectPath), stopCaution), fallbackHint is null ? narrowedHint : narrowedHint is null ? fallbackHint : $"{narrowedHint} {fallbackHint}", skipped.Report());
 		var result     = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		var answer     = shape(result);
@@ -221,7 +276,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			diskFiles   = 0;
 			stopCaution = null;
 			
-			foreach(var project in solution?.Projects ?? [])
+			foreach(var project in (solution?.Projects ?? []).Where(one => onlyProject is null || IsProject(one, onlyProject)))
 				foreach(var document in project.Documents) {
 					
 					if(document.FilePath is null || !seenPaths.Add(document.FilePath))
@@ -258,7 +313,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 				
 				cancellationToken.ThrowIfCancellationRequested();
 				
-				if(!matchesFile(Path.GetFileName(fullPath)) || !seenPaths.Add(fullPath))
+				if(!matchesFile(Path.GetFileName(fullPath)) || !InProject(fullPath) || !seenPaths.Add(fullPath))
 					continue;
 				
 				// The walk enters no linked directory, but a file can itself be a link, and one

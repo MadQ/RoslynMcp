@@ -71,6 +71,9 @@ static class DocAttachmentTests
 		foreach(var name in (string[]) ["DocInside", "DocInsideKept", "DocAtLine", "DocSplitKept"])
 			fx.Write($"{name}.cs", $"namespace DocSplits;\n\nclass {name}\n{{\n\t/// <summary>\n\t/// Documents Beta.\n\t/// </summary>\n\tpublic void Beta() {{ }}\n}}\n");
 		
+		// A class whose last lines are the lines a class appended below it ends in (#645).
+		fx.Write("Tally.cs", "using System.Collections;\nusing System.Collections.Generic;\n\nnamespace DocSplits;\n\nclass Tally : IEnumerable<int>\n{\n\treadonly List<int> items = [];\n\n\t/// <inheritdoc/>\n\tpublic IEnumerator<int> GetEnumerator() => items.GetEnumerator();\n\n\t/// <inheritdoc/>\n\tIEnumerator IEnumerable.GetEnumerator() => GetEnumerator();\n}\n");
+		
 		static string Source(string type) => $$"""
 			namespace DocSplits;
 			
@@ -490,6 +493,20 @@ static class DocAttachmentTests
 				
 				return Verdict(CautionOf(answer)?.Contains("inside a doc comment") != true
 					&& text.Contains("\t/// <summary>\n\t/// More.\n\t/// Documents Beta.\n\t/// </summary>\n\tpublic void Beta"), answer, text);
+			}),
+			
+			// A class appended below one that ends in the same lines: the check moves an insertion up
+			// while the line above it is the insertion's own last line, which carried this one into
+			// Tally, whose two documented members then read as Bag's, and the answer said that their
+			// doc comments now belonged to Bag's (#645). Placed as it was given, nothing is separated,
+			// and both placements make the same text: no caution.
+			new("doc splits: a class appended below one that ends in the same lines separates nothing", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_insert_lines", new { filePath = fx.PathOf("Tally.cs"), atLine = 16, text = "\nclass Bag : IEnumerable<int>\n{\n\treadonly List<int> items = [];\n\n\t/// <inheritdoc/>\n\tpublic IEnumerator<int> GetEnumerator() => items.GetEnumerator();\n\n\t/// <inheritdoc/>\n\tIEnumerator IEnumerable.GetEnumerator() => GetEnumerator();\n}", projectPath = fx.Csproj });
+				var text   = Text("Tally");
+				
+				return Verdict(CautionOf(answer) is null && answer?["applied"]?.GetValue<bool>() == true
+					&& text.EndsWith("}\n\nclass Bag : IEnumerable<int>\n{\n\treadonly List<int> items = [];\n\n\t/// <inheritdoc/>\n\tpublic IEnumerator<int> GetEnumerator() => items.GetEnumerator();\n\n\t/// <inheritdoc/>\n\tIEnumerator IEnumerable.GetEnumerator() => GetEnumerator();\n}\n", StringComparison.Ordinal), answer, text);
 			}),
 		]);
 		

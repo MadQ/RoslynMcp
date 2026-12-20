@@ -128,3 +128,14 @@ internal sealed class AmbiguousFileException : Exception
 ///     again, so the tools do not retry it. Still an <see cref="InvalidOperationException"/>, as a failed load is.
 /// </summary>
 internal sealed class WorkspaceLoadTimeoutException(string message) : InvalidOperationException(message);
+
+/// <summary>
+///     A workspace that cannot be loaded for a reason no retry mends (#645): MSBuild set up for
+///     another mode, MSBuild not found, a solution without a project. Such a fault was answered as
+///     "temporarily unavailable, retry in a moment", after three attempts, like a load that met a
+///     reload. <see cref="Remedy"/> says what has to change first.
+/// </summary>
+internal sealed class WorkspaceUnavailableException(string message, string remedy) : InvalidOperationException(message)
+{
+	public string Remedy { get; } = remedy;
+}

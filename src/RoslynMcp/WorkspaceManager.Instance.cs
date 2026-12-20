@@ -356,7 +356,7 @@ internal sealed partial class WorkspaceManager
 					
 					defaultProjectId = workspace.CurrentSolution.Projects
 						.FirstOrDefault()?.Id
-						?? throw new InvalidOperationException($"Solution '{path}' contains no projects.")
+						?? throw new Tools.WorkspaceUnavailableException($"Solution '{path}' contains no projects.", "Not transient: add a project to the solution file, and the next call loads it.")
 					;
 					logger.LogInfo("Load", $"Solution loaded in {slnSw.ElapsedMilliseconds}ms ({workspace.CurrentSolution.Projects.Count()} projects)");
 					logger.LogInfo("Load", ReferenceCounts(workspace.CurrentSolution));
