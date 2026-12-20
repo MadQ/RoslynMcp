@@ -1248,19 +1248,21 @@ internal sealed record ReplaceInFileResult : ToolResult
 
 /// <summary>
 ///     The answer of <c>roslyn_multi_edit</c> (#475): whether the batch was written, how many
-///     edits it had, and the files with what changed in them. <see cref="Edits"/> has every edit's
-///     outcome when the batch could not be made or was written in part. For a batch that can be
+///     edits it had, and the files with what changed in them. <see cref="Edits"/> has the edits
+///     that cannot be made when the batch is refused for them (#643), and every edit's outcome
+///     when the batch was written in part. For a batch that can be
 ///     made it has only the edits that changed another number of places than one, and is absent
 ///     when there is none (#490).
 /// </summary>
 internal sealed record MultiEditResult(
-	[property: JsonPropertyName("applied")]    bool                Applied,
+	[property: JsonPropertyName("applied"), JsonPropertyOrder(-2)] bool            Applied,
 	[property: JsonPropertyName("edit_count")] int                 EditCount,
 	[property: JsonPropertyName("edits")]
 	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MultiEditOutcome[]? Edits,
 	[property: JsonPropertyName("files")]
 	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MultiEditFile[]? Files,
-	[property: JsonPropertyName("message")]
+	// Before every list (#643): a refusal read after the edits it lists was read past.
+	[property: JsonPropertyName("message"), JsonPropertyOrder(-1)]
 	[property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string?          Message
 ) : ToolResult
 {

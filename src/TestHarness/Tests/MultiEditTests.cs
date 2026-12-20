@@ -155,12 +155,17 @@ static class MultiEditTests
 				
 				return Verdict(answer?["applied"]?.GetValue<bool>() == false
 					&& Ok(answer) is [false, false]
+					// Every edit of the batch: the message names both and has no word of others (#643).
+					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edits 1, 2 of 2 cannot be made. Correct them", StringComparison.Ordinal)
 					&& (answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "").Contains("same text as edit 2")
 					&& Read("overlap_A.cs") == CodeOf("overlap"), answer, Read("overlap_A.cs"));
 			}),
 			
-			// One edit of three matches nothing. Nothing is written, in either file, the good edits
-			// say ok, and the bad one carries the answer its own tool gives.
+			// One edit of three matches nothing. Nothing is written, in either file, and the answer
+			// is read at once (#643): the message stands before every list and names the edit by its
+			// number, and edits[] has that edit alone, with the answer its own tool gives. Listed
+			// behind two entries that said ok: true, the refusal was read past as a batch that was
+			// written. The order of the properties is read off the parsed answer, which keeps the order it was sent in.
 			new("multi edit: one edit that cannot be made stops the batch and is named", async () => {
 				
 				var answer = await Batch(
@@ -169,14 +174,18 @@ static class MultiEditTests
 					new { op = "roslyn_replace_in_file", filePath = "miss_B.cs", pattern = "value = 1", replacement = "value = 2" });
 				
 				return Verdict(answer?["applied"]?.GetValue<bool>() == false
-					&& Ok(answer) is [true, false, true]
-					&& answer?["edits"]?[1]?["error"]?["candidates"]?.AsArray() is { Count: 3 }
+					&& Ok(answer) is [false]
+					&& answer?["edits"]?[0]?["edit"]?.GetValue<int>() == 2
+					&& answer?["edits"]?[0]?["error"]?["candidates"]?.AsArray() is { Count: 3 }
+					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edit 2 of 3 cannot be made; the other 2 are fine as given.", StringComparison.Ordinal)
+					&& answer!.AsObject().Select(property => property.Key).Take(2).SequenceEqual(["applied", "message"])
 					&& Read("miss_A.cs") == CodeOf("miss")
 					&& Read("miss_B.cs") == OtherOf("miss"), answer, Read("miss_A.cs"));
 			}),
 			
 			// A batch that leaves a C# file with a syntax error it did not have is refused, with
-			// the parser's message under the file.
+			// the parser's message under the file. No edit is listed (#643): each of them can be
+			// made, and two entries saying ok: true are what a written batch looks like.
 			new("multi edit: a batch that unbalances a brace is refused, quoting the parser", async () => {
 				
 				var answer = await Batch(
@@ -185,6 +194,7 @@ static class MultiEditTests
 				
 				return Verdict(answer?["applied"]?.GetValue<bool>() == false
 					&& (answer?["files"]?[0]?["error"]?.GetValue<string>() ?? "").Contains("syntax error")
+					&& answer?["edits"] is null
 					&& Read("syntax_A.cs") == CodeOf("syntax"), answer, Read("syntax_A.cs"));
 			}),
 			
