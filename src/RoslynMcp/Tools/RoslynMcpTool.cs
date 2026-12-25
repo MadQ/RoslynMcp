@@ -302,6 +302,21 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	;
 	
 	/// <summary>
+	///     Takes in what changed on disk before the call compiles (#647): a build, a diagnostics
+	///     call or a compile check right after an edit made outside the server answered from the
+	///     text before it. Never throws: a workspace that cannot be read is the next guard's to
+	///     report, and a catch-up that failed leaves the call where it was without one.
+	/// </summary>
+	protected void CatchUpWithDisk(string projectPath)
+	{
+		try {
+			workspace.CatchUpWithDisk(projectPath);
+		}
+		catch {
+		}
+	}
+	
+	/// <summary>
 	///     Load-health snapshot for the workspace serving <paramref name="projectPath"/>, or
 	///     <see langword="null"/> if it cannot be determined. Never throws: health is diagnostic
 	///     colour on a result the caller already has, so a failure here must not turn a successful

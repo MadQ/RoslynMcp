@@ -412,7 +412,14 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			// Not beside errors that were set aside either: they may be the code's.
 			if(check.Projects > 0 && check.FromLoad == 0)
-				compiled = $"no new compile errors in {check.Projects} project(s)";
+				// With the errors that were there before and remain (#647): without them the line
+				// was read as "it compiles", and a build was run to learn otherwise.
+				compiled = $"no new compile errors in {check.Projects} project(s)"
+					+ (check.Standing > 0
+						? $"; {check.Standing} error(s) that were there before the batch remain"
+							+ (check.StandingFiles.Length > 0 ? $" (in {string.Join(", ", check.StandingFiles)})" : "")
+							+ ", so the projects do not compile: roslyn_get_diagnostics lists them"
+						: "");
 		}
 		
 		var caution = cautions.Count > 0 ? string.Join(" ", cautions) : null;
@@ -489,7 +496,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	
 	const int MaxCompileSeconds = 600;
 	
-	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, string[] Left, long ElapsedMs, int LimitSeconds, string? Uncompared, int FromLoad);
+	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, string[] Left, long ElapsedMs, int LimitSeconds, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles);
 	
 	// The batch's C# files, compiled as the batch leaves them (CompileCheck), one solution at a
 	// time: a batch may cross workspaces (#605), and each file's project is a path of its own
@@ -501,6 +508,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		var limit      = TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 0, MaxCompileSeconds));
 		var groups     = new Dictionary<SolutionId, (Solution Solution, List<BatchFile> Files)>();
 		var uncompiled = new List<string>();
+		var caughtUp   = new HashSet<string>(SecurityBoundary.PathComparer);
 		
 		// The landing is the call's, and the check moves it from file to file: whatever is built
 		// after it, on a path that writes nothing, must find it as it was.
@@ -523,6 +531,11 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				if(CallLanding.Current is { } landing)
 					landing.Solution = file.Landed;
 				
+				// The check compiles the other files as the workspace holds them, so it takes in
+				// what changed on disk first (#647), once per workspace path of the batch.
+				if(caughtUp.Add(file.ProjectPath))
+					CatchUpWithDisk(file.ProjectPath);
+				
 				// A workspace that cannot be read is not a file that nothing compiles.
 				if(!TryResolveSolution(file.ProjectPath, out var solution, out var fault)) {
 					
@@ -542,6 +555,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			var behind   = new List<string>();
 			var stale    = new List<LoadErrors.Stale>();
 			var fromLoad = 0;
+			var standing = 0;
+			var standingFiles = new List<string>();
 			
 			string? uncompared = null;
 			
@@ -608,6 +623,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				projects   += verdict.Projects;
 				fromLoad   += verdict.FromLoad;
+				standing   += verdict.Standing;
+				
+				standingFiles.AddRange(verdict.StandingFiles);
 				uncompared ??= verdict.Uncompared;
 			}
 			
@@ -628,7 +646,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left.Count} project(s) not compiled; the errors listed are those found until then.");
 			
 			// A project two workspaces of the batch hold is named once.
-			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad);
+			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad, standing, [..standingFiles.Distinct(StringComparer.OrdinalIgnoreCase).Take(3)]);
 		}
 		finally {
 			

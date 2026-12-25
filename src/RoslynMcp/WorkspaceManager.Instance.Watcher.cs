@@ -401,7 +401,7 @@ internal sealed partial class WorkspaceManager
 				
 				
 				if(debounceTimer is null)
-					debounceTimer = new Timer(FlushPendingChanges, null, DebounceMs, Timeout.Infinite);
+					debounceTimer = new Timer(FlushOnTimer, null, DebounceMs, Timeout.Infinite);
 				
 				else
 					debounceTimer.Change(DebounceMs, Timeout.Infinite);
@@ -504,6 +504,75 @@ internal sealed partial class WorkspaceManager
 				
 				return true;
 			}
+		}
+		
+		// One flush at a time (#647). A call that catches up with the disk flushes on its own thread,
+		// and beside the timer's flush each would compare files with a solution the other is moving.
+		readonly Lock flushGate = new();
+		
+		// The timer's flush. It never waits for the gate: a callback that waited would hold a pool
+		// thread for as long as the running flush takes, once per debounce period. What was queued
+		// since stays queued, and the timer is set again for it.
+		void FlushOnTimer(object? _)
+		{
+			// Timer callbacks must never throw — unhandled exceptions crash the process.
+			try {
+				
+				if(!flushGate.TryEnter()) {
+					
+					lock(debounceLock) {
+						
+						if(!Gone)
+							debounceTimer?.Change(DebounceMs, Timeout.Infinite);
+					}
+					
+					return;
+				}
+				
+				try {
+					FlushPendingChanges(null);
+				}
+				finally {
+					flushGate.Exit();
+				}
+			}
+			catch(Exception) {
+				// A timer disposed between the check and the call. The next report starts another.
+			}
+		}
+		
+		/// <summary>
+		///     Takes in what changed on disk before a call compiles (#647). A change made outside the
+		///     server reaches the workspace a debounce after the last report of a burst, and a build
+		///     or a diagnostics call inside that time answered from the text before the edit: the
+		///     errors of code that was already fixed, and for a build no build at all. The scan that
+		///     follows a load is run from the last moment the disk was known, for what no watcher has
+		///     reported yet, and whatever is queued is flushed now, on the caller's thread. A reload
+		///     the flush flags (a new source file, a project file) is run by the call's own next
+		///     request for the solution.
+		///     <para>
+		///         Not found: a props or lock file edited in place, which the scan does not look
+		///         for, and a file that cannot be read at this moment, which is put back for the
+		///         timer as always.
+		///     </para>
+		/// </summary>
+		public void CatchUp()
+		{
+			if(Gone)
+				
+				return;
+			
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			
+			ReconcileMissedChanges(LastSyncedUtc);
+			
+			// Waited for: a flush that is running holds reports this call is here for.
+			lock(flushGate)
+				FlushPendingChanges(null);
+			
+			// The scan asks the file system about every document. Said when it shows in a call's time.
+			if(clock.ElapsedMilliseconds >= 250)
+				logger.LogInfo("Sync", $"Catching up with the disk before a compile took {clock.ElapsedMilliseconds} ms ({loadPath})");
 		}
 		
 		void FlushPendingChanges(object? _)

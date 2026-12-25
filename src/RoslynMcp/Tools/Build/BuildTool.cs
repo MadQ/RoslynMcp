@@ -121,6 +121,12 @@ internal sealed class BuildTool : RoslynMcpTool
 		var solutionPath = ResolvedSolutionPath(projectPath);
 		var buildTarget  = ResolvedTargetPath(projectPath, csprojPath);
 		
+		// The check below skips the build on the errors it finds, so it must not find the ones of a
+		// text the disk no longer has (#647): a file fixed by a script a moment before the call was
+		// answered with its old errors and no build, and the binaries stayed old.
+		if(!forceBuild)
+			CatchUpWithDisk(projectPath);
+		
 		// A workspace that loaded without metadata references reports a flood of phantom
 		// CS0246/CS0234 for code that compiles fine, and one whose load failed on a project file can
 		// have default options (Nullable off: phantom CS8632, #300). Short-circuiting on those would
@@ -891,6 +897,8 @@ internal sealed class BuildTool : RoslynMcpTool
 			), projContext));
 		}
 		
+		CollapseLockedCopies(results);
+		
 		// Multi-target builds emit each diagnostic once per TFM — group by identity and
 		// aggregate target framework names from the MSBuild bracket suffix. Sort TFMs for
 		// deterministic output across MSBuild evaluation orders.
@@ -917,6 +925,47 @@ internal sealed class BuildTool : RoslynMcpTool
 				.ThenBy(d => d.Code)
 				.ThenBy(d => d.Message)
 		];
+	}
+	
+	// What MSBuild says about a file it could not copy: a warning for each retry, then two errors.
+	static readonly HashSet<string> CopyCodes = ["MSB3026", "MSB3027", "MSB3021"];
+	
+	// The file copied to: the second quoted text of the message, in whatever language it is.
+	static readonly Regex CopyTarget = new("\"[^\"]*\"[^\"]*\"(?<to>[^\"]*)\"");
+	
+	// One finding per file that could not be copied (#647). An output file held by a running
+	// process came out as ten retry warnings and two errors for each file, 72 findings and about
+	// 60 KB for one fact. Kept is the one that says most: the error that ends the retries, which
+	// names the process that holds the file, else the other error, else a retry, which is then a
+	// copy that succeeded in the end.
+	static void CollapseLockedCopies(List<(DiagnosticItem Item, string? Context)> results)
+	{
+		static int Rank(string code) => code switch { "MSB3027" => 0, "MSB3021" => 1, _ => 2 };
+		
+		var kept = new Dictionary<(string? File, string To), (DiagnosticItem Item, string? Context)>();
+		var rest = new List<(DiagnosticItem Item, string? Context)>(results.Count);
+		
+		foreach(var result in results) {
+			
+			if(!CopyCodes.Contains(result.Item.Code) || CopyTarget.Match(result.Item.Message) is not { Success: true } match) {
+				
+				rest.Add(result);
+				continue;
+			}
+			
+			var key = (result.Item.File, match.Groups["to"].Value);
+			
+			if(!kept.TryGetValue(key, out var held) || Rank(result.Item.Code) < Rank(held.Item.Code))
+				kept[key] = result;
+		}
+		
+		if(kept.Count == 0)
+			
+			return;
+		
+		results.Clear();
+		results.AddRange(rest);
+		results.AddRange(kept.Values);
 	}
 	
 	// Extracts the TargetFramework value from an MSBuild bracket suffix context string.
