@@ -85,6 +85,9 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			var entries = new List<NamedReferences>(names.Length);
 			var found   = 0;
 			
+			// As a single name's page reads it: a take below zero used to end the call with an exception.
+			take = take <= 0 ? 50 : Math.Min(take, 200);
+			
 			foreach(var name in names) {
 				
 				var (references, failed, failure) = await ReferencesOfAsync(name, containingType, projectPath, filePath, cancellationToken);

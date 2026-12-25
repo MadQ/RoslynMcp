@@ -53,13 +53,14 @@ internal static partial class AgentSkill
 		## Reading
 		
 		- `roslyn_get_file_outline`: a file's types and members without bodies. Start here in a file not seen before.
-		- `roslyn_get_member_body`: one member or type by name, instead of the whole file.
-		- `roslyn_read_file`: a line range of any text file.
+		- `roslyn_get_member_body`: one member or type by name, instead of the whole file. Several in one call: `symbolName: "A|B|Type.C"`.
+		- `roslyn_read_file`: a line range of any text file. Several places in one call, in one file or several: `ranges: [{ "filePath": "A.cs", "lines": "10-40" }, { "filePath": "B.cs", "lines": "5-9" }]`, with `lines` as a search reports them.
+		- Gathering the places for a change is one call of each, not one call per place.
 		
 		## Finding
 		
 		- Text: `roslyn_search_files` (regex). Each hit comes under the declaration it is in, with the `lines` to read that member and the `at` to edit it. C# source by default; name other files in `filePattern` (`*.csproj`, `Directory.Build.*`, `*.md`, `*`).
-		- A symbol: `roslyn_get_symbol_definition` for where it is declared, `roslyn_find_references` and `roslyn_find_callers` for its uses, `roslyn_find_implementations` for what implements it, each by `symbolName`, with `containingType` to pick one of several symbols of a name. The first two take several names in one call (`symbolName: "A|B"`). `roslyn_get_type_hierarchy` answers a type's bases and derived types by `typeName`.
+		- A symbol: `roslyn_get_symbol_definition` for where it is declared, `roslyn_find_references` and `roslyn_find_callers` for its uses, `roslyn_find_implementations` for what implements it, each by `symbolName`, with `containingType` to pick one of several symbols of a name. The first three take several names in one call (`symbolName: "A|B"`). `roslyn_get_type_hierarchy` answers a type's bases and derived types by `typeName`.
 		- Only in comments, strings or identifiers: `roslyn_semantic_search`; string values: `roslyn_find_string_literal`.
 		- What a referenced package offers: `roslyn_search_metadata`.
 		- Files by name: `roslyn_list_files`.
@@ -117,7 +118,7 @@ internal static partial class AgentSkill
 	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
 	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
 	/// </summary>
-	internal const int Revision = 3;
+	internal const int Revision = 4;
 	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
 	internal static string Text { get; } = Stamp(Unstamped, Revision);

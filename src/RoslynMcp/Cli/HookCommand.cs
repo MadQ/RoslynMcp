@@ -47,8 +47,9 @@ internal static partial class HookCommand
 	// take Roslyn's semantic refactoring instead, and a hand edit for a diagnostic is what the fixers do.
 	// The read and search hints say what the plain tool takes (#604): an agent took the roslyn
 	// tools for semantic queries only, and went on reading line ranges and searching by regex
-	// with the built-in tools on big C# files, hint or not.
-	const string ReadSuggestion   = "roslyn_read_file (the whole file, or a line range with startLine and endLine) or roslyn_get_file_outline (projectPath optional), or roslyn_get_member_body for one member";
+	// with the built-in tools on big C# files, hint or not. And that several places are one call
+	// (#649): a chain of sed commands over ten files was the reason given most for the shell.
+	const string ReadSuggestion   = "roslyn_read_file (the whole file, a line range with startLine and endLine, or several places in one call with ranges) or roslyn_get_file_outline (projectPath optional), or roslyn_get_member_body for one member or several ('A|B')";
 	const string SearchSuggestion = "roslyn_search_files (a regex over the text, as grep takes one) or roslyn_semantic_search (projectPath optional), or roslyn_find_references for a symbol's usages";
 	const string ListSuggestion   = "roslyn_list_files (projectPath optional)";
 	const string EditSuggestion   = "roslyn_replace_in_code, roslyn_replace_in_file, roslyn_insert_lines or roslyn_write_file (projectPath optional), or roslyn_multi_edit for several edits in one call, then roslyn_get_diagnostics to verify. "
@@ -58,7 +59,7 @@ internal static partial class HookCommand
 	// What a hint says after the first of its kind in a session (#599). The edit hint is ninety
 	// words, and given on every edit it was read once and then skipped; the short form names the
 	// tools and leaves the reasons to the first.
-	const string ShortRead    = "roslyn_get_file_outline, roslyn_get_member_body or roslyn_read_file (takes a line range)";
+	const string ShortRead    = "roslyn_get_file_outline, roslyn_get_member_body or roslyn_read_file (takes a line range, or several places with ranges)";
 	const string ShortSearch  = "roslyn_search_files (takes a regex), roslyn_semantic_search or roslyn_find_references";
 	const string ShortEdit    = "roslyn_replace_in_file, roslyn_replace_in_code, roslyn_multi_edit, or roslyn_write_file for a new file, and roslyn_list_refactorings for a structural change";
 	const string ShortProject = "roslyn_read_file, roslyn_replace_in_file or roslyn_get_project_info";

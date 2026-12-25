@@ -256,6 +256,14 @@ static class HookHintTests
 				expected: ["roslyn_read_file(filePath: \"src/App/Probe.cs\", startLine: 10, endLine: 40)", "roslyn_get_file_outline"],
 				absent:   ["roslyn_replace_in_code", "roslyn_search_files"]),
 			
+			// A chain of reads is the command agents gave as the reason for the shell: one command,
+			// where the tools took a call per place (#649). The hint answers with the one call that
+			// reads them all, and no longer with a call per command, which said the opposite.
+			Shell(ctx, "a chain of reads is answered with one call for all of them", "Bash",
+				"sed -n '10,40p' src/App/Probe.cs; head -n 20 src/App/Other.cs && cat src/App/Third.cs",
+				expected: ["one call: roslyn_read_file(ranges: [{filePath: \"src/App/Probe.cs\", lines: \"10-40\"}, {filePath: \"src/App/Other.cs\", lines: \"1-20\"}, {filePath: \"src/App/Third.cs\"}])"],
+				absent:   ["roslyn_read_file(filePath:", "For this command"]),
+			
 			// The version bump of the issue: sed -i on project files gets the project-file hint, which
 			// names the XML check of the edit tool and the evaluated view of a property.
 			Shell(ctx, "sed -i on project files gets the project-file hint", "Bash",

@@ -5,11 +5,81 @@ using ModelContextProtocol.Server;
 
 namespace RoslynMcp.Tools;
 
+/// <summary>
+///     One place of a <c>roslyn_read_file</c> call that reads several (#649): a file, and its lines
+///     either as a search or a definition reports them (<c>108-158</c>) or as two numbers.
+/// </summary>
+internal sealed class ReadRange
+{
+	[Description("Relative path to the file, as the tool's filePath.")]
+	public string FilePath { get; set; } = "";
+	
+	[Description("The lines to read, 'first-last' or one line number: '108-158', as roslyn_search_files and roslyn_get_symbol_definition report the lines of a declaration. Instead of startLine and endLine.")]
+	public string? Lines { get; set; }
+	
+	[Description("1-based first line. Default: 1.")]
+	public int? StartLine { get; set; }
+	
+	[Description("1-based last line, inclusive. Default: the end of the file.")]
+	public int? EndLine { get; set; }
+	
+	/// <summary>The first and last line asked for, or the error for a <see cref="Lines"/> that is no range.</summary>
+	public bool TryGetLines(out int first, out int last, [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out ErrorResult? error)
+	{
+		(first, last, error) = (StartLine ?? 1, EndLine ?? int.MaxValue, null);
+		
+		if(string.IsNullOrWhiteSpace(Lines))
+			
+			return true;
+		
+		if(StartLine is not null || EndLine is not null) {
+			
+			error = new("lines was given together with startLine or endLine.", "Give a range either as lines ('108-158') or as startLine and endLine.");
+			
+			return false;
+		}
+		
+		var text = Lines.AsSpan().Trim();
+		var dash = text.IndexOf('-');
+		
+		// 'first-last', 'first-' to the end of the file, or one line.
+		var parsed = dash < 0
+			? int.TryParse(text, out first) && (last = first) > 0
+			: int.TryParse(text[..dash].Trim(), out first) && first > 0
+				&& (text[(dash + 1)..].Trim() is { Length: > 0 } end ? int.TryParse(end, out last) && last >= first : (last = int.MaxValue) > 0)
+		;
+		
+		if(!parsed)
+			error = new($"lines '{Lines}' is no line range.", "Write it as 'first-last' with 1-based line numbers, e.g. '108-158', or as one line number.");
+		
+		return parsed;
+	}
+}
+
 [McpServerToolType]
 internal sealed class ReadFileTool : RoslynMcpTool
 {
 	public ReadFileTool(WorkspaceResolver workspace, FileLogger logger, PaginationCache paginationCache) : base(workspace, logger, paginationCache) { }
 	
+	/// <summary>The most places one call reads: ranges here, names in <c>roslyn_get_member_body</c> (#649).</summary>
+	internal const int MaxPlaces = 20;
+
+	/// <summary>
+	///     The lines a call for several places returns at most (#649). A client cuts an answer that is
+	///     too long, and what it cuts is the end: places nobody could tell were missing. The first
+	///     place is read whatever it holds, as a call for it alone would be; a later one that does not
+	///     fit is marked as not read, to be asked for again.
+	/// </summary>
+	internal const int MaxLines = 2000;
+
+	/// <summary>What a place that did not fit into <see cref="MaxLines"/> is answered with.</summary>
+	internal static string NotReadNote(int linesSoFar)
+		=> $"Not read: the places before it took {linesSoFar:N0} of the {MaxLines:N0} lines one call returns. Ask for it in another call.";
+
+	/// <summary>What the first line of an answer says when places were left unread.</summary>
+	internal static string? NotReadHint(int notRead)
+		=> notRead == 0 ? null : $"{notRead} place(s) were not read: one call returns at most {MaxLines:N0} lines. Each is marked not_read; ask for them in another call.";
+
 	[McpMeta(UpfrontTools.MetaKey, true)]
 	[McpServerTool(Name = "roslyn_read_file", ReadOnly = true, Title = "Read File", OpenWorld = false, Idempotent = true)]
 	[Description(
@@ -24,23 +94,164 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		"For reading a single method or property body, prefer roslyn_get_member_body — it's more token-efficient. " +
 		"The response is a one-line JSON header (file, source: 'roslyn' or 'disk', total_lines, start_line, end_line) " +
 		"followed by the requested lines as raw text: unescaped and unnumbered, so they can be copied verbatim into an edit. " +
-		"Line N of the text is line start_line + N - 1 of the file. Lines are joined with '\\n' and one newline is added after the last.")]
+		"Line N of the text is line start_line + N - 1 of the file. Lines are joined with '\\n' and one newline is added after the last. " +
+		"To read several places, make ONE call with ranges instead of a call per place: up to 20 entries of { filePath, lines } " +
+		"(or startLine and endLine), in one file or several. The answer then starts with a line that counts them (ranges, read, failed, not_read), " +
+		"and each range follows in the order asked with its own header and text; a range that cannot be read has its own error (failed) " +
+		"and does not fail the others. Such a call returns 2,000 lines at most: a range past that is marked not_read, to ask for again.")]
 	public async Task<object> ReadFile(
-		[Description("Relative path to the file, e.g. 'Core/WindowTracker.cs' or 'Directory.Build.props'. Path is relative to the project root.")] string filePath,
-		CancellationToken cancellationToken,
+		[Description("Relative path to the file, e.g. 'Core/WindowTracker.cs' or 'Directory.Build.props'. Path is relative to the project root. Required unless ranges is given.")] string? filePath = null,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("1-based line to start reading from. Default: 1 (start of file). Combine with endLine to read a specific section.")] int startLine = 1,
-		[Description("1-based line to stop reading at (inclusive). Default: end of file. Use roslyn_get_file_outline to find a member's line range.")] int endLine = int.MaxValue)
+		[Description("1-based line to stop reading at (inclusive). Default: end of file. Use roslyn_get_file_outline to find a member's line range.")] int endLine = int.MaxValue,
+		[Description("Several places to read in one call, instead of filePath: up to 20 entries, each a filePath with lines ('108-158', as a search reports a declaration's lines) or with startLine and endLine. Without either, the whole file.")] ReadRange[]? ranges = null,
+		CancellationToken cancellationToken = default)
 	{
-		using var scope = BeginTool("roslyn_read_file", filePath, new { startLine, endLine });
+		using var scope = BeginTool("roslyn_read_file", ranges is { Length: > 0 } ? $"{ranges.Length} range(s)" : filePath, new { startLine, endLine });
 		
+		if(ranges is { Length: > 0 }) {
+			
+			if(!string.IsNullOrWhiteSpace(filePath) || startLine != 1 || endLine != int.MaxValue)
+				
+				return scope.Error(new ErrorResult(
+					"ranges was given together with filePath, startLine or endLine.",
+					"Give either one place (filePath, with startLine and endLine) or ranges, where each entry has its own filePath and lines."));
+			
+			if(ranges.Length > MaxPlaces)
+				
+				return scope.Error(new ErrorResult($"{ranges.Length} ranges in one call; the most is {MaxPlaces}.", "Ask for the rest in another call."));
+			
+			var several = await ReadRangesAsync(ranges, projectPath, cancellationToken);
+			
+			foreach(var note in several.Notes)
+				scope.Record(note);
+			
+			return several.Read > 0
+				? scope.Outcome(several.Detail, several.Header, several.Parts)
+				: scope.Failed(several.Detail, several.Header, several.Parts);
+		}
+		
+		if(string.IsNullOrWhiteSpace(filePath))
+			
+			return scope.Error(new ErrorResult("filePath is required.", "Pass filePath for one place, or ranges for several."));
+		
+		var place = await ReadPlaceAsync(filePath, projectPath, startLine, endLine, cancellationToken);
+		
+		if(place.Error is not null)
+			
+			return place.Failure is null ? scope.Error(place.Error) : scope.Failed(place.Failure, place.Error);
+		
+		// In the log, which lines were read: with the lines a search reported for a declaration
+		// (#460) it says whether a read took them up, or still fetched the whole file.
+		scope.Record($"lines {place.Header!.StartLine}-{place.Header.EndLine}");
+		
+		return scope.Outcome($"{place.Header.EndLine - place.Header.StartLine + 1}/{place.Header.TotalLines} line(s)", place.Header, place.Source!);
+	}
+
+	/// <summary>What a call for several ranges came to: the first line of its answer, each range's header and text, and what the log says.</summary>
+	readonly record struct Several(ReadRangesResult Header, List<(object? Header, string? Source)> Parts, int Read, string Detail, List<string> Notes);
+
+	/// <summary>
+	///     Several ranges in one call (#649): each is read as a call for it alone reads it, with the
+	///     project its own file is in, and answered with its own header or its own error. Gathering
+	///     ten small ranges for one change was ten calls, and one shell command.
+	/// </summary>
+	async Task<Several> ReadRangesAsync(ReadRange[] ranges, string? projectPath, CancellationToken cancellationToken)
+	{
+		var parts   = new List<(object? Header, string? Source)>(ranges.Length);
+		var notes   = new List<string>();
+		var read    = 0;
+		var failed  = 0;
+		var notRead = 0;
+		var lines   = 0;
+		
+		string? caution = null;
+		
+		for(var index = 0; index < ranges.Length; index++) {
+			
+			var range = ranges[index];
+			
+			if(range is null || string.IsNullOrWhiteSpace(range.FilePath)) {
+				
+				failed++;
+				parts.Add((new PlaceNotRead(index + 1, null, null, null, new ErrorResult("filePath is required.", "Each entry of ranges is { filePath, lines } or { filePath, startLine, endLine }."), null), null));
+				
+				continue;
+			}
+			
+			if(!range.TryGetLines(out var first, out var last, out var badLines)) {
+				
+				failed++;
+				parts.Add((new PlaceNotRead(index + 1, null, range.FilePath, null, badLines, null), null));
+				
+				continue;
+			}
+			
+			// Nothing more fits: the file is not opened for a range that cannot be answered.
+			if(lines >= MaxLines) {
+				
+				notRead++;
+				parts.Add((new PlaceNotRead(index + 1, null, range.FilePath, null, null, NotReadNote(lines)), null));
+				
+				continue;
+			}
+			
+			var place = await ReadPlaceAsync(range.FilePath, projectPath, first, last, cancellationToken);
+			
+			if(place.Error is not null) {
+				
+				failed++;
+				notes.Add($"{range.FilePath}: {place.Failure ?? place.Error.Error}");
+				parts.Add((new PlaceNotRead(index + 1, null, range.FilePath, null, place.Error, null), null));
+				
+				continue;
+			}
+			
+			var header = place.Header!;
+			var count  = header.EndLine - header.StartLine + 1;
+			
+			if(read > 0 && lines + count > MaxLines) {
+				
+				notRead++;
+				parts.Add((new PlaceNotRead(index + 1, null, header.File, $"{header.StartLine}-{header.EndLine}", null, NotReadNote(lines)), null));
+				
+				continue;
+			}
+			
+			read++;
+			lines   += count;
+			caution ??= header.Caution;
+			
+			notes.Add($"{header.File} {header.StartLine}-{header.EndLine}");
+			
+			// Said once, on the answer's first line.
+			parts.Add((header with { Caution = null }, place.Source));
+		}
+		
+		var answer = new ReadRangesResult(ranges.Length, read, failed, notRead > 0 ? notRead : null) {
+			Hint    = NotReadHint(notRead),
+			Caution = caution,
+		};
+		
+		return new(answer, parts, read, read > 0 ? $"{read}/{ranges.Length} range(s), {lines} line(s)" : $"none of {ranges.Length} range(s) read", notes);
+	}
+
+	/// <summary>One place read: its header and text, or the answer it fails with and, where that is not the answer's own error, the reason for the log.</summary>
+	readonly record struct Place(ReadFileResult? Header, string? Source, ToolResult? Error, string? Failure)
+	{
+		public static Place Failed(ToolResult error, string? failure = null) => new(null, null, error, failure);
+	}
+
+	/// <summary>The lines of one file, for a call that reads one place and for each range of one that reads several.</summary>
+	async Task<Place> ReadPlaceAsync(string filePath, string? projectPath, int startLine, int endLine, CancellationToken cancellationToken)
+	{
 		if(!TryResolveProjectArg(projectPath, filePath, out projectPath, out var projectError, reads: true))
 			
-			return scope.Error(projectError);
+			return Place.Failed(projectError);
 		
 		if(!TryResolveFileContext(projectPath, out var rootPath, out var boundary, out var resolveError))
 			
-			return scope.Error(resolveError);
+			return Place.Failed(resolveError);
 		
 		SourceText? sourceText = null;
 		Streamed?   streamed   = null;
@@ -86,10 +297,10 @@ internal sealed class ReadFileTool : RoslynMcpTool
 					var bytes = await FileReader.ReadAllBytesAsync(fullPath, FileReader.DocumentLimit);
 					
 					// Decoded by the rule the edit tools read and write by (#601), so a line read here is one
-			// an edit's pattern matches, a legacy code page's characters included.
-			var (text, encoding) = FileReader.Decode(bytes);
-			
-			sourceText = SourceText.From(text, encoding);
+					// an edit's pattern matches, a legacy code page's characters included.
+					var (text, encoding) = FileReader.Decode(bytes);
+					
+					sourceText = SourceText.From(text, encoding);
 				}
 				catch(FileTooLargeException) {
 					
@@ -99,11 +310,11 @@ internal sealed class ReadFileTool : RoslynMcpTool
 						streamed = ReadStreamed(fullPath, startLine, endLine, cancellationToken);
 					}
 					catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
-						return scope.Error(ReadFailure(ex));
+						return Place.Failed(ReadFailure(ex));
 					}
 				}
 				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
-					return scope.Error(ReadFailure(ex));
+					return Place.Failed(ReadFailure(ex));
 				}
 				
 				canonicalPath = fullPath;
@@ -115,7 +326,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			// Source files can exist in Roslyn's workspace even when the direct disk lookup misses.
 			if(!TryGetCompilation(projectPath, out var compilation, out var error))
 				
-				return scope.Error(error!);
+				return Place.Failed(error!);
 			
 			SyntaxTree? tree;
 			
@@ -129,7 +340,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 				
 				if(tree is null)
 					
-					return scope.Error(refused);
+					return Place.Failed(refused);
 			}
 			else {
 				
@@ -137,11 +348,11 @@ internal sealed class ReadFileTool : RoslynMcpTool
 				
 				if(ambiguous.Length > 0)
 					
-					return scope.Error(AmbiguousSourceFileError(filePath, ambiguous));
+					return Place.Failed(AmbiguousSourceFileError(filePath, ambiguous));
 				
 				if(tree is null)
 					
-					return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
+					return Place.Failed(NotInCompilationError(filePath, rootPath), "file not found");
 			}
 			
 			sourceText    = await tree.GetTextAsync();
@@ -154,15 +365,15 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			// of the files a path ends; for any other file the files on disk are all there is,
 			// and so they are for the root of a solution set, which has no compilation (#501).
 			return ambiguousOnDisk is not null
-				? scope.Error(ambiguousOnDisk)
-				: scope.Failed("file not found", FileNotFoundError(filePath, rootPath));
+				? Place.Failed(ambiguousOnDisk)
+				: Place.Failed(FileNotFoundError(filePath, rootPath), "file not found");
 		}
 		
 		if(streamed is { TooMuch: true })
 			
-			return scope.Failed("range too large", new ErrorResult(
+			return Place.Failed(new ErrorResult(
 				$"The lines asked for ({(endLine == int.MaxValue ? $"{Math.Max(startLine, 1)} to the end" : $"{Math.Max(startLine, 1)}-{endLine}")}) hold more than {FileReader.Describe(FileReader.DocumentLimit)} of text.",
-				"Ask for fewer lines with startLine and endLine: a file this large is read line by line, and only the lines asked for are kept."));
+				"Ask for fewer lines with startLine and endLine: a file this large is read line by line, and only the lines asked for are kept."), "range too large");
 		
 		var totalLines = streamed?.Total ?? sourceText!.Lines.Count;
 		
@@ -173,7 +384,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		
 		if(first > last)
 			
-			return scope.Failed("invalid range", new ErrorResult($"startLine ({startLine}) must be ≤ endLine ({endLine})."));
+			return Place.Failed(new ErrorResult($"startLine ({startLine}) must be ≤ endLine ({endLine})."), "invalid range");
 		
 		string[] result;
 		
@@ -191,13 +402,9 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		
 		var relative = Path.GetRelativePath(rootPath, canonicalPath);
 		
-		// In the log, which lines were read: with the lines a search reported for a declaration
-		// (#460) it says whether a read took them up, or still fetched the whole file.
-		scope.Record($"lines {first}-{last}");
-		
 		// Joined with '\n' whatever the file uses: the text is exact per line, not byte-exact for a
 		// CRLF file.
-		return scope.Outcome($"{result.Length}/{totalLines} line(s)", new ReadFileResult(
+		return new(new ReadFileResult(
 			File:       relative,
 			Source:     source,
 			TotalLines: totalLines,
@@ -205,7 +412,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			EndLine:    last)
 		{
 			Caution = AdhocCaution(projectPath)
-		}, string.Join("\n", result));
+		}, string.Join("\n", result), null, null);
 	}
 	
 	// What a streamed read came to: the lines of the range as the clamped range has them, and the
