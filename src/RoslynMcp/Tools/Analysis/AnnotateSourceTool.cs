@@ -197,7 +197,7 @@ internal sealed class AnnotateSourceTool : RoslynMcpTool
 			Caution = AdhocCaution(projectPath)
 		};
 		
-		var parts = new List<(object? Header, string Source)> { (null, source.ToString()) };
+		var parts = new List<(object? Header, string? Source)> { (null, source.ToString()) };
 		
 		if(shown.Length > 0)
 			parts.Add((
