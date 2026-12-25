@@ -215,7 +215,7 @@ internal static class WatchPlanner
 ///         leaves.
 ///     </para>
 /// </summary>
-internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Action<string, bool> onChange, Action<DateTime> reconcile, FileLogger logger) : IDisposable
+internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, WorkspaceChangeCounter workspace, Action<string, bool> onChange, Action<DateTime> reconcile, FileLogger logger) : IDisposable
 {
 	// Files reported for a directory that appeared under an expanding root. Bounded so moving a
 	// huge tree into the workspace cannot flood the debounce queue.
@@ -526,7 +526,7 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Acti
 				
 				return;
 		
-		if(status.HasProblem && !WatchNews.Post($"File watching is off for {status.Extent} '{rootPath}': {status.Problem} roslyn_check_drift lists the directories."))
+		if(status.HasProblem && !WatchNews.Post(workspace, $"File watching is off for {status.Extent} '{rootPath}': {status.Problem} roslyn_check_drift lists the directories."))
 			
 			return;
 		

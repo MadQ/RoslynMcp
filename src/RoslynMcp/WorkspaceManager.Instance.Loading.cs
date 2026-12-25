@@ -538,16 +538,17 @@ internal sealed partial class WorkspaceManager
 		}
 
 		/// <summary>
-		///     Tells the next tool answer that <paramref name="projects"/> were never restored (#549). The
-		///     health fields say it to whoever asks, but nothing asks before the first errors come: 171 of them,
-		///     for every type of the packages, were the first sign in a session. Through <see cref="WatchNews"/>,
-		///     which hands a notice to the next answer without a caution of its own; that is the loading call's
-		///     own answer when it has none. A full queue drops it: the fields still say it.
+		///     Tells the next tool answer about this workspace that <paramref name="projects"/> were never
+		///     restored (#549). The health fields say it to whoever asks, but nothing asks before the first errors
+		///     come: 171 of them, for every type of the packages, were the first sign in a session. Through
+		///     <see cref="WatchNews"/>, which hands a notice to the next answer of a call that used this workspace;
+		///     that is the loading call's own answer when it succeeds. A workspace with its fill of notices drops
+		///     it: the fields still say it.
 		/// </summary>
 		void AnnounceNotRestored(ProjectKey[] projects)
 		{
 			if(projects.Length > 0)
-				WatchNews.Post($"Never restored, so their packages' types are not found: {ProjectKey.Names(projects)} "
+				WatchNews.Post(Changes, $"Never restored, so their packages' types are not found: {ProjectKey.Names(projects)} "
 					+ $"(in '{loadPath}', no project.assets.json). roslyn_restore_packages restores them and reloads the workspace.");
 		}
 		

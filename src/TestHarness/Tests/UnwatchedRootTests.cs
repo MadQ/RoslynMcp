@@ -187,13 +187,9 @@ static class UnwatchedRootTests
 					}
 					finally {
 						
+						// News that was posted and not taken stays with this fixture's workspace
+						// (#654), so no later test's answer has to be kept clear of it.
 						Release();
-						
-						// News that was posted and not taken would ride on the answer of a later
-						// test, some of which require an answer without a caution. These answers
-						// take what is left; the queue holds four at most.
-						for(var taken = 0; taken < 5; taken++)
-							await ctx.CallToolJsonAsync("roslyn_info", new { });
 					}
 				}),
 		};

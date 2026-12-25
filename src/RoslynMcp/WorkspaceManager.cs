@@ -1057,10 +1057,6 @@ internal sealed partial class WorkspaceManager : IDisposable
 				retired.Add((instance, now));
 			
 			doomed = SweepRetired();
-			
-			// Watch problems not yet told are about the workspaces that just left. Inside the lock:
-			// a workspace loaded from here on posts its own, which must not be cleared with them.
-			WatchNews.Clear();
 		}
 		
 		foreach(var instance in unloaded) {

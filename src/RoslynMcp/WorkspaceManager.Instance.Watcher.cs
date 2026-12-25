@@ -10,7 +10,7 @@ internal sealed partial class WorkspaceManager
 	{
 		void StartWatcher()
 		{
-			watchSet = new WorkspaceWatchSet(rootPath, ignoreRules, (fullPath, deleted) => ScheduleDebounced(fullPath, deleted), ReconcileMissedChanges, logger);
+			watchSet = new WorkspaceWatchSet(rootPath, ignoreRules, Changes, (fullPath, deleted) => ScheduleDebounced(fullPath, deleted), ReconcileMissedChanges, logger);
 			
 			ApplyWatchPlan(workspace.CurrentSolution, constructedUtc);
 		}
