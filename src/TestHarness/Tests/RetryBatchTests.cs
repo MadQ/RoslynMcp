@@ -26,7 +26,7 @@ static class RetryBatchTests
 		
 		static string CodeOf(string name) => $"class {name}\n{{\n\tint One() => 1;\n\tint Two() => 2;\n}}\n";
 		
-		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound" })
+		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit" })
 			fx.Write($"{name}.cs", CodeOf(name));
 		
 		string Read(string name) => File.ReadAllText(Path.Combine(fx.Dir, name)).Replace("\r\n", "\n");
@@ -123,10 +123,54 @@ static class RetryBatchTests
 					&& Applied(written) && Read("Dry.cs") == CodeOf("Dry").Replace("=> 1", "=> 10"), written, Read("Dry.cs"));
 			}),
 			
-			// An entry that names an op is the edit anew, with nothing of the old one: the kept
-			// edit's pattern and replacement must not be made beside the insertion. Without that
-			// rule a field could never be taken back.
-			new("retry batch: an entry that names an op replaces the kept edit whole", async () =>
+			// A dry run that is refused was asked to write nothing, and correcting it is no request
+			// to write: the retry, which does not say dryRun again, must leave the file alone and
+			// answer as a dry run that passed. Only the token of that writes. Written at the first
+			// retry, the batch would be in the file of someone who asked what it would do.
+			new("retry batch: a refused dry run stays a dry run when corrected, and its token then writes", async () =>
+			{
+				var refused   = await Edit(new { projectPath = fx.Csproj, dryRun = true, edits = new[] { Replace("StaysDry.cs", "=> 3", "=> 30") } });
+				var corrected = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, pattern = "=> 2" } } });
+				var between   = Read("StaysDry.cs");
+				var written   = await Edit(new { retry = Token(corrected) });
+				
+				return Verdict(Message(refused).Contains("stays a dry run") && !Applied(corrected) && Message(corrected).StartsWith("Dry run:") && between == CodeOf("StaysDry")
+					&& Applied(written) && Read("StaysDry.cs") == CodeOf("StaysDry").Replace("=> 2", "=> 30"), corrected, between);
+			}),
+			
+			// Where an insertion goes is said in one of three fields. The kept edit names a line
+			// that the file does not have; the retry gives an anchor instead. Merged field by field
+			// the edit had both and was refused for it, at this retry and at every later one.
+			new("retry batch: a new place for an insertion takes the place of the old one", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] { new { op = "roslyn_insert_lines", filePath = "Place.cs", atLine = 400, text = "\tint Three() => 3;" } } });
+				var retried = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, insertAfter = "int Two() => 2;" } } });
+				
+				return Verdict(!Applied(refused) && Applied(retried)
+					&& Read("Place.cs") == "class Place\n{\n\tint One() => 1;\n\tint Two() => 2;\n\tint Three() => 3;\n}\n", retried, Read("Place.cs"));
+			}),
+			
+			// An agent repeats the op of the edit it corrects, out of habit, with the one field that
+			// changes. That is a change to the edit and not a new one: the file path and the
+			// replacement, which were not sent again, are still the kept ones. And replaceAll,
+			// which the kept edit had on, can be taken back, since a field that is given counts
+			// whatever its value: with it still on, the pattern that matches twice would be
+			// replaced twice instead of refused.
+			new("retry batch: the same op with one field is a change to the edit, and false is a value", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] { new { op = "roslyn_replace_in_file", filePath = "Habit.cs", pattern = "=> 3", replacement = "=> 30", replaceAll = true } } });
+				var token   = Token(refused);
+				var twice   = await Edit(new { retry = token, edits = new object[] { new { edit = 1, op = "roslyn_replace_in_file", pattern = "=> ", replaceAll = false } } });
+				var between = Read("Habit.cs");
+				var written = await Edit(new { retry = token, edits = new object[] { new { edit = 1, op = "roslyn_replace_in_file", pattern = "=> 2" } } });
+				
+				return Verdict(!Applied(twice) && Token(twice) == token && between == CodeOf("Habit")
+					&& Applied(written) && Read("Habit.cs") == CodeOf("Habit").Replace("=> 2", "=> 30"), twice, Read("Habit.cs"));
+			}),
+			
+			// An entry that names another op is the edit anew, with nothing of the old one: the kept
+			// edit's pattern and replacement must not be made beside the insertion.
+			new("retry batch: an entry that names another op replaces the kept edit whole", async () =>
 			{
 				var refused = await Edit(new { projectPath = fx.Csproj, edits = new[] { Replace("Whole.cs", "=> 3", "=> 30") } });
 				var retried = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, op = "roslyn_insert_lines", filePath = "Whole.cs", atLine = 1, text = "// whole" } } });
@@ -136,12 +180,14 @@ static class RetryBatchTests
 			}),
 			
 			// The ways a retry can be written wrongly, each with its own answer and none of them a
-			// write: a token nobody gave, a number that names no edit of the batch, one number
+			// write: a token nobody gave, a blank one (which is none, so the batch refused with it
+			// gets a token of its own and not the blank one, under which no call could find it), a number that names no edit of the batch, one number
 			// twice, and a number in a call that retries nothing. A retry that was refused for its
 			// numbers has not used the batch up: the same token still writes it.
 			new("retry batch: a wrong token and wrong numbers are refused, and the batch stays kept", async () =>
 			{
 				var unknown = await Edit(new { retry = "nosuch", edits = new object[] { new { edit = 1, pattern = "x" } } });
+				var blank   = await Edit(new { retry = " ", projectPath = fx.Csproj, edits = new[] { Replace("Numbers.cs", "=> 4", "=> 40") } });
 				var refused = await Edit(new { projectPath = fx.Csproj, edits = new[] { Replace("Numbers.cs", "=> 3", "=> 30") } });
 				var token   = Token(refused);
 				var beyond  = await Edit(new { retry = token, edits = new object[] { new { edit = 2, pattern = "=> 2" } } });
@@ -151,7 +197,7 @@ static class RetryBatchTests
 				
 				static string Error(JsonNode? answer) => answer?["error"]?.GetValue<string>() ?? "";
 				
-				return Verdict(Error(unknown) == "retry_expired"
+				return Verdict(Error(unknown) == "retry_expired" && Token(blank).Length == 6
 					&& Error(beyond).Contains("names no edit of the kept batch") && Error(twice).Contains("Two entries have edit: 1")
 					&& Error(alone).Contains("the call has no retry")
 					&& Applied(written) && Read("Numbers.cs") == CodeOf("Numbers").Replace("=> 2", "=> 30"),
