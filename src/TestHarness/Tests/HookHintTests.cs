@@ -264,6 +264,13 @@ static class HookHintTests
 				expected: ["one call: roslyn_read_file(ranges: [{filePath: \"src/App/Probe.cs\", lines: \"10-40\"}, {filePath: \"src/App/Other.cs\", lines: \"1-20\"}, {filePath: \"src/App/Third.cs\"}])"],
 				absent:   ["roslyn_read_file(filePath:", "For this command"]),
 			
+			// A chain that starts with a project file and goes on to C#: the one hint is worded for
+			// C#, which names the tools for members, and its call still reads both files.
+			Shell(ctx, "a chain of reads that starts with a project file is worded for C#", "Bash",
+				"cat src/App/App.csproj; cat src/App/Probe.cs",
+				expected: ["on .cs files", "roslyn_get_member_body", "one call: roslyn_read_file(ranges: [{filePath: \"src/App/App.csproj\"}, {filePath: \"src/App/Probe.cs\"}])"],
+				absent:   ["on project and props files"]),
+			
 			// The version bump of the issue: sed -i on project files gets the project-file hint, which
 			// names the XML check of the edit tool and the evaluated view of a property.
 			Shell(ctx, "sed -i on project files gets the project-file hint", "Bash",

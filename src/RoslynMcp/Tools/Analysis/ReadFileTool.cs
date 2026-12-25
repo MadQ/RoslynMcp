@@ -15,7 +15,25 @@ internal sealed class ReadRange
 	public string FilePath { get; set; } = "";
 	
 	[Description("The lines to read, 'first-last' or one line number: '108-158', as roslyn_search_files and roslyn_get_symbol_definition report the lines of a declaration. Instead of startLine and endLine.")]
+	[System.Text.Json.Serialization.JsonConverter(typeof(LinesConverter))]
 	public string? Lines { get; set; }
+	
+	/// <summary>
+	///     Reads <see cref="Lines"/> written as a number (<c>"lines": 108</c>) as that one line. A
+	///     number where the schema has a string fails the binding of the whole call, and with it
+	///     every other range: one range written wrongly must not cost the others.
+	/// </summary>
+	sealed class LinesConverter : System.Text.Json.Serialization.JsonConverter<string?>
+	{
+		public override string? Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options) => reader.TokenType switch {
+			
+			System.Text.Json.JsonTokenType.String => reader.GetString(),
+			System.Text.Json.JsonTokenType.Number => System.Text.Encoding.UTF8.GetString(reader.ValueSpan),
+			_                                     => throw new System.Text.Json.JsonException("lines is a text such as '108-158', or one line number."),
+		};
+		
+		public override void Write(System.Text.Json.Utf8JsonWriter writer, string? value, System.Text.Json.JsonSerializerOptions options) => writer.WriteStringValue(value);
+	}
 	
 	[Description("1-based first line. Default: 1.")]
 	public int? StartLine { get; set; }
@@ -104,17 +122,18 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("1-based line to start reading from. Default: 1 (start of file). Combine with endLine to read a specific section.")] int startLine = 1,
 		[Description("1-based line to stop reading at (inclusive). Default: end of file. Use roslyn_get_file_outline to find a member's line range.")] int endLine = int.MaxValue,
+		[Description("The lines to read, instead of startLine and endLine: 'first-last' or one line number, e.g. '108-158', as roslyn_search_files and roslyn_get_symbol_definition report the lines of a declaration.")] string? lines = null,
 		[Description("Several places to read in one call, instead of filePath: up to 20 entries, each a filePath with lines ('108-158', as a search reports a declaration's lines) or with startLine and endLine. Without either, the whole file.")] ReadRange[]? ranges = null,
 		CancellationToken cancellationToken = default)
 	{
-		using var scope = BeginTool("roslyn_read_file", ranges is { Length: > 0 } ? $"{ranges.Length} range(s)" : filePath, new { startLine, endLine });
+		using var scope = BeginTool("roslyn_read_file", ranges is { Length: > 0 } ? $"{ranges.Length} range(s)" : filePath, new { startLine, endLine, lines });
 		
 		if(ranges is { Length: > 0 }) {
 			
-			if(!string.IsNullOrWhiteSpace(filePath) || startLine != 1 || endLine != int.MaxValue)
+			if(!string.IsNullOrWhiteSpace(filePath) || !string.IsNullOrWhiteSpace(lines) || startLine != 1 || endLine != int.MaxValue)
 				
 				return scope.Error(new ErrorResult(
-					"ranges was given together with filePath, startLine or endLine.",
+					"ranges was given together with filePath, lines, startLine or endLine.",
 					"Give either one place (filePath, with startLine and endLine) or ranges, where each entry has its own filePath and lines."));
 			
 			if(ranges.Length > MaxPlaces)
@@ -134,6 +153,17 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		if(string.IsNullOrWhiteSpace(filePath))
 			
 			return scope.Error(new ErrorResult("filePath is required.", "Pass filePath for one place, or ranges for several."));
+		
+		// One place may give its lines as an entry of ranges does: an agent that has seen the one
+		// form writes it in the other, and an argument that was left out returned the whole file.
+		if(!string.IsNullOrWhiteSpace(lines)) {
+			
+			var asked = new ReadRange { FilePath = filePath, Lines = lines, StartLine = startLine == 1 ? null : startLine, EndLine = endLine == int.MaxValue ? null : endLine };
+			
+			if(!asked.TryGetLines(out startLine, out endLine, out var badLines))
+				
+				return scope.Error(badLines);
+		}
 		
 		var place = await ReadPlaceAsync(filePath, projectPath, startLine, endLine, cancellationToken);
 		
@@ -174,6 +204,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			if(range is null || string.IsNullOrWhiteSpace(range.FilePath)) {
 				
 				failed++;
+				notes.Add($"range {index + 1}: no filePath");
 				parts.Add((new PlaceNotRead(index + 1, null, null, null, new ErrorResult("filePath is required.", "Each entry of ranges is { filePath, lines } or { filePath, startLine, endLine }."), null), null));
 				
 				continue;
@@ -182,6 +213,7 @@ internal sealed class ReadFileTool : RoslynMcpTool
 			if(!range.TryGetLines(out var first, out var last, out var badLines)) {
 				
 				failed++;
+				notes.Add($"{range.FilePath}: {badLines.Error}");
 				parts.Add((new PlaceNotRead(index + 1, null, range.FilePath, null, badLines, null), null));
 				
 				continue;

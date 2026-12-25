@@ -70,6 +70,8 @@ internal sealed class FindCallersTool : RoslynMcpTool
 			symbolName = only;
 		
 		// One name, or a position: a list of names is one lookup each, and stays in one solution.
+		var askedAcross = allSolutions;
+		
 		allSolutions &= names.Length <= 1;
 		
 		if(CallLanding.Current is { } landing)
@@ -78,6 +80,11 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		// Several names: each is one lookup, with its own project and its own answer, as
 		// roslyn_find_references answers a list.
 		if(names.Length > 1) {
+			
+			// Each name is a search of the whole solution.
+			if(names.Length > ReadFileTool.MaxPlaces)
+				
+				return scope.Error(new ErrorResult($"{names.Length} names in one call; the most is {ReadFileTool.MaxPlaces}.", "Ask for the rest in another call."));
 			
 			var entries = new List<NamedCallers>(names.Length);
 			var found   = 0;
@@ -112,6 +119,9 @@ internal sealed class FindCallersTool : RoslynMcpTool
 				
 				// A cursor's position arrives as skip too, so this covers a page token sent with a list.
 				Hint = skip > 0 ? "skip and page_token do not apply to a list of names: each name's first calling lines are listed. Ask one name alone to page through its callers." : null,
+				
+				// Said, since the note at a solution's edge may ask for the very argument that was given.
+				Caution = askedAcross ? AllSolutionsNotForList : null,
 			};
 			
 			return found > 0

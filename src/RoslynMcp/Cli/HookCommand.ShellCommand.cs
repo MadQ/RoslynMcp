@@ -317,7 +317,9 @@ static partial class HookCommand
 				foreach(var read in reads)
 					hints.Remove(read.Hint);
 				
-				var one = FileHint(reads[0].Stage, withCall: false) + " For these commands, one call: " + RangesCall(reads.Take(20).Select(read => read.Place)) + ".";
+				// Worded for C# when any of the files is: the first read may be a project file.
+				var named = reads.Find(read => read.Stage.Kinds.HasFlag(Kinds.CSharp)).Stage ?? reads[0].Stage;
+				var one   = FileHint(named, withCall: false) + " For these commands, one call: " + RangesCall(reads.Take(20).Select(read => read.Place)) + ".";
 				
 				if(at >= 0)
 					hints.Insert(Math.Min(at, hints.Count), one);

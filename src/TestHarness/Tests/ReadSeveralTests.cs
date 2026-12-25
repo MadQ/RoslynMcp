@@ -18,6 +18,7 @@ using System.Text.Json.Nodes;
 ///         known. <c>Left.cs</c> and <c>Right.cs</c> are the two parts of a partial class.
 ///         <c>Big.cs</c> (about 1,500 lines) and <c>Wide.cs</c> (about 600) are there for the limit
 ///         of 2,000 lines: read one after the other they do not fit into one answer.
+///         <c>Huge.cs</c> (about 2,100) is over the limit by itself.
 ///     </para>
 /// </summary>
 static class ReadSeveralTests
@@ -33,6 +34,7 @@ static class ReadSeveralTests
 		fx.Write("Right.cs", "namespace Several;\n\npublic partial class Split\n{\n\tpublic int Right => 2;\n}\n");
 		fx.Write("Big.cs", Filler("Big", 1500));
 		fx.Write("Wide.cs", Filler("Wide", 600));
+		fx.Write("Huge.cs", Filler("Huge", 2100));
 		fx.Write("notes.txt", "first\nsecond\nthird\n");
 		
 		// Every content block of the answer, as text: a header block, then for each place its own
@@ -147,25 +149,63 @@ static class ReadSeveralTests
 				return ok ? (true, "PASS  (Big.cs read, Wide.cs not_read, Alpha.cs read)") : (false, $"FAIL  ({Show(blocks.Length > 2 ? [blocks[0], blocks[1], ..blocks[3..]] : blocks)})");
 			}),
 			
-			// The first range is read whatever it holds, as a call for it alone would be: two files
-			// that are each over the limit give the first whole and the second not_read, never an
-			// answer with nothing in it.
-			new("read several: the first range is read even when it alone passes the limit", async () =>
+			// The first range that can be read is read whatever it holds, as a call for it alone
+			// would be: Huge.cs is over the limit by itself, and comes whole. A limit applied to it
+			// would answer nothing at all, for a file a single call returns. 'First' is the first one
+			// read, not the first entry: the entry before it names no file. What follows no longer
+			// fits and is marked.
+			new("read several: the first range read comes whole even when it alone passes the limit", async () =>
 			{
 				var blocks = await Blocks("roslyn_read_file", new {
 					projectPath = fx.Csproj,
 					ranges = new object[] {
-						new { filePath = "Big.cs", lines = "1-1400" },
-						new { filePath = "Big.cs", lines = "1-1400" },
+						new { filePath = "Missing.cs" },
+						new { filePath = "Huge.cs" },
+						new { filePath = "Alpha.cs", lines = "5" },
 					},
 				});
 				
 				var head = Json(blocks, 0);
 				
-				var ok = Number(head, "read") == 1 && Number(head, "not_read") == 1
-					&& Number(Json(blocks, 1), "end_line") == 1400 && Text(Json(blocks, 3), "not_read").Length > 0;
+				var ok = blocks.Length == 5
+					&& Number(head, "read") == 1 && Number(head, "failed") == 1 && Number(head, "not_read") == 1
+					&& Text(Json(blocks, 2), "file") == "Huge.cs" && Number(Json(blocks, 2), "end_line") > 2000
+					&& blocks[3].Contains("// line 2100")
+					&& Number(Json(blocks, 4), "range") == 3 && Text(Json(blocks, 4), "not_read").Length > 0;
 				
-				return ok ? (true, "PASS  (first read, second not_read)") : (false, $"FAIL  ({Show(blocks.Length > 2 ? [blocks[0], blocks[1], ..blocks[3..]] : blocks)})");
+				return ok ? (true, "PASS  (Huge.cs whole after a failed entry, the next not_read)") : (false, $"FAIL  ({Show(blocks.Length > 3 ? [blocks[0], blocks[1], blocks[2], ..blocks[4..]] : blocks)})");
+			}),
+			
+			// The same rule for bodies: the class Huge is over the limit and comes whole, after a
+			// name that is declared nowhere, and the method after it is marked.
+			new("read several: the first member body found comes whole even when it alone passes the limit", async () =>
+			{
+				var blocks = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Nowhere|Huge|Alpha.One" });
+				var head   = Json(blocks, 0);
+				
+				var ok = blocks.Length == 5
+					&& Number(head, "found") == 1 && Number(head, "failed") == 1 && Number(head, "not_read") == 1
+					&& Text(Json(blocks, 2), "symbol_name").EndsWith("Huge") && blocks[3].Contains("// line 2100")
+					&& Text(Json(blocks, 4), "name") == "Alpha.One" && Text(Json(blocks, 4), "not_read").Length > 0;
+				
+				return ok ? (true, "PASS  (Huge whole after an unknown name, the next not_read)") : (false, $"FAIL  ({Show(blocks.Length > 3 ? [blocks[0], blocks[1], blocks[2], ..blocks[4..]] : blocks)})");
+			}),
+			
+			// An entry's lines written as a number, where the schema has a text: the binding of one
+			// entry used to fail the whole call, and with it the other ranges. And one place may give
+			// its lines the way an entry does, since an agent that has seen the one form writes it
+			// in the other; left unread, that argument returned the whole file.
+			new("read several: lines as a number in an entry, and lines for one place by filePath", async () =>
+			{
+				var entry = await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, ranges = new object[] { new { filePath = "Alpha.cs", lines = 5 }, new { filePath = "Beta.cs", lines = "3" } } });
+				var one   = await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, filePath = "Beta.cs", lines = "5-7" });
+				var both  = Json(await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, filePath = "Beta.cs", lines = "5-7", startLine = 2 }), 0);
+				
+				var ok = entry.Length == 5 && Number(Json(entry, 0), "read") == 2 && entry[2] == "\tpublic int One() => 1;\n" && entry[4] == "public class Beta\n"
+					&& one.Length == 2 && Number(Json(one, 0), "start_line") == 5 && Number(Json(one, 0), "end_line") == 7 && Json(one, 0)?["_caution"] is null
+					&& Text(both, "error").Contains("together with startLine");
+				
+				return ok ? (true, "PASS  (a number is one line; lines works for one place; both ways at once is refused)") : (false, $"FAIL  (entry: {Show(entry)}; one: {Show(one)}; both: {both?.ToJsonString()})");
 			}),
 			
 			// What the call refuses whole, each with the reason: a place given both ways, more ranges
@@ -286,6 +326,17 @@ static class ReadSeveralTests
 					&& Text(symbols[2], "name") == "Nowhere" && Text(symbols[2]?["failed"], "error").Length > 0;
 				
 				return ok ? (true, "PASS  (One: 2, Two: 2, Nowhere: its error)") : (false, $"FAIL  ({answer?.ToJsonString() ?? "no result"})");
+			}),
+			
+			// Each name of a list is a search of the whole solution, so a list has the bound the
+			// reads have.
+			new("read several: more than 20 names are refused by the caller search", async () =>
+			{
+				var answer = await ctx.CallToolJsonAsync("roslyn_find_callers", new { projectPath = fx.Csproj, symbolName = string.Join("|", Enumerable.Range(0, 21).Select(index => $"Name{index}")) });
+				
+				return Text(answer, "error").Contains("the most is 20")
+					? (true, "PASS  (refused with the bound)")
+					: (false, $"FAIL  ({answer?.ToJsonString() ?? "no result"})");
 			}),
 			
 			// take counts each name's lines, and a name with more says so: asked alone it pages.

@@ -848,6 +848,11 @@ internal abstract partial class RoslynMcpTool
 			"If the user's intent is not clear from the conversation, ask them which candidate they meant.");
 	}
 	
+	/// <summary>What a list of names says when the call asked for a search across solutions, which a list does not make (#649).</summary>
+	protected const string AllSolutionsNotForList =
+		"allSolutions does not apply to a list of names: each name was searched in the one solution it was found in. Ask a name alone with allSolutions: true."
+	;
+	
 	/// <summary>The parameter text for a <c>symbolName</c> that may hold several names (#459).</summary>
 	protected const string SeveralNamesDescription =
 		" Several names in one call: separate them with '|' or ',' (e.g. 'InvalidateFile|RequestReload'); each is looked up on its own and gets its own result or error."
