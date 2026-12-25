@@ -554,7 +554,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// check can be minutes ago. One that is there now was made by someone else in between:
 		// written as planned it would be replaced without a backup of what it holds, and reported
 		// as created. Sent again, the batch finds a file that exists, and writes over it with one.
-		if(files.Values.Where(file => file.IsNew && File.Exists(file.FullPath)).ToArray() is { Length: > 0 } appeared)
+		// Asked of where the path leads: a link whose target is missing is how a file is made
+		// through it, and the link itself is there before and after.
+		if(files.Values.Where(file => file.IsNew && File.Exists(file.Physical)).ToArray() is { Length: > 0 } appeared)
 			
 			return scope.Failed("a file to create exists now", Kept(new MultiEditResult(false, edits.Length, null,
 				[..appeared.Select(file => new MultiEditFile(file.Relative, []) { State = "not_written", Error = "The file did not exist when the batch was resolved and exists now." })],
@@ -636,7 +638,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			{
 				// A file the batch made has no token, since there was nothing before it (#658).
 				Hint = "Undo a written file with roslyn_local_history (action: apply) and its backup_token, or send the edits of the other files again."
-					+ (files.Values.Any(file => file.IsNew) ? " A file with created: true was made by the batch and has no backup token: deleting it undoes it, and until then a project that takes every file of its directory compiles it." : ""),
+					+ (written.Any(file => file.Created == true) ? " A file with created: true was made by the batch and has no backup token: deleting it undoes it, and until then a project that takes every file of its directory compiles it." : "")
+					+ (files.Values.Any(file => file.IsNew && written.Any(entry => entry.State == "failed" && entry.File == file.Relative)) ? " The file that failed was being created and has no backup token: if it is there, delete it." : ""),
 			});
 		
 		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled });

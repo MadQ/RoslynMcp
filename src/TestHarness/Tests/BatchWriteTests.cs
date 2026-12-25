@@ -30,7 +30,7 @@ static class BatchWriteTests
 		
 		string UserOf(string name) => $"static class User_{name}\n{{\n\tstatic int Use() => 0;\n}}\n";
 		
-		foreach(var name in new[] { "fits", "lacks", "both", "over" })
+		foreach(var name in new[] { "fits", "lacks", "both", "over", "nested" })
 			fx.Write($"User_{name}.cs", UserOf(name));
 		
 		fx.Write("sub/Keep.cs", "static class Keep658 { }\n");
@@ -95,6 +95,21 @@ static class BatchWriteTests
 					&& (answer?["added_errors"]?.ToJsonString() ?? "").Contains("CS0117")
 					&& !Directory.Exists(fx.PathOf("gone"))
 					&& Read("User_lacks.cs") == before, answer);
+			}),
+			
+			// Build output is bin and obj directly in the project's directory. A folder of that
+			// name further down holds sources the build compiles, so a new file there must be in
+			// the check: left out, the edit that uses it is an unknown name and the batch is refused
+			// for an error no build has.
+			new("batch write: a new file in a folder named Obj below the project's own is compiled with the batch", async () => {
+				
+				var answer = await Batch(true,
+					new { op = "roslyn_write_file", filePath = "Models/Obj/Made_nested.cs", createNew = true, content = "static class Made_nested\n{\n\tpublic static int Four() => 4;\n}\n" },
+					new { op = "roslyn_replace_in_file", filePath = "User_nested.cs", pattern = "=> 0;", replacement = "=> Made_nested.Four();" });
+				
+				return Verdict(Applied(answer)
+					&& (answer?["compile_check"]?.GetValue<string>() ?? "").Contains("no new compile errors")
+					&& File.Exists(fx.PathOf("Models/Obj/Made_nested.cs")), answer);
 			}),
 			
 			new("batch write: a dry run names the file it would create and makes nothing", async () => {

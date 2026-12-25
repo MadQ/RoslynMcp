@@ -62,15 +62,17 @@ internal sealed class CompileCheck
 			
 			return [];
 		
-		// Not below a directory the default items leave out: build output and the directories
-		// whose name begins with a dot. Compiled here, a file there could refuse a batch for
-		// errors no build will see.
-		var below = Path.GetRelativePath(Path.GetDirectoryName(nearest)!, Path.GetDirectoryName(path) ?? "");
+		// Not below a directory the default items leave out: the project's own build output,
+		// which is bin and obj directly in its directory and nowhere deeper (Models/Obj is a
+		// folder of sources), and at any depth the directories whose name begins with a dot.
+		// Compiled here, a file there could refuse a batch for errors no build will see; left
+		// out where a build takes it, the edits that use it would be refused instead.
+		var parts  = Path.GetRelativePath(Path.GetDirectoryName(nearest)!, Path.GetDirectoryName(path) ?? "").Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+		var byName = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 		
-		foreach(var part in below.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-			if((part.StartsWith('.') && part.Length > 1) || part.Equals("bin", StringComparison.OrdinalIgnoreCase) || part.Equals("obj", StringComparison.OrdinalIgnoreCase))
-				
-				return [];
+		if(parts[0].Equals("bin", byName) || parts[0].Equals("obj", byName) || parts.Any(part => part.Length > 1 && part[0] == '.' && part != ".."))
+			
+			return [];
 		
 		projectFile = nearest;
 		
