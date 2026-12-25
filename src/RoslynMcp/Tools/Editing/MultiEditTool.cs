@@ -136,7 +136,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			// A dry run that was refused was asked to write nothing, and its correction is no
 			// request to write: it stays a dry run until it passes, and the token of that writes.
-			dryRun |= kept.StaysDry;
+			// Writes as it passed, that is: with a change it is another batch, which nobody has
+			// seen the result of, and so a dry run again.
+			dryRun |= kept.StaysDry || (kept.PassedDry && changed + added > 0);
 			
 			// A check the kept call asked for is not lost by leaving it out of the retry: the
 			// batch would be written unchecked by a call that never said so.
@@ -159,14 +161,14 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		// What the call was, before a guard below turns projectPath into a resolved one.
 		var seconds = maxSeconds ?? DefaultCompileSeconds;
-		var asked   = new KeptBatches.Batch(edits, projectPath, checkCompiles, allowSyntaxErrors, seconds, dryRun);
+		var asked   = new KeptBatches.Batch(edits, projectPath, checkCompiles, allowSyntaxErrors, seconds, dryRun, false);
 		
 		// A batch that is not written is kept, and its answer says how to send only what changes.
 		// Whatever the call was a retry of gives way to it: the token names the batch that ran
 		// last, never one from before a correction.
 		MultiEditResult Kept(MultiEditResult result, bool passed = false)
 		{
-			if(KeptBatches.Keep(retry, passed ? asked with { StaysDry = false } : asked) is not { } token)
+			if(KeptBatches.Keep(retry, passed ? asked with { StaysDry = false, PassedDry = true } : asked) is not { } token)
 				
 				return result with { Message = result.Message + " The batch is too large to keep for a retry: send it again whole." };
 			
@@ -174,7 +176,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				RetryToken = token,
 				Message    = result.Message + (passed
-					? $" To write it, call again with retry: '{token}' and no edits."
+					? $" To write it, call again with retry: '{token}' and no edits; with edits it is a dry run of the changed batch."
 					: $" The batch is kept: call again with retry: '{token}' and only the edits that change, each with edit: <its number> and the fields to change; an entry without edit is added to the batch."
 						+ (dryRun ? " It stays a dry run until it passes." : "")),
 			};
@@ -516,7 +518,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				return scope.Error(KeptBatches.Keep(retry, asked) is { } again
 					? backupError with { Hint = $"{backupError.Hint} Nothing was written, and the batch is kept: call again with retry: '{again}' and no edits.".TrimStart() }
-					: backupError);
+					: backupError with { Hint = $"{backupError.Hint} Nothing was written. The batch is too large to keep for a retry: send it again whole.".TrimStart() });
 			
 			file.BackupToken = token;
 		}
@@ -594,8 +596,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// Characters over all kept batches: about 4 MB of text.
 		const long MaxChars = 2_000_000;
 		
-		// StaysDry: the call was a dry run and has not passed yet.
-		internal sealed record Batch(MultiEditEntry[] Edits, string? ProjectPath, bool CheckCompiles, bool AllowSyntaxErrors, int MaxSeconds, bool StaysDry);
+		// StaysDry: the call was a dry run and has not passed yet. PassedDry: it was one and
+		// passed, so that the batch as it is may be written, and no other.
+		internal sealed record Batch(MultiEditEntry[] Edits, string? ProjectPath, bool CheckCompiles, bool AllowSyntaxErrors, int MaxSeconds, bool StaysDry, bool PassedDry);
 		
 		static readonly Lock gate = new();
 		static readonly Dictionary<string, (Batch Batch, long Chars, long At, long Order)> kept = new(StringComparer.Ordinal);
@@ -730,7 +733,10 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// that was not sent again.
 		static MultiEditEntry Changed(MultiEditEntry? was, MultiEditEntry change)
 		{
-			if(was is null || (!string.IsNullOrWhiteSpace(change.Op) && NormalizeOp(change.Op) != NormalizeOp(was.Op)))
+			// Another op only where both are ops: an edit refused for a missing or misspelled op is
+			// corrected by the op alone, and a misspelled one in the correction must not cost the
+			// edit its fields.
+			if(was is null || (NormalizeOp(change.Op) is { } now && NormalizeOp(was.Op) is { } before && now != before))
 				
 				return Without(change);
 			
@@ -740,7 +746,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			return new() {
 				
-				Op            = was.Op,
+				Op            = string.IsNullOrWhiteSpace(change.Op) ? was.Op : change.Op,
 				FilePath      = string.IsNullOrWhiteSpace(change.FilePath) ? was.FilePath : change.FilePath,
 				ProjectPath   = change.ProjectPath   ?? was.ProjectPath,
 				Pattern       = change.Pattern       ?? was.Pattern,

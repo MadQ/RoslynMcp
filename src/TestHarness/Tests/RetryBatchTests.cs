@@ -26,7 +26,7 @@ static class RetryBatchTests
 		
 		static string CodeOf(string name) => $"class {name}\n{{\n\tint One() => 1;\n\tint Two() => 2;\n}}\n";
 		
-		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit" })
+		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many" })
 			fx.Write($"{name}.cs", CodeOf(name));
 		
 		string Read(string name) => File.ReadAllText(Path.Combine(fx.Dir, name)).Replace("\r\n", "\n");
@@ -138,8 +138,49 @@ static class RetryBatchTests
 					&& Applied(written) && Read("StaysDry.cs") == CodeOf("StaysDry").Replace("=> 2", "=> 30"), corrected, between);
 			}),
 			
+			// The token of a dry run that passed writes the batch that passed, and no other. With a
+			// change it is a batch nobody has seen the result of: a dry run again, of the changed
+			// batch, whose token then writes. Written at once, the correction of what a dry run
+			// showed would have gone into the file unseen.
+			new("retry batch: a change to a dry run that passed is a dry run of the changed batch", async () =>
+			{
+				var dry     = await Edit(new { projectPath = fx.Csproj, dryRun = true, edits = new[] { Replace("Changed.cs", "=> 1", "=> 10") } });
+				var changed = await Edit(new { retry = Token(dry), edits = new object[] { new { edit = 1, replacement = "=> 11" } } });
+				var between = Read("Changed.cs");
+				var written = await Edit(new { retry = Token(changed) });
+				
+				return Verdict(!Applied(changed) && Message(changed).StartsWith("Dry run:") && between == CodeOf("Changed")
+					&& Applied(written) && Read("Changed.cs") == CodeOf("Changed").Replace("=> 1", "=> 11"), changed, between);
+			}),
+			
+			// An edit that was refused for having no op is corrected by its op, and by nothing else:
+			// the path, the pattern and the replacement are the kept ones. Taken as an edit anew,
+			// since its op is another than the none it had, the correction lost all three.
+			new("retry batch: an edit without an op is corrected by the op alone", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] { new { filePath = "NoOp.cs", pattern = "=> 1", replacement = "=> 10" } } });
+				var retried = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, op = "roslyn_replace_in_file" } } });
+				
+				return Verdict(!Applied(refused) && Applied(retried) && Read("NoOp.cs") == CodeOf("NoOp").Replace("=> 1", "=> 10"), retried, Read("NoOp.cs"));
+			}),
+			
+			// A retry that adds more edits than a batch may have is refused, and what the token
+			// names is still the batch from before it: the same token, with the one correction,
+			// writes one edit. Kept with the hundred added, the token would name a batch that can
+			// never run.
+			new("retry batch: a retry past 100 edits is refused and leaves the kept batch as it was", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new[] { Replace("Many.cs", "=> 3", "=> 30") } });
+				var tooMany = await Edit(new { retry = Token(refused), edits = Enumerable.Range(0, 100).Select(_ => Replace("Many.cs", "=> 1", "=> 10")).ToArray() });
+				var written = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, pattern = "=> 2" } } });
+				
+				return Verdict((tooMany?["error"]?.GetValue<string>() ?? "").Contains("the most is 100")
+					&& Applied(written) && written?["edit_count"]?.GetValue<int>() == 1 && Read("Many.cs") == CodeOf("Many").Replace("=> 2", "=> 30"), tooMany, Read("Many.cs"));
+			}),
+			
 			// Where an insertion goes is said in one of three fields. The kept edit names a line
-			// that the file does not have; the retry gives an anchor instead. Merged field by field
+			// past the end of the file, which puts its text behind the class and is refused for the
+			// syntax error that makes; the retry gives an anchor instead. Merged field by field
 			// the edit had both and was refused for it, at this retry and at every later one.
 			new("retry batch: a new place for an insertion takes the place of the old one", async () =>
 			{
