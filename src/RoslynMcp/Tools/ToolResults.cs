@@ -1347,6 +1347,14 @@ internal sealed record MultiEditResult(
 	/// <summary>The added errors with no place in a file.</summary>
 	[JsonPropertyName("added_errors_general")]
 	public DiagnosticFinding[]? AddedErrorsGeneral { get; init; }
+	
+	/// <summary>
+	///     The token a batch that was not written is kept under (#652): the next call names it as
+	///     <c>retry</c> and sends only the edits that change. Before the lists, beside the message
+	///     that says how.
+	/// </summary>
+	[JsonPropertyName("retry_token"), JsonPropertyOrder(-1)]
+	public string? RetryToken { get; init; }
 }
 
 /// <summary>

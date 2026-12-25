@@ -92,23 +92,95 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		"On success, files[] lists each file with the line ranges that changed, in the file as it is now, and the backup token that restores it with roslyn_local_history. " +
 		"checkCompiles: true also compiles the batch before it is written, in a copy of the solution, and refuses one that adds compile errors, listed in added_errors as roslyn_get_diagnostics lists findings: also errors in files the batch does not touch, such as the callers of a signature it changes. For a change that must compile as a whole; leave it out for one half of a change. " +
 		"Supports dryRun=true: everything is resolved and checked, nothing is written; with checkCompiles it answers whether a change would compile. " +
+		"A batch that was not written answers retry_token: pass it as retry with only the edits that change, instead of sending the batch again. " +
 		"For a single edit, the tool of that kind is simpler; for a whole new file, roslyn_write_file."
 	)]
 	public async Task<object> MultiEdit(
-		[Description("The edits, at most 100. Each names an op, a filePath and that op's parameters; positions refer to the file as it is before the batch.")] MultiEditEntry[] edits,
 		CancellationToken cancellationToken,
+		[Description("The edits, at most 100. Each names an op, a filePath and that op's parameters; positions refer to the file as it is before the batch. With retry: only the edits that change.")] MultiEditEntry[]? edits = null,
+		[Description("The retry_token of a batch that was not written (refused, or a dry run): the batch the server kept is run again, with the entries of edits applied to it first. An entry with edit: N changes edit N of the kept batch, by the fields it gives; an entry without edit is added at the end. No edits at all runs the kept batch as it is, which writes a batch a dry run passed. Every edit is resolved again against the files as they are now. checkCompiles and allowSyntaxErrors stay on when the kept call had them, and a dry run that was refused stays a dry run until it passes; projectPath and maxSeconds are the kept call's unless given. A batch is kept for 30 minutes, and not across a restart of the server.")] string? retry = null,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Resolve and check every edit without writing. Returns what would change. Default: false.")] bool dryRun = false,
 		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false,
 		[Description("Compile the batch in a copy of the solution before writing, and write nothing when it adds compile errors, in the files of the batch or in any other. Errors the code already had do not count. Compiles the projects of the changed files and every project built on them, so the cost grows with what depends on the change. Default: false — only the syntax of each file is checked.")] bool checkCompiles = false,
-		[Description("With checkCompiles: the seconds the compile check may take, 600 at most. Past it nothing is written: a batch that was not compiled whole is refused, with the errors found so far or, with none, the projects that were not compiled. Default: 60.")] int maxSeconds = 60
+		[Description("With checkCompiles: the seconds the compile check may take, 600 at most. Past it nothing is written: a batch that was not compiled whole is refused, with the errors found so far or, with none, the projects that were not compiled. Default: 60.")] int? maxSeconds = null
 	)
 	{
-		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Op, edit?.FilePath, edit?.ProjectPath }), dryRun, allowSyntaxErrors, checkCompiles, maxSeconds });
+		using var scope = BeginTool("roslyn_multi_edit", $"{edits?.Length ?? 0} edit(s)", new { edits = edits?.Select(edit => new { edit?.Edit, edit?.Op, edit?.FilePath, edit?.ProjectPath }), retry, dryRun, allowSyntaxErrors, checkCompiles, maxSeconds });
+		
+		// A batch the server kept (#652): the edits of this call are changes to it, and what
+		// runs from here on is the batch they make, as if it had been sent whole.
+		// A blank one is none: kept under it, a batch would have a token no call can name.
+		retry = string.IsNullOrWhiteSpace(retry) ? null : retry.Trim();
+		
+		if(retry is not null) {
+			
+			if(KeptBatches.Find(retry) is not { } kept)
+				
+				return scope.Error(new ErrorResult("retry_expired",
+					$"No batch is kept under '{retry}': a batch is kept for {KeptBatches.Minutes} minutes, the last {KeptBatches.MaxBatches} of them, until it is written, and not across a restart of the server. Send the whole batch again, without retry."));
+			
+			if(KeptBatches.Merge(kept.Edits, edits ?? [], out var merged, out var changed, out var added) is { } mergeError)
+				
+				return scope.Error(mergeError);
+			
+			scope.Record($"retry of a kept batch of {kept.Edits.Length}: {changed} changed, {added} added");
+			
+			// The old batch stays as it was: this one cannot run, so it is not what the token names.
+			if(merged.Length > MaxEdits)
+				
+				return scope.Error(new ErrorResult($"{merged.Length} edits with the ones this call adds; the most is {MaxEdits}.",
+					"The kept batch is as it was, without the changes of this call. Send what is added as a batch of its own."));
+			
+			edits = merged;
+			
+			// A dry run that was refused was asked to write nothing, and its correction is no
+			// request to write: it stays a dry run until it passes, and the token of that writes.
+			// Writes as it passed, that is: with a change it is another batch, which nobody has
+			// seen the result of, and so a dry run again.
+			dryRun |= kept.StaysDry || (kept.PassedDry && changed + added > 0);
+			
+			// A check the kept call asked for is not lost by leaving it out of the retry: the
+			// batch would be written unchecked by a call that never said so.
+			checkCompiles     |= kept.CheckCompiles;
+			allowSyntaxErrors |= kept.AllowSyntaxErrors;
+			
+			if(string.IsNullOrWhiteSpace(projectPath))
+				projectPath = kept.ProjectPath;
+			
+			maxSeconds ??= kept.MaxSeconds;
+		}
+		else if(edits?.FirstOrDefault(edit => edit?.Edit is not null) is { } numbered)
+			
+			return scope.Error(new ErrorResult($"An entry of edits has edit: {numbered.Edit}, which names an edit of a kept batch, and the call has no retry.",
+				"Pass the retry_token of the batch as retry, or leave edit out of the entries of a new batch."));
 		
 		if(edits is null or { Length: 0 })
 			
 			return scope.Error(new ErrorResult("No edits given.", "Pass edits: an array of { op, filePath, ... } entries."));
+		
+		// What the call was, before a guard below turns projectPath into a resolved one.
+		var seconds = maxSeconds ?? DefaultCompileSeconds;
+		var asked   = new KeptBatches.Batch(edits, projectPath, checkCompiles, allowSyntaxErrors, seconds, dryRun, false);
+		
+		// A batch that is not written is kept, and its answer says how to send only what changes.
+		// Whatever the call was a retry of gives way to it: the token names the batch that ran
+		// last, never one from before a correction.
+		MultiEditResult Kept(MultiEditResult result, bool passed = false)
+		{
+			if(KeptBatches.Keep(retry, passed ? asked with { StaysDry = false, PassedDry = true } : asked) is not { } token)
+				
+				return result with { Message = result.Message + " The batch is too large to keep for a retry: send it again whole." };
+			
+			return result with {
+				
+				RetryToken = token,
+				Message    = result.Message + (passed
+					? $" To write it, call again with retry: '{token}' and no edits; with edits it is a dry run of the changed batch."
+					: $" The batch is kept: call again with retry: '{token}' and only the edits that change, each with edit: <its number> and the fields to change; an entry without edit is added to the batch."
+						+ (dryRun ? " It stays a dry run until it passes." : "")),
+			};
+		}
 		
 		if(edits.Length > MaxEdits)
 			
@@ -298,8 +370,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			// parsed, encoded or compiled yet, and the next answer may refuse it for that.
 			var rest  = edits.Length - failed;
 			
-			return scope.Failed($"{failed} of {edits.Length} edit(s) cannot be made", new MultiEditResult(false, edits.Length, unmade, null,
-				$"Nothing was written: {which}{(rest == 1 ? "; the other one is fine as given" : rest > 1 ? $"; the other {rest} are fine as given" : "")}. Correct {(failed == 1 ? "it" : "them")} and send the whole batch again: edits[] has {(failed == 1 ? "that edit" : "those edits")} only."));
+			return scope.Failed($"{failed} of {edits.Length} edit(s) cannot be made", Kept(new MultiEditResult(false, edits.Length, unmade, null,
+				$"Nothing was written: {which}{(rest == 1 ? "; the other one is fine as given" : rest > 1 ? $"; the other {rest} are fine as given" : "")}. edits[] has {(failed == 1 ? "that edit" : "those edits")} only.")));
 		}
 		
 		// The syntax check is on each file as the whole batch leaves it, which is what lets two
@@ -347,19 +419,19 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(unwritable.Count > 0)
 			
-			return scope.Failed("character not in the file's encoding", new MultiEditResult(false, edits.Length, null, [..unwritable],
+			return scope.Failed("character not in the file's encoding", Kept(new MultiEditResult(false, edits.Length, null, [..unwritable],
 				$"Nothing was written: {unwritable.Count} file(s) cannot hold a character the batch writes, named in files[].")
 			{
 				Hint = "Write the character another way (an escape in a string literal, an entity in markup), or save the file as UTF-8 first; the edit tools keep a file in the code page it is in.",
-			});
+			}));
 		
 		if(broken.Count > 0)
 			
-			return scope.Failed("would add syntax errors", new MultiEditResult(false, edits.Length, null, [..broken],
+			return scope.Failed("would add syntax errors", Kept(new MultiEditResult(false, edits.Length, null, [..broken],
 				$"Nothing was written: the batch would add syntax errors to {broken.Count} file(s), named in files[]. The line numbers there are those of the file as the batch would leave it.")
 			{
 				Hint = "Correct the edits of those files. When the batch is one half of a change that a later one completes, pass allowSyntaxErrors: true.",
-			});
+			}));
 		
 		// The last check, and before the dry run's answer, which is then the answer to "would this
 		// compile" (#630). After the syntax check: a file that does not parse has errors enough.
@@ -367,7 +439,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(checkCompiles) {
 			
-			var check = await CheckCompilesAsync(files.Values, cautions, maxSeconds, cancellationToken);
+			var check = await CheckCompilesAsync(files.Values, cautions, seconds, cancellationToken);
 			
 			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added" + (check.Left.Length > 0 ? $", {check.Left.Length} project(s) left at the limit" : "")
 				+ (check.FromLoad > 0 ? $", {check.FromLoad} error(s) set aside as the load's" : ""));
@@ -377,7 +449,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				// More than these is one mistake many times over: a removed member with its uses.
 				var listed = check.Added.AsSpan(0, Math.Min(check.Added.Length, MaxAddedErrors)).ToArray();
 				
-				return scope.Failed("would add compile errors", new MultiEditResult(false, edits.Length, null, null,
+				return scope.Failed("would add compile errors", Kept(new MultiEditResult(false, edits.Length, null, null,
 					$"Nothing was written: the batch would add {check.Added.Length} compile error(s)"
 					+ (listed.Length < check.Added.Length ? $", the first {listed.Length} of them" : "")
 					+ " listed in added_errors. The line numbers there are those of the files as the batch would leave them.")
@@ -385,9 +457,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					AddedErrorCount    = check.Added.Length,
 					AddedErrors        = DiagnosticPlace.Group(listed) is { Length: > 0 } grouped ? grouped : null,
 					AddedErrorsGeneral = DiagnosticPlace.General(listed),
-					Hint               = "Correct the edits, or add the edits that complete the change (the callers of a changed signature) to the batch. Without checkCompiles the batch is written as it is.",
+					Hint               = "Correct the edits, or add the edits that complete the change (the callers of a changed signature) to the batch. Without checkCompiles the batch is written as it is; a retry keeps the check.",
 					Caution            = cautions.Count > 0 ? string.Join(" ", cautions) : null,
-				});
+				}));
 			}
 			
 			// No errors in half the projects is no verdict, and whoever asked for the check did not
@@ -400,14 +472,14 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				var total = check.Projects + check.Left.Length;
 				var names = string.Join(", ", check.Left.Take(byName)) + (check.Left.Length > byName ? $" and {check.Left.Length - byName} more" : "");
 				
-				return scope.Failed("compile check not finished", new MultiEditResult(false, edits.Length, null, null,
+				return scope.Failed("compile check not finished", Kept(new MultiEditResult(false, edits.Length, null, null,
 					$"Nothing was written: the compile check stopped at its limit of {check.LimitSeconds} s with {check.Left.Length} of {total} project(s) not compiled ({names}), so whether the batch compiles is not known."
 					+ (check.Uncompared is { } uncompared ? $" {uncompared}." : ""))
 				{
-					Hint    = (check.LimitSeconds < MaxCompileSeconds ? $"Raise maxSeconds ({MaxCompileSeconds} at most). Or send" : "Send")
-						+ " the batch without checkCompiles, which writes it as it is, and check with roslyn_get_diagnostics.",
+					Hint    = (check.LimitSeconds < MaxCompileSeconds ? $"Raise maxSeconds ({MaxCompileSeconds} at most), which a retry may give with no edits. Or send" : "Send")
+						+ " the batch without checkCompiles and without retry, which writes it as it is, and check with roslyn_get_diagnostics.",
 					Caution = cautions.Count > 0 ? string.Join(" ", cautions) : null,
-				});
+				}));
 			}
 			
 			// Not beside errors that were set aside either: they may be the code's.
@@ -432,8 +504,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(dryRun)
 			
-			return scope.Outcome("dry run", new MultiEditResult(false, edits.Length, named, [..files.Values.Select(file => new MultiEditFile(file.Relative, ChangedLines(file)))],
-				$"Dry run: {edits.Length} edit(s) in {files.Count} file(s) would be made.") { Caution = caution, CompileCheck = compiled });
+			return scope.Outcome("dry run", Kept(new MultiEditResult(false, edits.Length, named, [..files.Values.Select(file => new MultiEditFile(file.Relative, ChangedLines(file)))],
+				$"Dry run: {edits.Length} edit(s) in {files.Count} file(s) would be made.") { Caution = caution, CompileCheck = compiled }, passed: true));
 		
 		// Every backup before the first write: a batch whose backups cannot all be saved has
 		// changed nothing.
@@ -441,12 +513,18 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			var (token, backupError) = await SaveBackupsAsync(backups, file.FullPath, file.ProjectPath, "roslyn_multi_edit", FileWriter.Encode(file.NewContent, file.Encoding));
 			
+			// Nothing was written, so the batch is one to send again, as it is now.
 			if(backupError is not null)
 				
-				return scope.Error(backupError);
+				return scope.Error(KeptBatches.Keep(retry, asked) is { } again
+					? backupError with { Hint = $"{backupError.Hint} Nothing was written, and the batch is kept: call again with retry: '{again}' and no edits.".TrimStart() }
+					: backupError with { Hint = $"{backupError.Hint} Nothing was written. The batch is too large to keep for a retry: send it again whole.".TrimStart() });
 			
 			file.BackupToken = token;
 		}
+		
+		// From here on the batch is being written, and is no longer one to correct.
+		KeptBatches.Forget(retry);
 		
 		var written = new List<MultiEditFile>(files.Count);
 		string? writeError = null;
@@ -495,6 +573,209 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	const int MaxAddedErrors = 50;
 	
 	const int MaxCompileSeconds = 600;
+	
+	// The default of maxSeconds, for a call that gives none and retries none.
+	const int DefaultCompileSeconds = 60;
+	
+	/// <summary>
+	///     The batches that were not written, kept so that the next call sends only what changes
+	///     (#652): a batch of sixty edits refused for one wrong name was sent again whole, twenty
+	///     kilobytes to change a word, and a retyped edit can pick up a mistake the first sending
+	///     did not have. What is kept is the call, never what it resolved to: a retry puts the batch
+	///     together and runs it from the start, against the files as they are then.
+	///     <para>
+	///         In memory only, bounded by age, number and size, and never in the log: the edits are
+	///         the user's source text.
+	///     </para>
+	/// </summary>
+	static class KeptBatches
+	{
+		internal const int Minutes    = 30;
+		internal const int MaxBatches = 8;
+		
+		// Characters over all kept batches: about 4 MB of text.
+		const long MaxChars = 2_000_000;
+		
+		// StaysDry: the call was a dry run and has not passed yet. PassedDry: it was one and
+		// passed, so that the batch as it is may be written, and no other.
+		internal sealed record Batch(MultiEditEntry[] Edits, string? ProjectPath, bool CheckCompiles, bool AllowSyntaxErrors, int MaxSeconds, bool StaysDry, bool PassedDry);
+		
+		static readonly Lock gate = new();
+		static readonly Dictionary<string, (Batch Batch, long Chars, long At, long Order)> kept = new(StringComparer.Ordinal);
+		
+		// Which was kept first is counted, not timed: the clock stands still for 16 ms at a time
+		// on Windows, and of two batches kept in one tick the newer could give way.
+		static long order;
+		
+		internal static Batch? Find(string token)
+		{
+			lock(gate) {
+				
+				Prune();
+				
+				return kept.TryGetValue(token, out var entry) ? entry.Batch : null;
+			}
+		}
+		
+		internal static void Forget(string? token)
+		{
+			if(token is null)
+				return;
+			
+			lock(gate)
+				kept.Remove(token);
+		}
+		
+		/// <summary>
+		///     Keeps a batch, under the token it was retried by when there is one, and answers the
+		///     token; null for a batch too large to keep, which is then sent again whole as before.
+		/// </summary>
+		internal static string? Keep(string? token, Batch batch)
+		{
+			var chars = batch.Edits.Sum(SizeOf);
+			
+			lock(gate) {
+				
+				if(token is not null)
+					kept.Remove(token);
+				
+				if(chars > MaxChars)
+					
+					return null;
+				
+				Prune();
+				
+				// The oldest give way, to the number and to the size.
+				while(kept.Count >= MaxBatches || kept.Values.Sum(entry => entry.Chars) + chars > MaxChars)
+					kept.Remove(kept.MinBy(entry => entry.Value.Order).Key);
+				
+				token ??= NewToken();
+				
+				kept[token] = (batch, chars, Environment.TickCount64, ++order);
+				
+				return token;
+			}
+		}
+		
+		static void Prune()
+		{
+			var oldest = Environment.TickCount64 - Minutes * 60_000L;
+			
+			foreach(var token in kept.Where(entry => entry.Value.At < oldest).Select(entry => entry.Key).ToArray())
+				kept.Remove(token);
+		}
+		
+		// Short, since an agent types it back; unique among the few that are kept.
+		static string NewToken()
+		{
+			while(true) {
+				
+				var token = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3));
+				
+				if(!kept.ContainsKey(token))
+					
+					return token;
+			}
+		}
+		
+		static long SizeOf(MultiEditEntry? edit) => edit is null ? 0 : 64L
+			+ (edit.Op?.Length ?? 0) + (edit.FilePath?.Length ?? 0) + (edit.ProjectPath?.Length ?? 0) + (edit.Pattern?.Length ?? 0)
+			+ (edit.Replacement?.Length ?? 0) + (edit.Mode?.Length ?? 0) + (edit.InMember?.Length ?? 0) + (edit.Text?.Length ?? 0)
+			+ (edit.InsertAfter?.Length ?? 0) + (edit.InsertBefore?.Length ?? 0) + (edit.NodeKind?.Length ?? 0) + (edit.TextPattern?.Length ?? 0)
+		;
+		
+		/// <summary>
+		///     The kept batch with a retry's entries applied: one with <c>edit: N</c> changes edit N,
+		///     one without is added at the end. The numbers of the kept edits stay as they are, since
+		///     they are what the answers named them by.
+		/// </summary>
+		internal static ErrorResult? Merge(MultiEditEntry[] kept, MultiEditEntry[] changes, out MultiEditEntry[] merged, out int changed, out int added)
+		{
+			var result = new List<MultiEditEntry>(kept);
+			var seen   = new HashSet<int>();
+			
+			(merged, changed, added) = (kept, 0, 0);
+			
+			foreach(var change in changes) {
+				
+				if(change?.Edit is not { } number) {
+					
+					if(change is not null) {
+						
+						result.Add(change);
+						added++;
+					}
+					
+					continue;
+				}
+				
+				if(number < 1 || number > kept.Length)
+					
+					return new ErrorResult($"edit: {number} names no edit of the kept batch, which has {kept.Length}.",
+						"An entry with edit changes that edit of the batch; leave edit out of an entry that is to be added. The batch is still kept.");
+				
+				if(!seen.Add(number))
+					
+					return new ErrorResult($"Two entries have edit: {number}.", "Give the changes to one edit in one entry. The batch is still kept.");
+				
+				result[number - 1] = Changed(kept[number - 1], change);
+				changed++;
+			}
+			
+			merged = [..result];
+			
+			return null;
+		}
+		
+		// An entry that names another op is the edit anew. Any other gives the fields to change,
+		// and a field it leaves out stays as it was. The op of the edit itself, repeated, is such
+		// an entry too: agents write it out of habit, and taken as a new edit it lost every field
+		// that was not sent again.
+		static MultiEditEntry Changed(MultiEditEntry? was, MultiEditEntry change)
+		{
+			// Another op only where both are ops: an edit refused for a missing or misspelled op is
+			// corrected by the op alone, and a misspelled one in the correction must not cost the
+			// edit its fields.
+			if(was is null || (NormalizeOp(change.Op) is { } now && NormalizeOp(was.Op) is { } before && now != before))
+				
+				return Without(change);
+			
+			// Where to insert is one thing said in one of three fields: a new one takes the place
+			// of the old, or the edit would have two and be refused for it, for good.
+			var moved = change.AtLine is not null || change.InsertAfter is not null || change.InsertBefore is not null;
+			
+			return new() {
+				
+				Op            = string.IsNullOrWhiteSpace(change.Op) ? was.Op : change.Op,
+				FilePath      = string.IsNullOrWhiteSpace(change.FilePath) ? was.FilePath : change.FilePath,
+				ProjectPath   = change.ProjectPath   ?? was.ProjectPath,
+				Pattern       = change.Pattern       ?? was.Pattern,
+				Replacement   = change.Replacement   ?? was.Replacement,
+				Mode          = change.Mode          ?? was.Mode,
+				CaseSensitive = change.CaseSensitive ?? was.CaseSensitive,
+				InMember      = change.InMember      ?? was.InMember,
+				ReplaceAll    = change.ReplaceAll    ?? was.ReplaceAll,
+				Text          = change.Text          ?? was.Text,
+				AtLine        = moved ? change.AtLine       : was.AtLine,
+				InsertAfter   = moved ? change.InsertAfter  : was.InsertAfter,
+				InsertBefore  = moved ? change.InsertBefore : was.InsertBefore,
+				NodeKind      = change.NodeKind      ?? was.NodeKind,
+				TextPattern   = change.TextPattern   ?? was.TextPattern,
+				Line          = change.Line          ?? was.Line,
+				Column        = change.Column        ?? was.Column,
+				Force         = change.Force         ?? was.Force,
+			};
+		}
+		
+		// The number is the retry's, not the edit's: kept with it, the batch could not be retried
+		// a second time without naming every edit a change.
+		static MultiEditEntry Without(MultiEditEntry change)
+		{
+			change.Edit = null;
+			
+			return change;
+		}
+	}
 	
 	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, string[] Left, long ElapsedMs, int LimitSeconds, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles);
 	
@@ -698,7 +979,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		// Never as a dry run: the cores word their answers for it, and a batch's dry run must
 		// refuse what its write refuses.
-		return ReplaceInFileTool.Plan(file.Relative, file.Content, file.Tree, file.Text, regex, matchMode, edit.Replacement, true, string.IsNullOrWhiteSpace(edit.InMember) ? null : edit.InMember, edit.ReplaceAll, false, null);
+		return ReplaceInFileTool.Plan(file.Relative, file.Content, file.Tree, file.Text, regex, matchMode, edit.Replacement, true, string.IsNullOrWhiteSpace(edit.InMember) ? null : edit.InMember, edit.ReplaceAll ?? false, false, null);
 	}
 	
 	static EditPlan PlanInsert(MultiEditEntry edit, BatchFile file)
@@ -717,11 +998,13 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			return Refused($"Unknown node kind: {edit.NodeKind}.", "Examples: MethodDeclaration, ConstructorDeclaration, FieldDeclaration, IdentifierName.");
 		
-		if(edit.Line < 0 || edit.Column < 0 || (edit.Column > 0 && edit.Line == 0))
-			
-			return Refused($"Line {edit.Line}, column {edit.Column} is not a valid position.", "Both are 1-based, and column requires line.");
+		var (line, column) = (edit.Line ?? 0, edit.Column ?? 0);
 		
-		return ReplaceInCodeTool.Plan(file.Tree.GetRoot(), file.Text, file.FullPath, kind, edit.TextPattern, edit.Replacement ?? "", false, edit.Force, false, true, edit.Line, edit.Column, validateFile: false);
+		if(line < 0 || column < 0 || (column > 0 && line == 0))
+			
+			return Refused($"Line {line}, column {column} is not a valid position.", "Both are 1-based, and column requires line.");
+		
+		return ReplaceInCodeTool.Plan(file.Tree.GetRoot(), file.Text, file.FullPath, kind, edit.TextPattern, edit.Replacement ?? "", false, edit.Force ?? false, false, true, line, column, validateFile: false);
 	}
 	
 	static int LineOf(string content, int position)
@@ -778,6 +1061,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 /// </summary>
 internal sealed class MultiEditEntry
 {
+	[Description("Only with retry: the 1-based number of the edit of the kept batch that this entry changes. The fields given replace that edit's and a field left out stays; a new atLine, insertAfter or insertBefore takes the place of the old one. An entry that names another op than the edit has replaces the edit whole. Without edit, the entry is added to the batch.")]
+	public int? Edit { get; set; }
+	
 	[Description("The kind of edit: 'roslyn_replace_in_file' (pattern, replacement; optional mode, caseSensitive, inMember, replaceAll), 'roslyn_insert_lines' (text, and one of atLine, insertAfter, insertBefore) or 'roslyn_replace_in_code' (nodeKind; optional textPattern, replacement, line, column, force). Each takes the parameters of the tool of that name.")]
 	public string Op { get; set; } = "";
 	
@@ -803,7 +1089,7 @@ internal sealed class MultiEditEntry
 	public string? InMember { get; set; }
 	
 	[Description("roslyn_replace_in_file: replace every match of a literal pattern. Default: false.")]
-	public bool ReplaceAll { get; set; }
+	public bool? ReplaceAll { get; set; }
 	
 	[Description("roslyn_insert_lines: the text to insert; may hold several lines.")]
 	public string? Text { get; set; }
@@ -824,11 +1110,11 @@ internal sealed class MultiEditEntry
 	public string? TextPattern { get; set; }
 	
 	[Description("roslyn_replace_in_code: the 1-based line the node starts on, in the file as it is before the batch. Default: 0 — any line.")]
-	public int Line { get; set; }
+	public int? Line { get; set; }
 	
 	[Description("roslyn_replace_in_code: the 1-based column the node starts at. Requires line. Default: 0 — any column.")]
-	public int Column { get; set; }
+	public int? Column { get; set; }
 	
 	[Description("roslyn_replace_in_code: replace every matching node. Default: false.")]
-	public bool Force { get; set; }
+	public bool? Force { get; set; }
 }

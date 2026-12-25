@@ -156,7 +156,7 @@ static class MultiEditTests
 				return Verdict(answer?["applied"]?.GetValue<bool>() == false
 					&& Ok(answer) is [false, false]
 					// Every edit of the batch: the message names both and has no word of others (#643).
-					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edits 1, 2 of 2 cannot be made. Correct them", StringComparison.Ordinal)
+					&& (answer?["message"]?.GetValue<string>() ?? "").StartsWith("Nothing was written: edits 1, 2 of 2 cannot be made. edits[] has those edits only.", StringComparison.Ordinal)
 					&& (answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "").Contains("same text as edit 2")
 					&& Read("overlap_A.cs") == CodeOf("overlap"), answer, Read("overlap_A.cs"));
 			}),
