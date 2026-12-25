@@ -31,15 +31,17 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		"In a session whose root holds several solutions the search covers the solution the call lands in; allSolutions: true goes on " +
 		"in the other solutions that hold the symbol's project and answers once for all (solutions[] says what was done with each). " +
 		"Results are paged; pass page_token from a previous response to get subsequent pages. " +
+		"Several names can be asked in one call (symbolName 'A|B|C'): the answer is then symbols[], one entry per name with its total_callers " +
+		"and its first take calling lines, or its own error, and one unknown name does not fail the others; a name asked alone pages. " +
 		"Pass filePath+line (and optional column) to resolve the callee at an exact source position instead of " +
 		"by name — the precise way to target one specific overload. " +
 		"Pair with roslyn_get_call_graph to also trace what the callee itself depends on.")]
 	public async Task<object> FindCallers(
-		[Description("Symbol name to find callers of, e.g. 'GetCompilation', 'ProcessOrder'.")] string symbolName,
+		[Description("Symbol name to find callers of, e.g. 'GetCompilation', 'ProcessOrder'." + SeveralNamesDescription)] string symbolName,
 		CancellationToken cancellationToken,
 		IProgress<ProgressNotificationValue> progress,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
-		[Description("Optional containing type to disambiguate when multiple types share a method name, e.g. 'WorkspaceManager'.")] string? containingType = null,
+		[Description("Optional containing type to disambiguate when multiple types share a method name, e.g. 'WorkspaceManager'. Applies to every name of a list.")] string? containingType = null,
 		[Description("When true (default), returns only direct callers. Set false to include indirect calls through the interface or base member the method implements or overrides.")] bool isDirect = true,
 		[Description("Number of calling lines to skip. Default: 0.")] int skip = 0,
 		[Description("Maximum number of calling lines to return. Default: 50, max: 200.")] int take = 50,
@@ -52,9 +54,6 @@ internal sealed class FindCallersTool : RoslynMcpTool
 	{
 		using var scope = BeginTool("roslyn_find_callers", symbolName, new { projectPath, containingType, isDirect, skip, take, filePath, line, column, allSolutions, maxSeconds });
 		
-		if(CallLanding.Current is { } landing)
-			landing.AllSolutions = allSolutions;
-		
 		if(!TryStripChatSymbolRef(ref symbolName, out var refError) || !TryStripChatSymbolRefOptional(ref containingType, out refError))
 			
 			return scope.Error(refError!);
@@ -62,6 +61,73 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		if(scope.TryServeCachedPage<SourcePlace>(page_token, ref skip, ref take, 50, 200, out var cached))
 			
 			return scope.Outcome("cached page", cached);
+		
+		// A position names one symbol, whatever the name argument holds. Otherwise the argument is a
+		// name or a list of names (#649), and a list that comes to one name ('Greet|') is that name.
+		var names = line > 0 ? [] : SplitSymbolNames(symbolName);
+		
+		if(names is [var only])
+			symbolName = only;
+		
+		// One name, or a position: a list of names is one lookup each, and stays in one solution.
+		var askedAcross = allSolutions;
+		
+		allSolutions &= names.Length <= 1;
+		
+		if(CallLanding.Current is { } landing)
+			landing.AllSolutions = allSolutions;
+		
+		// Several names: each is one lookup, with its own project and its own answer, as
+		// roslyn_find_references answers a list.
+		if(names.Length > 1) {
+			
+			// Each name is a search of the whole solution.
+			if(names.Length > ReadFileTool.MaxPlaces)
+				
+				return scope.Error(new ErrorResult($"{names.Length} names in one call; the most is {ReadFileTool.MaxPlaces}.", "Ask for the rest in another call."));
+			
+			var entries = new List<NamedCallers>(names.Length);
+			var found   = 0;
+			var most    = take <= 0 ? 50 : Math.Min(take, 200);
+			
+			foreach(var name in names) {
+				
+				var (callers, project, failed, failure) = await CallersOfAsync(name, containingType, projectPath, filePath, isDirect, cancellationToken);
+				
+				if(callers is null) {
+					
+					// The entry's detail counts the names found; which one failed, and why, is this.
+					scope.Record($"{name}: {failure}");
+					entries.Add(new(name) { Failed = failed });
+					
+					continue;
+				}
+				
+				// Not paged: the caution goes on the call (a list of names in one workspace says it once).
+				NoteIncompleteLoad(project!);
+				
+				found++;
+				entries.Add(new(name) {
+					
+					TotalCallers = callers.Length,
+					Callers      = SourcePlace.Group(callers.Length > most ? callers[..most] : callers, sayDeclares: false),
+					HasMore      = callers.Length > most ? true : null,
+				});
+			}
+			
+			var answer = new SymbolsCallersResult([..entries], found, names.Length - found) {
+				
+				// A cursor's position arrives as skip too, so this covers a page token sent with a list.
+				Hint = skip > 0 ? "skip and page_token do not apply to a list of names: each name's first calling lines are listed. Ask one name alone to page through its callers." : null,
+				
+				// Said, since the note at a solution's edge may ask for the very argument that was given.
+				Caution = askedAcross ? AllSolutionsNotForList : null,
+			};
+			
+			return found > 0
+				? scope.Outcome($"{found}/{names.Length} name(s) found, {entries.Sum(entry => entry.TotalCallers ?? 0)} calling line(s)", answer)
+				: scope.Failed($"none of {names.Length} name(s) found", answer);
+		}
 		
 		var (resolvedProject, projectError) = await ResolveSymbolProjectArgAsync(projectPath, symbolName, containingType, SymbolSought.All, filePath, cancellationToken);
 		
@@ -186,6 +252,49 @@ internal sealed class FindCallersTool : RoslynMcpTool
 		scope.Record(SourcePlace.GroupingNote(result.Items, "calling line(s)"));
 		
 		return scope.Outcome($"{result.Items.Length}/{result.Total} calling line(s)", shape(result));
+	}
+	
+	/// <summary>
+	///     The calling lines of one name of a list (#649), found as a call for the name alone finds
+	///     them: the project that declares the name, every symbol of that name in it. Or the error
+	///     such a call fails with, and the reason for the log.
+	/// </summary>
+	async Task<(SourcePlace[]? Callers, string? Project, object? Failed, string? Failure)> CallersOfAsync(string symbolName, string? containingType, string? projectPath, string? filePath, bool isDirect, CancellationToken cancellationToken)
+	{
+		var (resolvedProject, projectError) = await ResolveSymbolProjectArgAsync(projectPath, symbolName, containingType, SymbolSought.All, filePath, cancellationToken);
+		
+		if(projectError is not null)
+			
+			return (null, null, projectError, projectError.Error ?? "project not resolved");
+		
+		projectPath = resolvedProject;
+		
+		NoteSolutionEdge(projectPath);
+		
+		if(!TryGetCompilation(projectPath, out var compilation, out var error))
+			
+			return (null, null, error, error.Error ?? "compilation not available");
+		
+		if(!TryResolveSolution(projectPath, out var solution, out var solutionError))
+			
+			return (null, null, solutionError, solutionError.Error ?? "solution not resolved");
+		
+		if(!TryResolveRoot(projectPath, out var rootPath, out var rootError))
+			
+			return (null, null, rootError, rootError.Error ?? "root not resolved");
+		
+		// In source, or failing that in a referenced assembly (#602).
+		var (symbols, ambiguous) = FindEverySymbol(compilation, symbolName, containingType);
+		
+		if(ambiguous is not null)
+			
+			return (null, null, ambiguous, "ambiguous symbol");
+		
+		if(symbols.Length == 0)
+			
+			return (null, null, SymbolNotFoundError(symbolName, projectPath), "symbol not found");
+		
+		return (await CallersAsync(symbols, solution, isDirect, ReportRootFor(false, rootPath), cancellationToken), projectPath, null, null);
 	}
 	
 	/// <summary>Every line that calls one of the symbols in a solution, as places sorted by file and line.</summary>

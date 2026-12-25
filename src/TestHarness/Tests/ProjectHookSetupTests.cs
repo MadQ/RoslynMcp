@@ -366,7 +366,7 @@ static class ProjectHookSetupTests
 		// under an unchanged revision is the file two versions would rewrite in turn.
 		tests.Add(Case("the skill's revision goes with its text", () => {
 			
-			const string pair = "r3 465f6d44d7d06fd3";
+			const string pair = "r4 f719a3b624387879";
 			
 			var current = (string) ServerAssembly.Load(ctx).GetType("RoslynMcp.AgentSkill", throwOnError: true)!
 				.GetProperty("Text", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;

@@ -363,8 +363,9 @@ internal abstract partial class RoslynMcpTool
 		///     source. A client may join text blocks with nothing between them (Claude Code does), so
 		///     every block ends with a newline and each header states the line range that follows. The
 		///     boundaries stay readable without the block structure, and no file content can forge one.
+		///     A part without source is its header alone: one of several places that could not be read (#649).
 		/// </summary>
-		public ContentBlock[] Outcome(string detail, ToolResult header, IReadOnlyList<(object? Header, string Source)> parts)
+		public ContentBlock[] Outcome(string detail, ToolResult header, IReadOnlyList<(object? Header, string? Source)> parts)
 		{
 			// Not the generic terminal: that one would serialize the header a second time for a peek and a
 			// token estimate that are replaced below.
@@ -379,7 +380,8 @@ internal abstract partial class RoslynMcpTool
 				
 				// Appended unconditionally: source whose last line is empty already ends in a newline,
 				// and treating that as the terminator would drop the line.
-				texts.Add(source + "\n");
+				if(source is not null)
+					texts.Add(source + "\n");
 			}
 			
 			var length = 0;
@@ -421,6 +423,20 @@ internal abstract partial class RoslynMcpTool
 			"  • Building       → roslyn_build_project (never dotnet build in terminal)\n" +
 			"To add automatic per-agent hooks, suggest the user run: " + RoslynMcp.Cli.ToolCommand.Name + " setup-project"
 		;
+		
+		/// <summary>
+		///     The source terminal for a call that asked for several places and read none (#649): the
+		///     answer has the shape it has when some were read, each place with its own error, and the
+		///     log entry is a failure.
+		/// </summary>
+		public ContentBlock[] Failed(string reason, ToolResult header, IReadOnlyList<(object? Header, string? Source)> parts)
+		{
+			var blocks = Outcome(reason, header, parts);
+			
+			failed = true;
+			
+			return blocks;
+		}
 		
 		/// <summary>Marks the invocation as failed with a reason appended to the log line on dispose.</summary>
 		public void Failed(string reason) { failed = true; completed = true; detail = reason; }

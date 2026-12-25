@@ -74,6 +74,8 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 			symbolName = only;
 		
 		// One name, or a position: a list of names is one lookup each, and stays in one solution.
+		var askedAcross = allSolutions;
+		
 		allSolutions &= names.Length <= 1;
 		
 		if(CallLanding.Current is { } landing)
@@ -82,8 +84,13 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		// Several names: each is one lookup, with its own project and its own answer.
 		if(names.Length > 1) {
 			
+			// Not bounded as the caller search's list is (#649): a list has been taken here since
+			// #459, and a call that worked would be refused.
 			var entries = new List<NamedReferences>(names.Length);
 			var found   = 0;
+			
+			// As a single name's page reads it: a take below zero used to end the call with an exception.
+			take = take <= 0 ? 50 : Math.Min(take, 200);
 			
 			foreach(var name in names) {
 				
@@ -116,6 +123,9 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 				
 				// A cursor's position arrives as skip too, so this covers a page token sent with a list.
 				Hint = skip > 0 ? "skip and page_token do not apply to a list of names: each name's first references are listed. Ask one name alone to page through its references." : null,
+				
+				// Said, since the note at a solution's edge may ask for the very argument that was given.
+				Caution = askedAcross ? AllSolutionsNotForList : null,
 			};
 			
 			return found > 0

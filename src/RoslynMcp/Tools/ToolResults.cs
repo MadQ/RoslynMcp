@@ -101,6 +101,36 @@ internal sealed record DeclaredAt(
 }
 
 /// <summary>
+///     The answer of <c>roslyn_find_callers</c> to several names (#649): one entry per name, in the
+///     order asked, as <c>roslyn_find_references</c> answers a list.
+/// </summary>
+internal sealed record SymbolsCallersResult(
+	[property: JsonPropertyName("symbols")] NamedCallers[] Symbols,
+	[property: JsonPropertyName("found")]   int            Found,
+	[property: JsonPropertyName("failed")]  int            Failed
+) : ToolResult;
+
+/// <summary>
+///     One name of a list: how many lines call it and the first of them, or the error a single-name
+///     call would have failed with. <see cref="HasMore"/> is set when there are more calling lines
+///     than were listed: the name asked alone pages them.
+/// </summary>
+internal sealed record NamedCallers([property: JsonPropertyName("name")] string Name)
+{
+	[JsonPropertyName("total_callers")]
+	public int? TotalCallers { get; init; }
+	
+	[JsonPropertyName("callers")]
+	public SearchFileGroup[]? Callers { get; init; }
+	
+	[JsonPropertyName("has_more")]
+	public bool? HasMore { get; init; }
+	
+	[JsonPropertyName("failed")]
+	public object? Failed { get; init; }
+}
+
+/// <summary>
 ///     The answer of <c>roslyn_find_references</c> to several names (#459): one entry per name, in
 ///     the order asked.
 /// </summary>
@@ -360,6 +390,40 @@ internal sealed record ReadFileResult(
 	[property: JsonPropertyName("total_lines")] int    TotalLines,
 	[property: JsonPropertyName("start_line")]  int    StartLine,
 	[property: JsonPropertyName("end_line")]    int    EndLine
+) : ToolResult;
+
+/// <summary>
+///     The first line of a <c>roslyn_read_file</c> answer to several ranges (#649): how many were
+///     asked for, read, failed, and left unread because the call's lines were used up. Each range
+///     follows with its own header, in the order asked.
+/// </summary>
+internal sealed record ReadRangesResult(
+	[property: JsonPropertyName("ranges")]   int  Ranges,
+	[property: JsonPropertyName("read")]     int  Read,
+	[property: JsonPropertyName("failed")]   int  Failed,
+	[property: JsonPropertyName("not_read")] int? NotRead
+) : ToolResult;
+
+/// <summary>
+///     The header of one place, of several asked for in one call, that has no source (#649): the
+///     error a call for it alone fails with, or why it was left unread. <see cref="Range"/> is its
+///     1-based position in the call, <see cref="Name"/> the symbol name asked for.
+/// </summary>
+internal sealed record PlaceNotRead(
+	[property: JsonPropertyName("range")]    int?    Range,
+	[property: JsonPropertyName("name")]     string? Name,
+	[property: JsonPropertyName("file")]     string? File,
+	[property: JsonPropertyName("lines")]    string? Lines,
+	[property: JsonPropertyName("failed")]   object? Failed,
+	[property: JsonPropertyName("not_read")] string? NotRead
+);
+
+/// <summary>The first line of a <c>roslyn_get_member_body</c> answer to several names (#649).</summary>
+internal sealed record MemberBodiesResult(
+	[property: JsonPropertyName("symbols")]  int  Symbols,
+	[property: JsonPropertyName("found")]    int  Found,
+	[property: JsonPropertyName("failed")]   int  Failed,
+	[property: JsonPropertyName("not_read")] int? NotRead
 ) : ToolResult;
 
 internal sealed record LineCountResult(

@@ -41,6 +41,7 @@ static class HarnessGroups
 		Group("Symbol Info",                               g => SymbolInfoTests.Build(g.Ctx)),
 		Group("Answer Fixes",                              g => AnswerFixTests.Build(g.Ctx)),
 		Group("Catch Up Before Compiling",                 g => CatchUpTests.Build(g.Ctx)),
+		Group("Read Several Places",                       g => ReadSeveralTests.Build(g.Ctx)),
 		Group("Annotate Source",                           g => AnnotateSourceTests.Build(g.Ctx)),
 		Group("Code Generation Tools",                     g => CodeGenerationTests.Build(g.Ctx)),
 		Group("File Content Tools",                        g => FileContentTests.Build(g.Ctx)),

@@ -230,6 +230,9 @@ static partial class HookCommand
 			// calls take them against the workspace root: after one, the hints go without calls.
 			var moved = false;
 			
+			// The reads a call can stand for, each with the hint it got: two or more are one call (#649).
+			var reads = new List<(string Hint, Stage Stage, (string File, int? Start, int? End) Place)>();
+			
 			foreach(var pipeline in Split(command, powerShell)) {
 				
 				Stage? best = null;
@@ -291,12 +294,37 @@ static partial class HookCommand
 				
 				if(best is not null) {
 					
-					Add(FileHint(best, withCall: !moved));
+					var hint = FileHint(best, withCall: !moved);
+					
+					Add(hint);
 					csharp |= best.Kinds.HasFlag(Kinds.CSharp);
+					
+					if(!moved && best.Family == Family.Read && ReadPlace(best) is { } place && !reads.Exists(read => read.Place == place))
+						reads.Add((hint, best, place));
 				}
 				
 				if(pipeline[0].Count > 0 && ProgramName(pipeline[0][0]).ToLowerInvariant() is "cd" or "pushd" or "popd" or "chdir" or "set-location" or "sl" or "push-location" or "pop-location")
 					moved = true;
+			}
+			
+			// Several reads are answered with the one call that makes them, in the place of the
+			// first: a call per command would say that the tools take a call per place. Also the
+			// reads past the three hints a command gets.
+			if(reads.Count > 1) {
+				
+				var at = hints.IndexOf(reads[0].Hint);
+				
+				foreach(var read in reads)
+					hints.Remove(read.Hint);
+				
+				// Worded for C# when any of the files is: the first read may be a project file.
+				var named = reads.Find(read => read.Stage.Kinds.HasFlag(Kinds.CSharp)).Stage ?? reads[0].Stage;
+				var one   = FileHint(named, withCall: false) + " For these commands, one call: " + RangesCall(reads.Take(20).Select(read => read.Place)) + ".";
+				
+				if(at >= 0)
+					hints.Insert(Math.Min(at, hints.Count), one);
+				else if(hints.Count < 3)
+					hints.Add(one);
 			}
 			
 			if(hints.Count == 0)
@@ -527,6 +555,48 @@ static partial class HookCommand
 		
 		static string? ReadCall(Stage stage)
 		{
+			if(ReadPlace(stage) is not { } place)
+				
+				return null;
+			
+			var call = new StringBuilder("roslyn_read_file(filePath: ").Append(Quote(place.File));
+			
+			if(place.Start is not null)
+				call.Append(", startLine: ").Append(place.Start);
+			
+			if(place.End is not null)
+				call.Append(", endLine: ").Append(place.End);
+			
+			return call.Append(')').ToString();
+		}
+		
+		/// <summary>
+		///     The one call for the reads of several commands (#649): a chain of sed and cat over a
+		///     handful of files is what agents gave as the reason for the shell, and a call per
+		///     command beside it said that the tools cost a call per place.
+		/// </summary>
+		static string RangesCall(IEnumerable<(string File, int? Start, int? End)> places)
+		{
+			var call  = new StringBuilder("roslyn_read_file(ranges: [");
+			var first = true;
+			
+			foreach(var (file, start, end) in places) {
+				
+				call.Append(first ? "{filePath: " : ", {filePath: ").Append(Quote(file));
+				
+				if(start is not null || end is not null)
+					call.Append(", lines: \"").Append(start ?? 1).Append('-').Append(end).Append('"');
+				
+				call.Append('}');
+				first = false;
+			}
+			
+			return call.Append("])").ToString();
+		}
+		
+		// The file a read stage shows and its lines, where a call says the same.
+		static (string File, int? Start, int? End)? ReadPlace(Stage stage)
+		{
 			// One file, shown whole or by its first lines, and not cut down by a later stage. head -n -5
 			// shows all but the last lines, which no range of the call says.
 			if(stage.Unplain || stage.NamedOther || !stage.Last || stage.Lines is <= 0 || !Allowed(stage) || stage.Targets.Count != 1 || stage.Targets[0].AsSpan().IndexOfAny("*?{[") >= 0)
@@ -554,15 +624,7 @@ static partial class HookCommand
 				end   = last;
 			}
 			
-			var call = new StringBuilder("roslyn_read_file(filePath: ").Append(Quote(stage.Targets[0]));
-			
-			if(start is not null)
-				call.Append(", startLine: ").Append(start);
-			
-			if(end is not null)
-				call.Append(", endLine: ").Append(end);
-			
-			return call.Append(')').ToString();
+			return (stage.Targets[0], start, end);
 		}
 		
 		static string? ListCall(Stage stage)
