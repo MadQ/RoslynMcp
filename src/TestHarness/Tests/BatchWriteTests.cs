@@ -90,6 +90,9 @@ static class BatchWriteTests
 				
 				return Verdict(!Applied(answer)
 					&& answer?["added_error_count"]?.GetValue<int>() == 1
+					// The error of a type that is there and lacks the member (CS0117). With the new
+					// file left out of the check it would be one error too, for the type's name.
+					&& (answer?["added_errors"]?.ToJsonString() ?? "").Contains("CS0117")
 					&& !Directory.Exists(fx.PathOf("gone"))
 					&& Read("User_lacks.cs") == before, answer);
 			}),

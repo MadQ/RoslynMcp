@@ -203,7 +203,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		var places   = new int[edits.Length];
 		var files    = new Dictionary<string, BatchFile>(SecurityBoundary.PathComparer);
 		var cautions = new List<string>();
-		var notFound = new List<(int Edit, string FilePath, string Root)>();
+		var notFound = new List<(int Edit, string Path)>();
 		
 		// Every edit is resolved, also after one failed: an answer that names all the edits to
 		// correct saves a round for each.
@@ -258,8 +258,10 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			if(fullPath is null) {
 				
-				if(pathFailure is null)
-					notFound.Add((index, edit.FilePath, rootPath));
+				// Where a file of this path would be made, by the resolution a write op's own path
+				// goes through: compared below with the files the batch creates.
+				if(pathFailure is null && TryResolveTargetPath(edit.FilePath, rootPath, boundary, out var wouldBe, out _))
+					notFound.Add((index, wouldBe));
 				
 				outcomes[index] = pathFailure is not null
 					? Failed(pathFailure.Message ?? pathFailure.Error ?? "path not resolved", pathFailure)
@@ -367,20 +369,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// An edit of a file the batch creates found no file, whichever of the two came first:
 		// it is told why, since "file not found" for a file the same call writes reads as a
 		// path that is wrong.
-		foreach(var (edit, filePath, root) in notFound) {
-			
-			string candidate;
-			
-			try {
-				candidate = Path.GetFullPath(filePath, root);
-			}
-			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
-				continue;
-			}
-			
-			if(files.Values.FirstOrDefault(file => file.IsNew && SecurityBoundary.PathComparer.Equals(file.FullPath, candidate)) is { } created)
+		foreach(var (edit, candidate) in notFound)
+			if(files.Values.FirstOrDefault(file => file.IsNew && (SecurityBoundary.PathComparer.Equals(file.FullPath, candidate) || SecurityBoundary.PathComparer.Equals(file.Physical, candidate))) is { } created)
 				outcomes[edit] = outcomes[edit] with { Detail = WrittenWhole(created, edit), Error = null };
-		}
 		
 		// Two edits that change the same text have no order that is right: each was written
 		// against the text as it was.
@@ -559,6 +550,20 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			return scope.Outcome("dry run", Kept(new MultiEditResult(false, edits.Length, named, [..files.Values.Select(Named)],
 				$"Dry run: {edits.Length} edit(s) in {files.Count} file(s) would be made.") { Caution = caution, CompileCheck = compiled }, passed: true));
 		
+		// A file the batch creates was not there when the batch was resolved, which with a compile
+		// check can be minutes ago. One that is there now was made by someone else in between:
+		// written as planned it would be replaced without a backup of what it holds, and reported
+		// as created. Sent again, the batch finds a file that exists, and writes over it with one.
+		if(files.Values.Where(file => file.IsNew && File.Exists(file.FullPath)).ToArray() is { Length: > 0 } appeared)
+			
+			return scope.Failed("a file to create exists now", Kept(new MultiEditResult(false, edits.Length, null,
+				[..appeared.Select(file => new MultiEditFile(file.Relative, []) { State = "not_written", Error = "The file did not exist when the batch was resolved and exists now." })],
+				$"Nothing was written: {appeared.Length} file(s) the batch was to create exist now, named in files[]; they were made while the batch was being checked.")
+			{
+				Hint    = "Read the file. To write over it, send the batch again: it is then a file that exists, and is backed up first.",
+				Caution = caution,
+			}));
+		
 		// Every backup before the first write: a batch whose backups cannot all be saved has
 		// changed nothing.
 		foreach(var file in files.Values) {
@@ -629,7 +634,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			return scope.Failed("write failed", new MultiEditResult(false, edits.Length, outcomes, [..written],
 				$"The batch was written in part: {writeError} files[] says which files were written, which failed and which were left alone.")
 			{
-				Hint = "Undo a written file with roslyn_local_history (action: apply) and its backup_token, or send the edits of the other files again.",
+				// A file the batch made has no token, since there was nothing before it (#658).
+				Hint = "Undo a written file with roslyn_local_history (action: apply) and its backup_token, or send the edits of the other files again."
+					+ (files.Values.Any(file => file.IsNew) ? " A file with created: true was made by the batch and has no backup token: deleting it undoes it, and until then a project that takes every file of its directory compiles it." : ""),
 			});
 		
 		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled });
@@ -1180,6 +1187,12 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	/// </summary>
 	static ProjectId[] OwnersOfNew(Solution solution, BatchFile file, List<string> cautions, HashSet<BatchFile> explained)
 	{
+		// A path that is a document already (a file a project names that is missing on disk)
+		// gets its text as any document does, and nothing has to be said about it.
+		if(new[] { file.FullPath, file.Physical }.SelectMany(path => solution.GetDocumentIdsWithFilePath(path)).Any(id => solution.GetDocument(id) is not null))
+			
+			return [];
+		
 		var owners = CompileCheck.OwnersOf(solution, file.FullPath, out var projectFile);
 		
 		if(projectFile is null || !CodeActionApplyTool.ListsCompileItemsExplicitly(projectFile))

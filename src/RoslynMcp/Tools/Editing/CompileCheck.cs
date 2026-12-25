@@ -62,6 +62,16 @@ internal sealed class CompileCheck
 			
 			return [];
 		
+		// Not below a directory the default items leave out: build output and the directories
+		// whose name begins with a dot. Compiled here, a file there could refuse a batch for
+		// errors no build will see.
+		var below = Path.GetRelativePath(Path.GetDirectoryName(nearest)!, Path.GetDirectoryName(path) ?? "");
+		
+		foreach(var part in below.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+			if((part.StartsWith('.') && part.Length > 1) || part.Equals("bin", StringComparison.OrdinalIgnoreCase) || part.Equals("obj", StringComparison.OrdinalIgnoreCase))
+				
+				return [];
+		
 		projectFile = nearest;
 		
 		return [..solution.Projects.Where(project => project.FilePath is { } file && SecurityBoundary.PathComparer.Equals(file, nearest)).Select(project => project.Id)];
