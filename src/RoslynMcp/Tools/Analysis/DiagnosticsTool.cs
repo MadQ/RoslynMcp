@@ -82,16 +82,24 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// holding the file, found the way every file-anchored tool finds it — a short name that two
 		// projects' files end with is ambiguous_file, never the two files' diagnostics merged.
 		var givenPath     = projectPath;
+		
+		// An edit made outside the server a moment ago is diagnosed, not the text before it (#647).
+		// Before the file is looked up, so that a file created a moment ago is found in its project
+		// by the reload this flags. At a root of several solutions the path given is no workspace,
+		// and the call only lands in one with the file: there it follows the lookup.
+		var atSetRoot = workspace.SolutionSetContext(projectPath) is not null;
+		
+		if(!atSetRoot)
+			CatchUpWithDisk(projectPath);
+		
 		var solutionGiven = filePath is not null && ResolvedSolutionPath(projectPath) is not null;
 		
 		if(filePath is not null && !TryResolveProjectArg(projectPath, filePath, out projectPath, out var fileError))
 			
 			return scope.Error(fileError);
 		
-		// An edit made outside the server a moment ago is diagnosed, not the text before it (#647).
-		// After the file has named its project: at a root of several solutions the path given is
-		// no workspace, and the call only lands in one with the file.
-		CatchUpWithDisk(projectPath);
+		if(atSetRoot)
+			CatchUpWithDisk(projectPath);
 		
 		// What the path stands for, compilation by compilation (#376): every project of a solution,
 		// and every target framework of a project — each is compiled on its own, and an error under

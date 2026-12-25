@@ -76,7 +76,13 @@ internal sealed partial class WorkspaceManager
 		///         disk; it lies under <c>obj</c> too, and is not taken for a deletion.
 		///     </para>
 		/// </summary>
-		void ReconcileMissedChanges(DateTime sinceUtc)
+		void ReconcileMissedChanges(DateTime sinceUtc) => ReconcileMissedChanges(sinceUtc, perCall: false);
+		
+		// perCall: the scan of a call that catches up before it compiles (#647), which runs again
+		// and again and so queues one write of a project file once. The scan after a load, a reload
+		// or a watcher failure queues whatever it finds: it is the one that finds a project file
+		// written while a reload was loading, whose flag that reload cleared.
+		void ReconcileMissedChanges(DateTime sinceUtc, bool perCall)
 		{
 			// Runs on a pool thread, possibly after Dispose: PeekSolution takes a lock that
 			// Dispose tears down.
@@ -176,7 +182,7 @@ internal sealed partial class WorkspaceManager
 						// pending or deferred, and for good when its time is ahead of this
 						// machine's clock (a share, a dated archive): queued at every scan, each
 						// call flagged a reload for a change that had had one.
-						if(queuedProjectWrites.TryGetValue(path, out var queuedUtc) && queuedUtc == writtenUtc)
+						if(perCall && queuedProjectWrites.TryGetValue(path, out var queuedUtc) && queuedUtc == writtenUtc)
 							continue;
 						
 						queuedProjectWrites[path] = writtenUtc;
@@ -532,6 +538,8 @@ internal sealed partial class WorkspaceManager
 		long lastScanEndedMs;
 		long lastScanTookMs;
 		
+		const int MaxScanPauseMs = 1500;
+		
 		// The timer's flush. It never waits for the gate: a callback that waited would hold a pool
 		// thread for as long as the running flush takes, once per debounce period. What was queued
 		// since stays queued, and the timer is set again for it.
@@ -590,13 +598,16 @@ internal sealed partial class WorkspaceManager
 			// milliseconds for most solutions and can be seconds for a very large one or a slow
 			// mount. It is for what no watcher has reported yet, so it is paced by its own cost: not
 			// again before ten times as long as the last one took has passed. A scan of 10 ms runs
-			// at practically every call, one of a second every ten seconds. What the watchers did
-			// report is flushed below at every call.
-			if(Environment.TickCount64 - Volatile.Read(ref lastScanEndedMs) >= 10 * Volatile.Read(ref lastScanTookMs)) {
+			// at practically every call. Never for longer than MaxScanPauseMs, which is below the
+			// margin the scan takes off the sync clock (ReconcileTolerance): the flush below moves
+			// that clock also when the scan was left out, and a document written during a longer
+			// pause would lie before the next scan's margin and never be looked at. What the
+			// watchers did report is flushed below at every call.
+			if(Environment.TickCount64 - Volatile.Read(ref lastScanEndedMs) >= Math.Min(10 * Volatile.Read(ref lastScanTookMs), MaxScanPauseMs)) {
 				
 				var began = Environment.TickCount64;
 				
-				ReconcileMissedChanges(LastSyncedUtc);
+				ReconcileMissedChanges(LastSyncedUtc, perCall: true);
 				
 				Volatile.Write(ref lastScanTookMs, Environment.TickCount64 - began);
 				Volatile.Write(ref lastScanEndedMs, Environment.TickCount64);
@@ -811,6 +822,8 @@ internal sealed partial class WorkspaceManager
 			}
 			catch(Exception) {
 				// Swallow — best effort. Next FSW event or explicit InvalidateFile will retry.
+				// And the next scan: a project file it queued may have been in the batch that was lost.
+				queuedProjectWrites.Clear();
 			}
 		}
 		

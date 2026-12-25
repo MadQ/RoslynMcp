@@ -15,6 +15,7 @@ using System.Text.RegularExpressions;
 ///     <para>
 ///         Fixture P is a plain project, restored by the first build test. Fixture T turns warnings
 ///         into errors. Fixture B has a file with an error that stays, for the compile check's count.
+///         Fixture S is a solution with one project, for a call that names a file.
 ///     </para>
 /// </summary>
 static class CatchUpTests
@@ -35,6 +36,13 @@ static class CatchUpTests
 		t.Write("Clean.cs", "class Clean { }\n");
 		b.Write("Bad.cs", "class Bad { int Go() => nowhere; }\n");
 		b.Write("Good.cs", "class Good { int One() => 1; }\n");
+		
+		// Fixture S is a solution, for a call that names a file and leaves the project to be found.
+		var s = TestFixtures.NewAdhocDir("CatchUpS");
+		
+		s.Write("CatchUpS.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n</Solution>\n");
+		s.Write("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
+		s.Write("App/Old.cs", "class Old { }\n");
 		
 		Task<JsonNode?> Call(string tool, object args) => ctx.CallToolJsonAsync(tool, args);
 		
@@ -77,6 +85,27 @@ static class CatchUpTests
 				return Errors(after) == 0
 					? (true, "PASS  (the new file was in the compilation)")
 					: (false, $"FAIL  (the new file's type was not known: {Show(after)})");
+			}),
+			
+			// The same through a solution, with the file named: its project is looked up in the
+			// solution, where a file created a moment ago is in no project until the reload. The
+			// catch-up has to come before that lookup, or the answer is "not found in any project".
+			new("catch up: diagnostics of a file written outside a moment ago find its project in the solution", async () =>
+			{
+				var solution = s.PathOf("CatchUpS.slnx");
+				var before   = await Call("roslyn_get_diagnostics", new { projectPath = solution, filePath = "App/Old.cs" });
+				
+				if(before is null || before["error"] is not null)
+					
+					return (false, $"FAIL  (the fixture's own file was not diagnosed to begin with: {Show(before)})");
+				
+				File.WriteAllText(s.PathOf("App/Added.cs"), "class Added { int Go() => missing; }\n");
+				
+				var after = await Call("roslyn_get_diagnostics", new { projectPath = solution, filePath = "App/Added.cs" });
+				
+				return after is not null && after["error"] is null && Errors(after) >= 1
+					? (true, "PASS  (found in its project, with its error)")
+					: (false, $"FAIL  ({Show(after)})");
 			}),
 			
 			// The case that cost most: the build's own check found the old error and skipped the
@@ -192,6 +221,7 @@ static class CatchUpTests
 			p.Dispose();
 			t.Dispose();
 			b.Dispose();
+			s.Dispose();
 			
 			return Task.CompletedTask;
 		});
