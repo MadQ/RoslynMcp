@@ -71,6 +71,18 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		public string  NewContent  { get; set; } = "";
 		public string? BackupToken { get; set; }
+		
+		/// <summary>The edit, by index, whose roslyn_write_file op writes this file whole (#658); -1 for a file that is edited.</summary>
+		public int WrittenBy { get; init; } = -1;
+		
+		/// <summary>Whether the file is written whole, by one edit that is then the only one it has.</summary>
+		public bool Whole => WrittenBy >= 0;
+		
+		/// <summary>Whether the batch creates the file.</summary>
+		public bool IsNew { get; init; }
+		
+		/// <summary>The line endings a file written whole gets, as roslyn_write_file names them.</summary>
+		public string? LineEndings { get; init; }
 	}
 	
 	[McpMeta(UpfrontTools.MetaKey, true)]
@@ -78,7 +90,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	[Description(
 		"Makes several edits in one call — in one file or several, of mixed kinds — and writes all of them or none. " +
 		"Use it whenever a change is more than one edit: it saves a call per edit, and line numbers do not go stale between them. " +
-		"Each entry of edits names its op ('roslyn_replace_in_file', 'roslyn_insert_lines' or 'roslyn_replace_in_code'), its filePath, and the parameters of that tool, with the meaning they have there. " +
+		"Each entry of edits names its op ('roslyn_replace_in_file', 'roslyn_insert_lines', 'roslyn_replace_in_code' or 'roslyn_write_file'), its filePath, and the parameters of that tool, with the meaning they have there. " +
+		"An op roslyn_write_file writes a whole file from content, a new one too (createNew as in that tool), and is the only edit of its file: a new file and the edits that use it are one batch, and checkCompiles compiles the new file with the project it lies in. " +
 		"Every position in a batch — a line, a column, an anchor, a pattern — refers to the file as it is BEFORE the batch, the file as last read: " +
 		"the server resolves all edits first and applies them from the bottom of each file up, so no edit moves the place another one names, and the entries can be given in any order. " +
 		"The price: one edit cannot build on another of the same batch (insert a method, then edit it — put the final text in the insert), and two edits that change the same text are an error. " +
@@ -93,7 +106,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		"checkCompiles: true also compiles the batch before it is written, in a copy of the solution, and refuses one that adds compile errors, listed in added_errors as roslyn_get_diagnostics lists findings: also errors in files the batch does not touch, such as the callers of a signature it changes. For a change that must compile as a whole; leave it out for one half of a change. " +
 		"Supports dryRun=true: everything is resolved and checked, nothing is written; with checkCompiles it answers whether a change would compile. " +
 		"A batch that was not written answers retry_token: pass it as retry with only the edits that change, instead of sending the batch again. " +
-		"For a single edit, the tool of that kind is simpler; for a whole new file, roslyn_write_file."
+		"For a single edit, the tool of that kind is simpler."
 	)]
 	public async Task<object> MultiEdit(
 		CancellationToken cancellationToken,
@@ -190,6 +203,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		var places   = new int[edits.Length];
 		var files    = new Dictionary<string, BatchFile>(SecurityBoundary.PathComparer);
 		var cautions = new List<string>();
+		var notFound = new List<(int Edit, string FilePath, string Root)>();
 		
 		// Every edit is resolved, also after one failed: an answer that names all the edits to
 		// correct saves a round for each.
@@ -206,8 +220,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				// for the name it got wrong, where it had left the field out.
 				outcomes[index] = Failed(edit is null ? "This entry of edits is null: an entry is an object with an op, a filePath and the parameters of the tool the op names."
 					: string.IsNullOrWhiteSpace(edit.Op)
-					? "op is required: each entry of edits names the tool it stands for, one of roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code."
-					: $"Unknown op '{edit.Op}'. An op is one of: roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code.", null);
+					? "op is required: each entry of edits names the tool it stands for, one of roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code, roslyn_write_file."
+					: $"Unknown op '{edit.Op}'. An op is one of: roslyn_replace_in_file, roslyn_insert_lines, roslyn_replace_in_code, roslyn_write_file.", null);
 				continue;
 			}
 			
@@ -231,9 +245,21 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				continue;
 			}
 			
+			// A whole file (#658), which need not exist: its path goes by the rules of the tool
+			// the op names, and its one change is the file.
+			if(op == "roslyn_write_file") {
+				
+				outcomes[index] = PlanWrite(index, edit, fileProject, rootPath, boundary, files, cautions, Failed);
+				places[index]   = 1;
+				continue;
+			}
+			
 			var fullPath = ResolveFilePath(edit.FilePath, rootPath, boundary, PathUse.Edit, out var pathFailure);
 			
 			if(fullPath is null) {
+				
+				if(pathFailure is null)
+					notFound.Add((index, edit.FilePath, rootPath));
 				
 				outcomes[index] = pathFailure is not null
 					? Failed(pathFailure.Message ?? pathFailure.Error ?? "path not resolved", pathFailure)
@@ -287,6 +313,14 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				};
 			}
 			
+			// The content an edit of the batch gives is the file: a change beside it was made
+			// against a text that the batch replaces.
+			if(file.Whole) {
+				
+				outcomes[index] = Failed(WrittenWhole(file, index), null);
+				continue;
+			}
+			
 			// The file was read and parsed for the first edit that named it. An edit that names it
 			// through another project (#605: an entry's own projectPath) is resolved against that
 			// tree, which is only right when the two projects parse the file alike: with other
@@ -328,6 +362,24 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			if(plan.Caution is not null)
 				cautions.Add($"Edit {index + 1}: {plan.Caution}");
+		}
+		
+		// An edit of a file the batch creates found no file, whichever of the two came first:
+		// it is told why, since "file not found" for a file the same call writes reads as a
+		// path that is wrong.
+		foreach(var (edit, filePath, root) in notFound) {
+			
+			string candidate;
+			
+			try {
+				candidate = Path.GetFullPath(filePath, root);
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+				continue;
+			}
+			
+			if(files.Values.FirstOrDefault(file => file.IsNew && SecurityBoundary.PathComparer.Equals(file.FullPath, candidate)) is { } created)
+				outcomes[edit] = outcomes[edit] with { Detail = WrittenWhole(created, edit), Error = null };
 		}
 		
 		// Two edits that change the same text have no order that is right: each was written
@@ -383,7 +435,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			// An insertion that would separate a declaration from its doc comment or attributes goes
 			// above them, and is said; any other separation is said (#578). After the overlap check,
 			// and never across another edit of the batch.
-			if(file.Tree is not null) {
+			if(file.Tree is not null && !file.Whole) {
 				
 				var (placed, detached) = DocAttachment.Check(file.Tree,
 					[..file.Changes.Select(change => change.Change)],
@@ -504,14 +556,15 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		if(dryRun)
 			
-			return scope.Outcome("dry run", Kept(new MultiEditResult(false, edits.Length, named, [..files.Values.Select(file => new MultiEditFile(file.Relative, ChangedLines(file)))],
+			return scope.Outcome("dry run", Kept(new MultiEditResult(false, edits.Length, named, [..files.Values.Select(Named)],
 				$"Dry run: {edits.Length} edit(s) in {files.Count} file(s) would be made.") { Caution = caution, CompileCheck = compiled }, passed: true));
 		
 		// Every backup before the first write: a batch whose backups cannot all be saved has
 		// changed nothing.
 		foreach(var file in files.Values) {
 			
-			var (token, backupError) = await SaveBackupsAsync(backups, file.FullPath, file.ProjectPath, "roslyn_multi_edit", FileWriter.Encode(file.NewContent, file.Encoding));
+			var (token, backupError) = await SaveBackupsAsync(backups, file.FullPath, file.ProjectPath, "roslyn_multi_edit", FileWriter.Encode(file.NewContent, file.Encoding),
+				skipPre: file.IsNew, fileState: file.IsNew ? "created" : "modified");
 			
 			// Nothing was written, so the batch is one to send again, as it is now.
 			if(backupError is not null)
@@ -529,7 +582,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		var written = new List<MultiEditFile>(files.Count);
 		string? writeError = null;
 		
-		foreach(var file in files.Values) {
+		// The files the batch creates first: an edit that uses a new type is then never on disk
+		// before the file that declares it, whatever stops the writes in between.
+		foreach(var file in files.Values.OrderBy(file => !file.IsNew)) {
 			
 			// After a write failed, the rest is left alone: half a batch is bad enough.
 			if(writeError is not null) {
@@ -545,7 +600,17 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			try {
 				
-				await workspace.ApplyTextChange(file.ProjectPath, file.FullPath, SourceText.From(file.NewContent, file.Encoding));
+				// A whole file is written as roslyn_write_file writes one: atomically, through a
+				// link the boundary allowed, with a missing directory made on the way.
+				if(file.Whole) {
+					
+					var bytes = FileWriter.Encode(file.NewContent, file.Encoding);
+					
+					await workspace.WriteAndInvalidate(file.ProjectPath, file.FullPath,
+						() => FileWriter.ReplaceAtomicAsync(file.FullPath, bytes, AtomicReplace.FollowLink));
+				}
+				else
+					await workspace.ApplyTextChange(file.ProjectPath, file.FullPath, SourceText.From(file.NewContent, file.Encoding));
 				
 				if(await TryRecoverTruncation(file.Relative, file.FullPath, file.ProjectPath, FileWriter.Encode(file.NewContent, file.Encoding)) is { } truncated)
 					writeError = truncated.Error ?? "The file was truncated by the write.";
@@ -555,7 +620,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			}
 			
 			written.Add(writeError is null
-				? new(file.Relative, ChangedLines(file)) { BackupToken = file.BackupToken }
+				? Named(file) with { BackupToken = file.BackupToken }
 				: new(file.Relative, []) { BackupToken = file.BackupToken, State = "failed", Error = writeError });
 		}
 		
@@ -682,6 +747,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			+ (edit.Op?.Length ?? 0) + (edit.FilePath?.Length ?? 0) + (edit.ProjectPath?.Length ?? 0) + (edit.Pattern?.Length ?? 0)
 			+ (edit.Replacement?.Length ?? 0) + (edit.Mode?.Length ?? 0) + (edit.InMember?.Length ?? 0) + (edit.Text?.Length ?? 0)
 			+ (edit.InsertAfter?.Length ?? 0) + (edit.InsertBefore?.Length ?? 0) + (edit.NodeKind?.Length ?? 0) + (edit.TextPattern?.Length ?? 0)
+			+ (edit.Content?.Length ?? 0)
 		;
 		
 		/// <summary>
@@ -764,6 +830,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				Line          = change.Line          ?? was.Line,
 				Column        = change.Column        ?? was.Column,
 				Force         = change.Force         ?? was.Force,
+				Content       = change.Content       ?? was.Content,
+				CreateNew     = change.CreateNew     ?? was.CreateNew,
 			};
 		}
 		
@@ -790,6 +858,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		var groups     = new Dictionary<SolutionId, (Solution Solution, List<BatchFile> Files)>();
 		var uncompiled = new List<string>();
 		var caughtUp   = new HashSet<string>(SecurityBoundary.PathComparer);
+		
+		// The new files whose caution already says why nothing compiled them.
+		var explained  = new HashSet<BatchFile>();
 		
 		// The landing is the call's, and the check moves it from file to file: whatever is built
 		// after it, on a path that writes nothing, must find it as it was.
@@ -843,9 +914,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			foreach(var (solution, members) in groups.Values) {
 				
-				var plan = CompileCheck.Plan(solution, [..members.Select(file => new CompileCheck.Change([file.FullPath, file.Physical], SourceText.From(file.NewContent, file.Encoding)))]);
+				var plan = CompileCheck.Plan(solution, [..members.Select(file => new CompileCheck.Change([file.FullPath, file.Physical], SourceText.From(file.NewContent, file.Encoding), file.IsNew ? OwnersOfNew(solution, file, cautions, explained) : null))]);
 				
-				uncompiled.AddRange(plan.Untracked.Select(index => members[index].Relative));
+				uncompiled.AddRange(plan.Untracked.Select(index => members[index]).Where(file => !explained.Contains(file)).Select(file => file.Relative));
 				
 				if(!plan.HasWork)
 					continue;
@@ -946,7 +1017,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		if(!name.StartsWith(ToolPrefix, StringComparison.Ordinal))
 			name = ToolPrefix + name;
 		
-		return name is "roslyn_replace_in_file" or "roslyn_insert_lines" or "roslyn_replace_in_code" ? name : null;
+		return name is "roslyn_replace_in_file" or "roslyn_insert_lines" or "roslyn_replace_in_code" or "roslyn_write_file" ? name : null;
 	}
 	
 	const string ToolPrefix = "roslyn_";
@@ -1007,6 +1078,120 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		return ReplaceInCodeTool.Plan(file.Tree.GetRoot(), file.Text, file.FullPath, kind, edit.TextPattern, edit.Replacement ?? "", false, edit.Force ?? false, false, true, line, column, validateFile: false);
 	}
 	
+	/// <summary>
+	///     The plan of a roslyn_write_file op (#658): the file it names, which need not exist, as one
+	///     change that replaces all of its text. The path, the line endings and the encoding go by
+	///     the rules the tool has alone, so the batch writes the file that tool would have written.
+	///     The file is entered in <paramref name="files"/> as written whole, which is what refuses
+	///     every other edit of it.
+	/// </summary>
+	MultiEditOutcome PlanWrite(int index, MultiEditEntry edit, string fileProject, string rootPath, SecurityBoundary boundary,
+		Dictionary<string, BatchFile> files, List<string> cautions, Func<string, object?, MultiEditOutcome> failed)
+	{
+		if(edit.Content is null)
+			
+			return failed("roslyn_write_file needs content: the whole text of the file.", null);
+		
+		var createNew = edit.CreateNew ?? false;
+		
+		if(!TryResolveWriteTarget(edit.FilePath, createNew, rootPath, boundary, out var fullPath, out var pathError, out var missing))
+			
+			return missing is not null
+				? failed(missing.Error ?? "file not found", missing)
+				: failed(pathError!.Message ?? pathError.Error ?? "path not resolved", pathError);
+		
+		var physical = boundary.ResolveAllowed(fullPath) ?? fullPath;
+		
+		if(files.TryGetValue(physical, out var other))
+			
+			return failed(other.Whole
+				? $"Edit {other.WrittenBy + 1} of the batch writes the whole of {other.Relative} too. One of the two is the file."
+				: $"Other edits of the batch change {other.Relative}, which this one writes whole. The content given is the file: put those changes in it, or leave this edit out.", null);
+		
+		string?  existing = null;
+		Encoding encoding = FileWriter.Utf8NoBom;
+		
+		// A file that is not there is a new one; any other failure to read is one, since the file
+		// would be written over without a backup of what it held.
+		try {
+			(existing, encoding) = FileReader.ReadForEdit(fullPath, FileReader.DocumentLimit);
+		}
+		catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) { }
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+			
+			var failure = ReadFailure(ex);
+			
+			return failed(failure.Error ?? "The file could not be read.", failure);
+		}
+		
+		var (content, lineEndings, _) = WriteFileTool.WithLineEndings(edit.Content, existing, fullPath, rootPath, boundary);
+		
+		// The text before is what the syntax check compares with: for a new file nothing, so
+		// every error of the content counts as added.
+		var before = existing ?? "";
+		var text   = IsCSharpSourcePath(physical) ? SourceText.From(before) : null;
+		
+		var file = new BatchFile {
+			
+			Relative    = string.IsNullOrWhiteSpace(edit.ProjectPath) ? TryMakeRelative(fullPath, rootPath) ?? edit.FilePath : fullPath,
+			FullPath    = fullPath,
+			Physical    = physical,
+			ProjectPath = fileProject,
+			Root        = rootPath,
+			Landed      = CallLanding.Current?.Solution,
+			Content     = before,
+			Encoding    = encoding,
+			Text        = text,
+			Tree        = text is null ? null : CSharpSyntaxTree.ParseText(text, ParseOptionsOf(fileProject, fullPath, physical), fullPath),
+			WrittenBy   = index,
+			IsNew       = existing is null,
+			LineEndings = lineEndings,
+		};
+		
+		file.Changes.Add((index, new TextChange(new TextSpan(0, before.Length), content)));
+		file.Claims.Add((index, new TextSpan(0, before.Length)));
+		
+		files[physical] = file;
+		
+		// Said for a file nobody asked to be created, as the tool says it alone: the path may
+		// have been meant to name one that exists, with a typing error in it.
+		if(file.IsNew && !createNew)
+			cautions.Add($"Edit {index + 1}: '{file.Relative}' does not exist and is created by the batch. If a file that exists was meant, this path named none.");
+		
+		var lines = SourceText.From(content).Lines.Count;
+		
+		return new(index + 1, "roslyn_write_file", file.Relative, true, $"{lines} line(s), {(file.IsNew ? "created" : "written over")}");
+	}
+	
+	/// <summary>What an edit is told whose file another edit of the batch writes whole.</summary>
+	static string WrittenWhole(BatchFile file, int index)
+		=> $"Edit {file.WrittenBy + 1} of the batch writes the whole of {file.Relative}{(file.IsNew ? ", which does not exist yet" : "")}, and one edit cannot build on another: the content given there is the file. Put this change in that content, or send it in a call of its own afterwards."
+	;
+	
+	/// <summary>A file of the batch as the answer names it, with what says that it was created.</summary>
+	static MultiEditFile Named(BatchFile file)
+		=> new(file.Relative, ChangedLines(file)) { Created = file.IsNew ? true : null, LineEndings = file.Whole ? file.LineEndings : null }
+	;
+	
+	/// <summary>
+	///     The projects the compile check adds a new file to, or none where the project it lies
+	///     in lists its Compile items itself: nothing compiles the file there until it is named in
+	///     the project file, and a check that compiled it would vouch for a build that fails.
+	/// </summary>
+	static ProjectId[] OwnersOfNew(Solution solution, BatchFile file, List<string> cautions, HashSet<BatchFile> explained)
+	{
+		var owners = CompileCheck.OwnersOf(solution, file.FullPath, out var projectFile);
+		
+		if(projectFile is null || !CodeActionApplyTool.ListsCompileItemsExplicitly(projectFile))
+			
+			return owners;
+		
+		cautions.Add($"The new file {file.Relative} was not compiled: '{Path.GetFileName(projectFile)}' lists its Compile items itself, so the file is in no project until it is added there.");
+		explained.Add(file);
+		
+		return [];
+	}
+	
 	static int LineOf(string content, int position)
 		=> 1 + content.AsSpan(0, Math.Clamp(position, 0, content.Length)).Count('\n')
 	;
@@ -1064,7 +1249,7 @@ internal sealed class MultiEditEntry
 	[Description("Only with retry: the 1-based number of the edit of the kept batch that this entry changes. The fields given replace that edit's and a field left out stays; a new atLine, insertAfter or insertBefore takes the place of the old one. An entry that names another op than the edit has replaces the edit whole. Without edit, the entry is added to the batch.")]
 	public int? Edit { get; set; }
 	
-	[Description("The kind of edit: 'roslyn_replace_in_file' (pattern, replacement; optional mode, caseSensitive, inMember, replaceAll), 'roslyn_insert_lines' (text, and one of atLine, insertAfter, insertBefore) or 'roslyn_replace_in_code' (nodeKind; optional textPattern, replacement, line, column, force). Each takes the parameters of the tool of that name.")]
+	[Description("The kind of edit: 'roslyn_replace_in_file' (pattern, replacement; optional mode, caseSensitive, inMember, replaceAll), 'roslyn_insert_lines' (text, and one of atLine, insertAfter, insertBefore), 'roslyn_replace_in_code' (nodeKind; optional textPattern, replacement, line, column, force) or 'roslyn_write_file' (content; optional createNew). Each takes the parameters of the tool of that name.")]
 	public string Op { get; set; } = "";
 	
 	[Description("Relative path to the file from the workspace root.")]
@@ -1117,4 +1302,10 @@ internal sealed class MultiEditEntry
 	
 	[Description("roslyn_replace_in_code: replace every matching node. Default: false.")]
 	public bool? Force { get; set; }
+	
+	[Description("roslyn_write_file: the whole content of the file, which is created or written over. No other edit of the batch may name the file.")]
+	public string? Content { get; set; }
+	
+	[Description("roslyn_write_file: true creates the file together with any directory that is missing. Default: false — a new file is created only when its path has a directory and that directory exists.")]
+	public bool? CreateNew { get; set; }
 }

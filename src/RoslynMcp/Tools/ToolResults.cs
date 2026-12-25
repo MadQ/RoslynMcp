@@ -1388,6 +1388,14 @@ internal sealed record MultiEditFile(
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? BackupToken { get; init; }
 	
+	/// <summary><c>true</c> for a file the batch creates (#658); absent for one that was there.</summary>
+	[JsonPropertyName("created")]
+	public bool? Created { get; init; }
+	
+	/// <summary>The line endings of a file the batch writes whole, as <c>roslyn_write_file</c> names them.</summary>
+	[JsonPropertyName("line_endings")]
+	public string? LineEndings { get; init; }
+	
 	[JsonPropertyName("state")]
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? State { get; init; }

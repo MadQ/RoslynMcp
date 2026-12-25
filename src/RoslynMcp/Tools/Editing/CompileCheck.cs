@@ -23,8 +23,49 @@ namespace RoslynMcp.Tools;
 /// </summary>
 internal sealed class CompileCheck
 {
-	/// <summary>One file as the change leaves it: every path it is known under, and its new text.</summary>
-	internal readonly record struct Change(string[] Paths, SourceText Text);
+	/// <summary>
+	///     One file as the change leaves it: every path it is known under, and its new text. A file
+	///     the change creates (#658) is no document yet, and names in <paramref name="AddTo"/> the
+	///     projects that will compile it (<see cref="OwnersOf"/>).
+	/// </summary>
+	internal readonly record struct Change(string[] Paths, SourceText Text, ProjectId[]? AddTo = null);
+	
+	/// <summary>
+	///     The projects a new C# file at <paramref name="path"/> will belong to, by the rule of an
+	///     SDK project's default items: the project whose directory is the nearest above the file,
+	///     once per target framework. <paramref name="projectFile"/> is that project's file, for
+	///     the caller to ask whether it lists its Compile items itself, in which case nothing
+	///     compiles the file until it is added there. A solution without project files (an
+	///     AdhocWorkspace) has one project, which takes every source file under its root.
+	/// </summary>
+	public static ProjectId[] OwnersOf(Solution solution, string path, out string? projectFile)
+	{
+		projectFile = null;
+		
+		if(solution.Projects.All(project => project.FilePath is null))
+			
+			return [..solution.ProjectIds];
+		
+		string? nearest = null;
+		var     depth   = -1;
+		
+		foreach(var project in solution.Projects) {
+			
+			if(project.Language != LanguageNames.CSharp || project.FilePath is not { } file || Path.GetDirectoryName(file) is not { Length: > 0 } directory)
+				continue;
+			
+			if(directory.Length > depth && SecurityBoundary.StartsWithPath(path, directory))
+				(nearest, depth) = (file, directory.Length);
+		}
+		
+		if(nearest is null)
+			
+			return [];
+		
+		projectFile = nearest;
+		
+		return [..solution.Projects.Where(project => project.FilePath is { } file && SecurityBoundary.PathComparer.Equals(file, nearest)).Select(project => project.Id)];
+	}
 	
 	/// <summary>
 	///     The errors the changes add, as places in the changed text, and the number of projects
@@ -88,6 +129,22 @@ internal sealed class CompileCheck
 				found = true;
 				
 				changed.Add(id.ProjectId);
+			}
+			
+			// A file the change creates is in no project yet (#658): it is added to the ones that
+			// will compile it, so that the file and the edits that use it are judged as one change.
+			if(!found && changes[index].AddTo is { Length: > 0 } owners) {
+				
+				var path = changes[index].Paths[0];
+				
+				foreach(var owner in owners) {
+					
+					fork = fork.AddDocument(DocumentId.CreateNewId(owner), Path.GetFileName(path), changes[index].Text, filePath: path);
+					
+					changed.Add(owner);
+				}
+				
+				found = true;
 			}
 			
 			if(!found)

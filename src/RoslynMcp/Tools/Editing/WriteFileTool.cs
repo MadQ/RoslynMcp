@@ -49,55 +49,9 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			
 			return scope.Error(resolveError);
 		
-		string fullPath;
-		
-		if(createNew) {
+		if(!TryResolveWriteTarget(filePath, createNew, rootPath, boundary, out var fullPath, out var pathError, out var missing))
 			
-			if(!TryResolveTargetPath(filePath, rootPath, boundary, out var target, out var pathError))
-				
-				return scope.Error(pathError);
-			
-			fullPath = target;
-		}
-		else {
-			
-			var existing = ResolveFilePath(filePath, rootPath, boundary, PathUse.Edit, out var ambiguousFile);
-			
-			// A path that names no file while one file of its name is elsewhere is not created
-			// without being asked to: that file may be the one meant. The refusal names the way
-			// on for a file that is new, which it used not to (#637).
-			if(ambiguousFile is not null)
-				
-				return scope.Error(ambiguousFile.Error == NamedElsewhere
-					? ambiguousFile with { Hint = $"{ambiguousFile.Hint} For a new file at this path, set createNew: true." }
-					: ambiguousFile);
-			
-			if(existing is null) {
-				
-				// A path that names no file, in a directory that exists, is created (#637). The
-				// refusal came after the whole content had been sent, which was then sent a second
-				// time; the answer's caution is what is left of the guard against a mistyped path.
-				// A directory that is missing is still refused: a path that is wrong from its
-				// first part on would otherwise make a tree. So is a name alone: that is how a file
-				// that exists is named by the end of its path, and a mistyped one would become a
-				// new file in the workspace root, which a project there compiles.
-				if(string.IsNullOrEmpty(Path.GetDirectoryName(filePath)))
-					
-					return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}. A name alone is not created, since it may be meant for a file that exists: give the new file's path from the workspace root, or set createNew: true.") { Hint = TakenFrom(filePath, rootPath) });
-				
-				if(!TryResolveTargetPath(filePath, rootPath, boundary, out var target, out var pathError))
-					
-					return scope.Error(pathError);
-				
-				if(!Directory.Exists(Path.GetDirectoryName(target)))
-					
-					return scope.Failed("file not found", new ErrorResult($"File not found: {filePath}, and its directory does not exist. Set createNew: true to create the file together with its directory.") { Hint = TakenFrom(filePath, rootPath) });
-				
-				existing = target;
-			}
-			
-			fullPath = existing;
-		}
+			return missing is not null ? scope.Failed("file not found", missing) : scope.Error(pathError!);
 		
 		// Attempt to read the existing file to detect line-ending style.
 		// Catching FileNotFoundException is more correct than File.Exists — avoids the
@@ -129,16 +83,7 @@ internal sealed class WriteFileTool : RoslynMcpTool
 		// file, or one without a line break) takes the repository's (#637): it used to get CRLF
 		// on every system, in a repository whose .editorconfig said LF, and every such file was
 		// converted by hand before its commit. A new file is UTF-8 without a byte order mark.
-		var hasCrlf           = false;
-		string? endingsFrom   = null;
-		
-		if(existingContent is not null && existingContent.Contains('\n'))
-			hasCrlf = existingContent.Contains("\r\n");
-		else if(content.Contains('\n'))
-			(hasCrlf, endingsFrom) = NewFileLineEndings.For(fullPath, rootPath, boundary);
-		
-		var normalizedContent = NormalizeContentLineEndings(content, hasCrlf);
-		var lineEndings       = normalizedContent.Contains('\n') ? hasCrlf ? "crlf" : "lf" : null;
+		var (normalizedContent, lineEndings, endingsFrom) = WithLineEndings(content, existingContent, fullPath, rootPath, boundary);
 		
 		// Said for a file nobody asked to be created: the path may have been meant to name one
 		// that exists, with a typing error in it.
@@ -213,6 +158,27 @@ internal sealed class WriteFileTool : RoslynMcpTool
 			LineEndings:     lineEndings,
 			LineEndingsFrom: endingsFrom
 		) { Caution = createdCaution });
+	}
+	
+	/// <summary>
+	///     The content in the line endings its file gets, which of the two those are (<c>null</c>
+	///     for content of one line), and for a file with none of its own to keep, where they were
+	///     taken from. Shared with the op of <c>roslyn_multi_edit</c> (#658), so that a file written
+	///     by a batch is the file the tool alone would have written.
+	/// </summary>
+	internal static (string Content, string? LineEndings, string? From) WithLineEndings(string content, string? existingContent, string fullPath, string rootPath, SecurityBoundary boundary)
+	{
+		var hasCrlf  = false;
+		string? from = null;
+		
+		if(existingContent is not null && existingContent.Contains('\n'))
+			hasCrlf = existingContent.Contains("\r\n");
+		else if(content.Contains('\n'))
+			(hasCrlf, from) = NewFileLineEndings.For(fullPath, rootPath, boundary);
+		
+		var normalized = NormalizeContentLineEndings(content, hasCrlf);
+		
+		return (normalized, normalized.Contains('\n') ? hasCrlf ? "crlf" : "lf" : null, from);
 	}
 	
 	static string NormalizeContentLineEndings(string content, bool hasCrlf)
