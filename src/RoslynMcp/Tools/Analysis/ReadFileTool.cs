@@ -19,18 +19,24 @@ internal sealed class ReadRange
 	public string? Lines { get; set; }
 	
 	/// <summary>
-	///     Reads <see cref="Lines"/> written as a number (<c>"lines": 108</c>) as that one line. A
-	///     number where the schema has a string fails the binding of the whole call, and with it
-	///     every other range: one range written wrongly must not cost the others.
+	///     The text of a <c>lines</c> argument, whatever JSON it was written as: a string is itself,
+	///     and a number (<c>"lines": 108</c>) or anything else is its JSON text, which is then either
+	///     a line number or answered as no line range. A value the binding refuses fails the whole
+	///     call, and with it every other range: one range written wrongly must not cost the others.
+	///     The schema says no type for it, so that a number is as valid as a text.
 	/// </summary>
+	internal static string LinesText(System.Text.Json.JsonElement value)
+		=> value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() ?? "" : value.GetRawText()
+	;
+	
 	sealed class LinesConverter : System.Text.Json.Serialization.JsonConverter<string?>
 	{
-		public override string? Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options) => reader.TokenType switch {
+		public override string? Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options)
+		{
+			using var document = System.Text.Json.JsonDocument.ParseValue(ref reader);
 			
-			System.Text.Json.JsonTokenType.String => reader.GetString(),
-			System.Text.Json.JsonTokenType.Number => System.Text.Encoding.UTF8.GetString(reader.ValueSpan),
-			_                                     => throw new System.Text.Json.JsonException("lines is a text such as '108-158', or one line number."),
-		};
+			return LinesText(document.RootElement);
+		}
 		
 		public override void Write(System.Text.Json.Utf8JsonWriter writer, string? value, System.Text.Json.JsonSerializerOptions options) => writer.WriteStringValue(value);
 	}
@@ -122,19 +128,22 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("1-based line to start reading from. Default: 1 (start of file). Combine with endLine to read a specific section.")] int startLine = 1,
 		[Description("1-based line to stop reading at (inclusive). Default: end of file. Use roslyn_get_file_outline to find a member's line range.")] int endLine = int.MaxValue,
-		[Description("The lines to read, instead of startLine and endLine: 'first-last' or one line number, e.g. '108-158', as roslyn_search_files and roslyn_get_symbol_definition report the lines of a declaration.")] string? lines = null,
+		[Description("The lines to read, instead of startLine and endLine: 'first-last' or one line number, e.g. '108-158', as roslyn_search_files and roslyn_get_symbol_definition report the lines of a declaration.")] System.Text.Json.JsonElement? lines = null,
 		[Description("Several places to read in one call, instead of filePath: up to 20 entries, each a filePath with lines ('108-158', as a search reports a declaration's lines) or with startLine and endLine. Without either, the whole file.")] ReadRange[]? ranges = null,
 		CancellationToken cancellationToken = default)
 	{
 		using var scope = BeginTool("roslyn_read_file", ranges is { Length: > 0 } ? $"{ranges.Length} range(s)" : filePath, new { startLine, endLine, lines });
 		
+		// A number is as good as a text, as in an entry of ranges.
+		var linesText = lines is { ValueKind: not (System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined) } given ? ReadRange.LinesText(given) : null;
+		
 		if(ranges is { Length: > 0 }) {
 			
-			if(!string.IsNullOrWhiteSpace(filePath) || !string.IsNullOrWhiteSpace(lines) || startLine != 1 || endLine != int.MaxValue)
+			if(!string.IsNullOrWhiteSpace(filePath) || !string.IsNullOrWhiteSpace(linesText) || startLine != 1 || endLine != int.MaxValue)
 				
 				return scope.Error(new ErrorResult(
 					"ranges was given together with filePath, lines, startLine or endLine.",
-					"Give either one place (filePath, with startLine and endLine) or ranges, where each entry has its own filePath and lines."));
+					"Give either one place (filePath, with lines or with startLine and endLine) or ranges, where each entry has its own filePath and lines."));
 			
 			if(ranges.Length > MaxPlaces)
 				
@@ -156,9 +165,9 @@ internal sealed class ReadFileTool : RoslynMcpTool
 		
 		// One place may give its lines as an entry of ranges does: an agent that has seen the one
 		// form writes it in the other, and an argument that was left out returned the whole file.
-		if(!string.IsNullOrWhiteSpace(lines)) {
+		if(!string.IsNullOrWhiteSpace(linesText)) {
 			
-			var asked = new ReadRange { FilePath = filePath, Lines = lines, StartLine = startLine == 1 ? null : startLine, EndLine = endLine == int.MaxValue ? null : endLine };
+			var asked = new ReadRange { FilePath = filePath, Lines = linesText, StartLine = startLine == 1 ? null : startLine, EndLine = endLine == int.MaxValue ? null : endLine };
 			
 			if(!asked.TryGetLines(out startLine, out endLine, out var badLines))
 				

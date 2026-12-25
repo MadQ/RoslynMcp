@@ -84,6 +84,8 @@ internal sealed class FindReferencesTool : RoslynMcpTool
 		// Several names: each is one lookup, with its own project and its own answer.
 		if(names.Length > 1) {
 			
+			// Not bounded as the caller search's list is (#649): a list has been taken here since
+			// #459, and a call that worked would be refused.
 			var entries = new List<NamedReferences>(names.Length);
 			var found   = 0;
 			

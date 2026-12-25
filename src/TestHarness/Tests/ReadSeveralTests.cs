@@ -191,21 +191,26 @@ static class ReadSeveralTests
 				return ok ? (true, "PASS  (Huge whole after an unknown name, the next not_read)") : (false, $"FAIL  ({Show(blocks.Length > 3 ? [blocks[0], blocks[1], blocks[2], ..blocks[4..]] : blocks)})");
 			}),
 			
-			// An entry's lines written as a number, where the schema has a text: the binding of one
-			// entry used to fail the whole call, and with it the other ranges. And one place may give
+			// An entry's lines written as a number, or as something that is no range at all (true):
+			// a value the binding refuses fails the whole call, and with it the other ranges, so a
+			// number is read as that line and anything else is that entry's own error. And one place may give
 			// its lines the way an entry does, since an agent that has seen the one form writes it
 			// in the other; left unread, that argument returned the whole file.
 			new("read several: lines as a number in an entry, and lines for one place by filePath", async () =>
 			{
 				var entry = await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, ranges = new object[] { new { filePath = "Alpha.cs", lines = 5 }, new { filePath = "Beta.cs", lines = "3" } } });
 				var one   = await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, filePath = "Beta.cs", lines = "5-7" });
+				var digit = await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, filePath = "Beta.cs", lines = 3 });
+				var wrong = await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, ranges = new object[] { new { filePath = "Alpha.cs", lines = true }, new { filePath = "Beta.cs", lines = "3" } } });
 				var both  = Json(await Blocks("roslyn_read_file", new { projectPath = fx.Csproj, filePath = "Beta.cs", lines = "5-7", startLine = 2 }), 0);
 				
 				var ok = entry.Length == 5 && Number(Json(entry, 0), "read") == 2 && entry[2] == "\tpublic int One() => 1;\n" && entry[4] == "public class Beta\n"
-					&& one.Length == 2 && Number(Json(one, 0), "start_line") == 5 && Number(Json(one, 0), "end_line") == 7 && Json(one, 0)?["_caution"] is null
+					&& one.Length == 2 && Number(Json(one, 0), "start_line") == 5 && Number(Json(one, 0), "end_line") == 7 && !Text(Json(one, 0), "_caution").Contains("lines")
+					&& digit.Length == 2 && digit[1] == "public class Beta\n"
+					&& Number(Json(wrong, 0), "read") == 1 && Number(Json(wrong, 0), "failed") == 1 && Text(Json(wrong, 1)?["failed"], "error").Contains("no line range")
 					&& Text(both, "error").Contains("together with startLine");
 				
-				return ok ? (true, "PASS  (a number is one line; lines works for one place; both ways at once is refused)") : (false, $"FAIL  (entry: {Show(entry)}; one: {Show(one)}; both: {both?.ToJsonString()})");
+				return ok ? (true, "PASS  (a number is one line; lines works for one place; both ways at once is refused)") : (false, $"FAIL  (entry: {Show(entry)}; one: {Show(one)}; digit: {Show(digit)}; wrong: {Show(wrong)}; both: {both?.ToJsonString()})");
 			}),
 			
 			// What the call refuses whole, each with the reason: a place given both ways, more ranges
