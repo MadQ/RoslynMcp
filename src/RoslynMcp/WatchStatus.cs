@@ -142,18 +142,21 @@ internal static class WatchNews
 	// Takes back what a workspace was going to say of one kind, once it is no longer so: a
 	// notice waits for an answer about its workspace, and after a restore and a reload, or a
 	// reload that started the watchers, the first such answer named a problem that was gone.
-	internal static void Withdraw(WorkspaceChangeCounter about, string kind)
+	// True when something was waiting: the caller then knows there is a notice to say anew.
+	internal static bool Withdraw(WorkspaceChangeCounter about, string kind)
 	{
 		lock(gate) {
 			
 			if(!pending.TryGetValue(about, out var notes))
 				
-				return;
+				return false;
 			
-			notes.RemoveAll(note => note.StartsWith(kind, StringComparison.Ordinal));
+			var taken = notes.RemoveAll(note => note.StartsWith(kind, StringComparison.Ordinal)) > 0;
 			
 			if(notes.Count == 0)
 				pending.Remove(about);
+			
+			return taken;
 		}
 	}
 	
