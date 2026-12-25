@@ -45,8 +45,18 @@ internal sealed partial class WorkspaceManager
 			return (fullPath, ResolutionKind.Explicit);
 		}
 		
-		// Directory — search for .csproj.
+		// Directory — its one .csproj, else its one solution, else loose sources.
 		if(Directory.Exists(fullPath)) {
+			
+			// The root of the session's solution set is no directory of loose sources (#501): as
+			// an AdhocWorkspace it would be every source file of every solution below it. Asked
+			// before anything is looked for in it: a project or solution file made in the root
+			// while the session runs (an umbrella solution an agent writes) would otherwise take
+			// over every call that names nothing, while the default and the listings still went
+			// by the set. The root is read anew after roslyn_reload.
+			if(IsSolutionSetRoot(fullPath))
+				
+				return (Path.TrimEndingDirectorySeparator(fullPath), ResolutionKind.SolutionSet);
 			
 			var csprojFiles = GetFilesSafe(fullPath, "*.csproj");
 			
@@ -65,12 +75,6 @@ internal sealed partial class WorkspaceManager
 			
 			if(csprojFiles.Length > 1)
 				throw new MultipleProjectsFoundException(fullPath, csprojFiles);
-			
-			// The root of the session's solution set is no directory of loose sources (#501): as
-			// an AdhocWorkspace it would be every source file of every solution below it.
-			if(IsSolutionSetRoot(fullPath))
-				
-				return (Path.TrimEndingDirectorySeparator(fullPath), ResolutionKind.SolutionSet);
 			
 			return (fullPath, ResolutionKind.Adhoc);
 		}

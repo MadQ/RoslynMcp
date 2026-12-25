@@ -1738,7 +1738,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	
 	/// <summary>
 	///     The solution file <paramref name="projectPath"/> resolves to — an omitted projectPath whose
-	///     default is a solution, or an explicit .sln/.slnx — or <c>null</c> when it resolves to a single
+	///     default is a solution, an explicit .sln/.slnx, or a directory that stands for its solution (#656) — or <c>null</c> when it resolves to a single
 	///     project. Build-family tools target the whole solution in that case rather than whichever
 	///     project the workspace happens to list first. Call after a guarded resolution has succeeded.
 	/// </summary>
