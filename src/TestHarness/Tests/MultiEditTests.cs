@@ -401,9 +401,10 @@ static class MultiEditTests
 					&& Read("lost.props") == Props, new JsonArray(halves?.DeepClone(), lost?.DeepClone()), Read("halves.props"));
 			}),
 			
-			new("multi edit: an unknown op fails its edit and names the three there are", async () => {
+			new("multi edit: an unknown op fails its edit and names the ones there are", async () => {
 				
-				var answer = await Batch(new { op = "write_file", filePath = "op_A.cs", text = "x" });
+				// A name no tool has: "write_file" was the unknown op here until it became one (#658).
+				var answer = await Batch(new { op = "delete_file", filePath = "op_A.cs", text = "x" });
 				
 				return Verdict(Ok(answer) is [false]
 					&& (answer?["edits"]?[0]?["detail"]?.GetValue<string>() ?? "").Contains("roslyn_replace_in_code")

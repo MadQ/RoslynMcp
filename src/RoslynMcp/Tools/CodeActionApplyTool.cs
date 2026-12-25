@@ -236,7 +236,7 @@ internal abstract class CodeActionApplyTool : RoslynMcpTool
 			"Visual Studio adds them through the project system; this apply writes files only.";
 	}
 	
-	static bool ListsCompileItemsExplicitly(string projectFile)
+	internal static bool ListsCompileItemsExplicitly(string projectFile)
 	{
 		try {
 			
