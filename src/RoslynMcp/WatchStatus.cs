@@ -65,33 +65,111 @@ internal sealed record WatchStatus(int Live, WatchRootProblem[] Unwatched, Watch
 }
 
 /// <summary>
-///     Watch problems waiting to be told (#495). A watcher fails to start on a background thread,
-///     after the call that loaded its workspace has answered, so there is no call to put the news
-///     in: it is posted here and the next tool answer carries it as a caution. Process-wide, like
-///     the session note; the text names the workspace it is about. A load that finds projects never
-///     restored posts here too (#549), so the first answer after it says so, not the first errors.
+///     What a workspace has to say unasked, waiting to be told (#495). A watcher fails to start on
+///     a background thread, after the call that loaded its workspace has answered, so there is no
+///     call to put the news in: it is posted here and a later tool answer carries it as a caution.
+///     A load that finds projects never restored posts here too (#549), so the first answer after
+///     it says so, not the first errors.
+///     <para>
+///         Kept per workspace, by its change counter, and told only on the answer of a call that
+///         used that workspace (#654). One queue for the process put a solution's note on
+///         whichever answer came next: roslyn_info carried the note of a solution a search over
+///         several had loaded and unloaded again, and that search's own answer named one solution
+///         of the four that had the problem. A caution reads as being about its answer. What a
+///         retired workspace had to say is dropped: nobody asks about it any more, and the one
+///         loaded in its place posts its own.
+///     </para>
 /// </summary>
 internal static class WatchNews
 {
-	static readonly ConcurrentQueue<string> pending = new();
+	static readonly Lock gate = new();
+	static readonly Dictionary<WorkspaceChangeCounter, List<string>> pending = [];
 	
-	// More than a few are one cause seen from several workspaces; the rest is in roslyn_check_drift.
+	// More than a few for one workspace are one cause seen several times; the rest is in roslyn_check_drift.
 	const int Limit = 4;
 	
-	// False when the queue is full: the caller then has not said it, and says it again later.
-	internal static bool Post(string news)
+	// How each kind of notice begins, which is what it is withdrawn by.
+	internal const string NotRestored = "Never restored";
+	internal const string Unwatched   = "File watching is off";
+	
+	// False when the workspace has its fill: the caller then has not said it, and says it again later.
+	internal static bool Post(WorkspaceChangeCounter about, string news)
 	{
-		if(pending.Count >= Limit)
+		lock(gate) {
 			
-			return false;
-		
-		pending.Enqueue(news);
-		
-		return true;
+			Prune();
+			
+			// Said, as far as the caller is concerned: there is nobody left to tell.
+			if(about.Retired)
+				
+				return true;
+			
+			if(!pending.TryGetValue(about, out var notes))
+				pending[about] = notes = [];
+			
+			if(notes.Contains(news))
+				
+				return true;
+			
+			if(notes.Count >= Limit)
+				
+				return false;
+			
+			notes.Add(news);
+			
+			return true;
+		}
 	}
 	
-	internal static bool TryTake(out string news) => pending.TryDequeue(out news!);
+	// Everything the workspaces a call used have to say, joined, or null. All of it at once: told
+	// one note an answer, the rest of one load's findings came with calls about something else.
+	internal static string? Take(IReadOnlyCollection<WorkspaceChangeCounter> used)
+	{
+		lock(gate) {
+			
+			Prune();
+			
+			List<string>? taken = null;
+			
+			foreach(var workspace in used)
+				if(pending.Remove(workspace, out var notes))
+					(taken ??= []).AddRange(notes);
+			
+			return taken is null ? null : string.Join(' ', taken);
+		}
+	}
 	
-	// The news is about workspaces that were unloaded: the ones loaded next post their own.
-	internal static void Clear() => pending.Clear();
+	// Takes back what a workspace was going to say of one kind, once it is no longer so: a
+	// notice waits for an answer about its workspace, and after a restore and a reload, or a
+	// reload that started the watchers, the first such answer named a problem that was gone.
+	// True when something was waiting: the caller then knows there is a notice to say anew.
+	internal static bool Withdraw(WorkspaceChangeCounter about, string kind)
+	{
+		lock(gate) {
+			
+			if(!pending.TryGetValue(about, out var notes))
+				
+				return false;
+			
+			var taken = notes.RemoveAll(note => note.StartsWith(kind, StringComparison.Ordinal)) > 0;
+			
+			if(notes.Count == 0)
+				pending.Remove(about);
+			
+			return taken;
+		}
+	}
+	
+	static void Prune()
+	{
+		List<WorkspaceChangeCounter>? gone = null;
+		
+		foreach(var workspace in pending.Keys)
+			if(workspace.Retired)
+				(gone ??= []).Add(workspace);
+		
+		if(gone is not null)
+			foreach(var workspace in gone)
+				pending.Remove(workspace);
+	}
 }

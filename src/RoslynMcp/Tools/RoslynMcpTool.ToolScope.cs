@@ -121,6 +121,7 @@ internal abstract partial class RoslynMcpTool
 		}
 		
 		WorkspaceChangeCounter? usedWorkspace;
+		HashSet<WorkspaceChangeCounter>? usedWorkspaces;
 		long                    usedWorkspaceAt;
 		bool                    usedWorkspaceForCode;
 		
@@ -133,6 +134,9 @@ internal abstract partial class RoslynMcpTool
 		/// </summary>
 		internal void NoteWorkspace(WorkspaceChangeCounter changes, long at, bool readsCode)
 		{
+			// Every one the call used, for what each has to say (WatchNews): a batch crosses workspaces.
+			(usedWorkspaces ??= []).Add(changes);
+			
 			if(usedWorkspace is not null && (usedWorkspaceForCode || !readsCode))
 				
 				return;
@@ -185,7 +189,7 @@ internal abstract partial class RoslynMcpTool
 		/// </summary>
 		internal void NoteStored() => cacheTag ??= "STORED";
 		
-		/// <summary>Stores a caution to be merged into the next <see cref="Outcome{T}"/> result (only if that result has no caution of its own).</summary>
+		/// <summary>Stores a caution to be merged into the next <see cref="Outcome{T}"/> result (only if that result has no caution of its own). What a workspace has to say unasked does not go through here: it is joined to whatever caution the answer has (<see cref="AddCaution"/>).</summary>
 		public void SetCaution(string caution) => pendingCaution = caution;
 		
 		/// <summary>
@@ -330,9 +334,12 @@ internal abstract partial class RoslynMcpTool
 				&& Interlocked.CompareExchange(ref RoslynMcpTool.sessionNoteShown, 1, 0) == 0)
 				pendingCaution = SessionNote;
 			
-			// A watcher that could not start says so on the next answer that has room for it (#495).
-			if(pendingCaution is null && returnValue is ToolResult { Caution: null } && WatchNews.TryTake(out var watchNews))
-				pendingCaution = watchNews;
+			// What the workspaces this call used have to say unasked: a watcher that could not start
+			// (#495), projects never restored (#549). Only theirs (#654), and joined to a caution the
+			// answer has: waiting for an answer without one, a note could wait behind every answer
+			// about its workspace.
+			if(returnValue is ToolResult && usedWorkspaces is not null && WatchNews.Take(usedWorkspaces) is { } news)
+				AddCaution(news);
 			
 			// Merge the pending caution into the result when it is a ToolResult.
 			// Non-ToolResult returns (to be phased out) pass through unchanged.

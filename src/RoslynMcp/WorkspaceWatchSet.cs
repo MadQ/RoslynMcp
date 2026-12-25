@@ -215,7 +215,7 @@ internal static class WatchPlanner
 ///         leaves.
 ///     </para>
 /// </summary>
-internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Action<string, bool> onChange, Action<DateTime> reconcile, FileLogger logger) : IDisposable
+internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, WorkspaceChangeCounter workspace, Action<string, bool> onChange, Action<DateTime> reconcile, FileLogger logger) : IDisposable
 {
 	// Files reported for a directory that appeared under an expanding root. Bounded so moving a
 	// huge tree into the workspace cannot flood the debounce queue.
@@ -224,6 +224,7 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Acti
 	// Guards watchers, disposed and scopeKey. Never held across a watcher start,
 	// which is the slow operation this class exists to keep off the caller's thread.
 	readonly Lock gate = new();
+	readonly Lock announcing = new();
 	
 	// One plan-and-start at a time; a second Apply waits for the first rather than interleaving.
 	readonly Lock applyLock = new();
@@ -512,26 +513,36 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Acti
 		}
 	}
 	
-	// Says once, on the next tool answer, that part of the workspace is not watched: an agent
-	// that never asks roslyn_check_drift would otherwise not learn that new files go unseen.
-	// Once per state: the same roots failing again at the next reload are not news. A state is
-	// taken as said only when the news was accepted; a full queue means it is tried again.
+	// Says once, on the next tool answer about this workspace, that part of it is not watched:
+	// an agent that never asks roslyn_check_drift would otherwise not learn that new files go
+	// unseen. Once per state: the same roots failing again at the next reload are not news. A
+	// state is taken as said only when the news was accepted; a workspace with its fill of
+	// notices means it is tried again. What was to be said about the state before is taken
+	// back first: it is no longer so, and with every root watched there is nothing to say.
 	void AnnounceUnwatched()
 	{
-		var    status = Status;
-		string state  = string.Join('|', status.Unwatched.Select(root => root.Path)) + "\n" + string.Join('|', status.Degraded.Select(root => root.Path));
-		
-		lock(gate)
-			if(starting > 0 || state == announced)
+		// One at a time, the state read inside: the errors of several watchers come on threads
+		// of their own, and one that read an older state and took back after a newer one had
+		// posted would leave the older state said, or nothing. Never taken under the gate.
+		lock(announcing) {
+			
+			var    status = Status;
+			string state  = string.Join('|', status.Unwatched.Select(root => root.Path)) + "\n" + string.Join('|', status.Degraded.Select(root => root.Path));
+			
+			lock(gate)
+				if(starting > 0 || state == announced)
+					
+					return;
+			
+			WatchNews.Withdraw(workspace, WatchNews.Unwatched);
+			
+			if(status.HasProblem && !WatchNews.Post(workspace, $"{WatchNews.Unwatched} for {status.Extent} '{rootPath}': {status.Problem} roslyn_check_drift lists the directories."))
 				
 				return;
-		
-		if(status.HasProblem && !WatchNews.Post($"File watching is off for {status.Extent} '{rootPath}': {status.Problem} roslyn_check_drift lists the directories."))
 			
-			return;
-		
-		lock(gate)
-			announced = state;
+			lock(gate)
+				announced = state;
+		}
 	}
 	
 	bool IsWatched(string path)

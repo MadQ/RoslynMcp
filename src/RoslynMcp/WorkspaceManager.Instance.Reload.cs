@@ -368,7 +368,12 @@ internal sealed partial class WorkspaceManager
 				
 				// Told once per project, as it becomes one: a reload of a solution still waiting for its
 				// restore does not say it again at every edit.
-				AnnounceNotRestored([..newFindings.NotRestored.Except(projectsNotRestored)]);
+				// A notice nobody took yet names projects as they were: once one of them is restored
+				// it is taken back, and said anew for all that still are, where there was one to take.
+				if(projectsNotRestored.Except(newFindings.NotRestored).Any() && WatchNews.Withdraw(Changes, WatchNews.NotRestored))
+					AnnounceNotRestored(newFindings.NotRestored);
+				else
+					AnnounceNotRestored([..newFindings.NotRestored.Except(projectsNotRestored)]);
 				
 				projectsNotRestored      = newFindings.NotRestored;
 				projectsShortOfReferences = newFindings.Partial;
