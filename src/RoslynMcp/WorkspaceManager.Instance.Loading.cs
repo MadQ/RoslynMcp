@@ -548,7 +548,7 @@ internal sealed partial class WorkspaceManager
 		void AnnounceNotRestored(ProjectKey[] projects)
 		{
 			if(projects.Length > 0)
-				WatchNews.Post(Changes, $"Never restored, so their packages' types are not found: {ProjectKey.Names(projects)} "
+				WatchNews.Post(Changes, $"{WatchNews.NotRestored}, so their packages' types are not found: {ProjectKey.Names(projects)} "
 					+ $"(in '{loadPath}', no project.assets.json). roslyn_restore_packages restores them and reloads the workspace.");
 		}
 		

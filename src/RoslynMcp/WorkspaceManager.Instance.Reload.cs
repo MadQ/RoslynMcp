@@ -370,6 +370,10 @@ internal sealed partial class WorkspaceManager
 				// restore does not say it again at every edit.
 				AnnounceNotRestored([..newFindings.NotRestored.Except(projectsNotRestored)]);
 				
+				// A notice nobody took yet is not said after the restore that ends it.
+				if(newFindings.NotRestored.Length == 0)
+					WatchNews.Withdraw(Changes, WatchNews.NotRestored);
+				
 				projectsNotRestored      = newFindings.NotRestored;
 				projectsShortOfReferences = newFindings.Partial;
 

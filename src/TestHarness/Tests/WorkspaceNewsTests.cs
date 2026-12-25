@@ -56,8 +56,10 @@ static class WorkspaceNewsTests
 				var first     = await ctx.CallToolJsonAsync("roslyn_list_types", new { projectPath = short1.Csproj });
 				var second    = await ctx.CallToolJsonAsync("roslyn_list_types", new { projectPath = short1.Csproj });
 				
+				// By the fixture's name, for the answer about the other one: on an SDK that resolves
+				// no references without a restore that fixture has a notice of its own, rightly.
 				var ok = loading?["error"] is not null
-					&& !Caution(elsewhere).Contains(notice)
+					&& !Caution(elsewhere).Contains(Path.GetFileName(short1.Dir))
 					&& !Caution(info).Contains(notice)
 					&& Caution(first).Contains(notice) && Caution(first).Contains(Path.GetFileName(short1.Dir))
 					&& !Caution(second).Contains(notice);

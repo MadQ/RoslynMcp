@@ -189,7 +189,7 @@ internal abstract partial class RoslynMcpTool
 		/// </summary>
 		internal void NoteStored() => cacheTag ??= "STORED";
 		
-		/// <summary>Stores a caution to be merged into the next <see cref="Outcome{T}"/> result (only if that result has no caution of its own).</summary>
+		/// <summary>Stores a caution to be merged into the next <see cref="Outcome{T}"/> result (only if that result has no caution of its own). What a workspace has to say unasked does not go through here: it is joined to whatever caution the answer has (<see cref="AddCaution"/>).</summary>
 		public void SetCaution(string caution) => pendingCaution = caution;
 		
 		/// <summary>

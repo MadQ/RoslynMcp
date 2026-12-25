@@ -512,10 +512,12 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 		}
 	}
 	
-	// Says once, on the next tool answer, that part of the workspace is not watched: an agent
-	// that never asks roslyn_check_drift would otherwise not learn that new files go unseen.
-	// Once per state: the same roots failing again at the next reload are not news. A state is
-	// taken as said only when the news was accepted; a full queue means it is tried again.
+	// Says once, on the next tool answer about this workspace, that part of it is not watched:
+	// an agent that never asks roslyn_check_drift would otherwise not learn that new files go
+	// unseen. Once per state: the same roots failing again at the next reload are not news. A
+	// state is taken as said only when the news was accepted; a workspace with its fill of
+	// notices means it is tried again. What was to be said about the state before is taken
+	// back first: it is no longer so, and with every root watched there is nothing to say.
 	void AnnounceUnwatched()
 	{
 		var    status = Status;
@@ -526,7 +528,9 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 				
 				return;
 		
-		if(status.HasProblem && !WatchNews.Post(workspace, $"File watching is off for {status.Extent} '{rootPath}': {status.Problem} roslyn_check_drift lists the directories."))
+		WatchNews.Withdraw(workspace, WatchNews.Unwatched);
+		
+		if(status.HasProblem && !WatchNews.Post(workspace, $"{WatchNews.Unwatched} for {status.Extent} '{rootPath}': {status.Problem} roslyn_check_drift lists the directories."))
 			
 			return;
 		

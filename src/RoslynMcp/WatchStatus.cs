@@ -88,6 +88,10 @@ internal static class WatchNews
 	// More than a few for one workspace are one cause seen several times; the rest is in roslyn_check_drift.
 	const int Limit = 4;
 	
+	// How each kind of notice begins, which is what it is withdrawn by.
+	internal const string NotRestored = "Never restored";
+	internal const string Unwatched   = "File watching is off";
+	
 	// False when the workspace has its fill: the caller then has not said it, and says it again later.
 	internal static bool Post(WorkspaceChangeCounter about, string news)
 	{
@@ -132,6 +136,24 @@ internal static class WatchNews
 					(taken ??= []).AddRange(notes);
 			
 			return taken is null ? null : string.Join(' ', taken);
+		}
+	}
+	
+	// Takes back what a workspace was going to say of one kind, once it is no longer so: a
+	// notice waits for an answer about its workspace, and after a restore and a reload, or a
+	// reload that started the watchers, the first such answer named a problem that was gone.
+	internal static void Withdraw(WorkspaceChangeCounter about, string kind)
+	{
+		lock(gate) {
+			
+			if(!pending.TryGetValue(about, out var notes))
+				
+				return;
+			
+			notes.RemoveAll(note => note.StartsWith(kind, StringComparison.Ordinal));
+			
+			if(notes.Count == 0)
+				pending.Remove(about);
 		}
 	}
 	
