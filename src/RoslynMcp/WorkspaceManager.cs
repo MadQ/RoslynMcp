@@ -693,6 +693,14 @@ internal sealed partial class WorkspaceManager : IDisposable
 	
 	
 	/// <summary>
+	///     Takes in what changed on disk in the workspace serving this path, before a call
+	///     compiles — see <c>WorkspaceInstance.CatchUp</c>. Outside the cache lock: it reads files.
+	/// </summary>
+	public void CatchUp(string resolvedProjectPath)
+		=> GetOrLoadInstance(resolvedProjectPath).CatchUp();
+	
+	
+	/// <summary>
 	///     Flags a full reload of the workspace serving this path — see <c>WorkspaceInstance.RequestReload</c>.
 	///     A workspace that is not loaded has nothing to flag: its first load reads the new state.
 	/// </summary>

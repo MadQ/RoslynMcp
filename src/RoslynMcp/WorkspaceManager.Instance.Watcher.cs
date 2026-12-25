@@ -76,7 +76,13 @@ internal sealed partial class WorkspaceManager
 		///         disk; it lies under <c>obj</c> too, and is not taken for a deletion.
 		///     </para>
 		/// </summary>
-		void ReconcileMissedChanges(DateTime sinceUtc)
+		void ReconcileMissedChanges(DateTime sinceUtc) => ReconcileMissedChanges(sinceUtc, perCall: false);
+		
+		// perCall: the scan of a call that catches up before it compiles (#647), which runs again
+		// and again and so queues one write of a project file once. The scan after a load, a reload
+		// or a watcher failure queues whatever it finds: it is the one that finds a project file
+		// written while a reload was loading, whose flag that reload cleared.
+		void ReconcileMissedChanges(DateTime sinceUtc, bool perCall)
 		{
 			// Runs on a pool thread, possibly after Dispose: PeekSolution takes a lock that
 			// Dispose tears down.
@@ -166,8 +172,20 @@ internal sealed partial class WorkspaceManager
 					
 					try {
 						
-						if(File.GetLastWriteTimeUtc(path) <= sinceUtc)
+						var writtenUtc = File.GetLastWriteTimeUtc(path);
+						
+						if(writtenUtc <= sinceUtc)
 							continue;
+						
+						// Once per write (#647). The scan now also runs before a call compiles, and a
+						// project file is newer than the sync clock for as long as its reload is
+						// pending or deferred, and for good when its time is ahead of this
+						// machine's clock (a share, a dated archive): queued at every scan, each
+						// call flagged a reload for a change that had had one.
+						if(perCall && queuedProjectWrites.TryGetValue(path, out var queuedUtc) && queuedUtc == writtenUtc)
+							continue;
+						
+						queuedProjectWrites[path] = writtenUtc;
 					}
 					catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 						continue;
@@ -401,7 +419,7 @@ internal sealed partial class WorkspaceManager
 				
 				
 				if(debounceTimer is null)
-					debounceTimer = new Timer(FlushPendingChanges, null, DebounceMs, Timeout.Infinite);
+					debounceTimer = new Timer(FlushOnTimer, null, DebounceMs, Timeout.Infinite);
 				
 				else
 					debounceTimer.Change(DebounceMs, Timeout.Infinite);
@@ -504,6 +522,104 @@ internal sealed partial class WorkspaceManager
 				
 				return true;
 			}
+		}
+		
+		// One flush at a time (#647). A call that catches up with the disk flushes on its own thread,
+		// and beside the timer's flush each would compare files with a solution the other is moving.
+		readonly Lock flushGate = new();
+		
+		// The write time each project file had when the scan last queued it, so that one write is
+		// queued once however often the scan runs.
+		readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> queuedProjectWrites = new(SecurityBoundary.PathComparer);
+		
+		// When the scan of the last catch-up ended and how long it took, in milliseconds of
+		// Environment.TickCount64. Read and written without a lock: two calls that both scan cost a
+		// scan, nothing else.
+		long lastScanEndedMs;
+		long lastScanTookMs;
+		
+		const int MaxScanPauseMs = 1500;
+		
+		// The timer's flush. It never waits for the gate: a callback that waited would hold a pool
+		// thread for as long as the running flush takes, once per debounce period. What was queued
+		// since stays queued, and the timer is set again for it.
+		void FlushOnTimer(object? _)
+		{
+			// Timer callbacks must never throw — unhandled exceptions crash the process.
+			try {
+				
+				if(!flushGate.TryEnter()) {
+					
+					lock(debounceLock) {
+						
+						if(!Gone)
+							debounceTimer?.Change(DebounceMs, Timeout.Infinite);
+					}
+					
+					return;
+				}
+				
+				try {
+					FlushPendingChanges(null);
+				}
+				finally {
+					flushGate.Exit();
+				}
+			}
+			catch(Exception) {
+				// A timer disposed between the check and the call. The next report starts another.
+			}
+		}
+		
+		/// <summary>
+		///     Takes in what changed on disk before a call compiles (#647). A change made outside the
+		///     server reaches the workspace a debounce after the last report of a burst, and a build
+		///     or a diagnostics call inside that time answered from the text before the edit: the
+		///     errors of code that was already fixed, and for a build no build at all. The scan that
+		///     follows a load is run from the last moment the disk was known, for what no watcher has
+		///     reported yet, and whatever is queued is flushed now, on the caller's thread. A reload
+		///     the flush flags (a new source file, a project file) is run by the call's own next
+		///     request for the solution.
+		///     <para>
+		///         Not found: a props or lock file edited in place, which the scan does not look
+		///         for, and a file that cannot be read at this moment, which is put back for the
+		///         timer as always.
+		///     </para>
+		/// </summary>
+		public void CatchUp()
+		{
+			if(Gone)
+				
+				return;
+			
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			
+			// The scan asks the file system about every document and walks the directories, which is
+			// milliseconds for most solutions and can be seconds for a very large one or a slow
+			// mount. It is for what no watcher has reported yet, so it is paced by its own cost: not
+			// again before ten times as long as the last one took has passed. A scan of 10 ms runs
+			// at practically every call. Never for longer than MaxScanPauseMs, which is below the
+			// margin the scan takes off the sync clock (ReconcileTolerance): the flush below moves
+			// that clock also when the scan was left out, and a document written during a longer
+			// pause would lie before the next scan's margin and never be looked at. What the
+			// watchers did report is flushed below at every call.
+			if(Environment.TickCount64 - Volatile.Read(ref lastScanEndedMs) >= Math.Min(10 * Volatile.Read(ref lastScanTookMs), MaxScanPauseMs)) {
+				
+				var began = Environment.TickCount64;
+				
+				ReconcileMissedChanges(LastSyncedUtc, perCall: true);
+				
+				Volatile.Write(ref lastScanTookMs, Environment.TickCount64 - began);
+				Volatile.Write(ref lastScanEndedMs, Environment.TickCount64);
+			}
+			
+			// Waited for: a flush that is running holds reports this call is here for.
+			lock(flushGate)
+				FlushPendingChanges(null);
+			
+			// Said when it shows in a call's time.
+			if(clock.ElapsedMilliseconds >= 250)
+				logger.LogInfo("Sync", $"Catching up with the disk before a compile took {clock.ElapsedMilliseconds} ms ({loadPath})");
 		}
 		
 		void FlushPendingChanges(object? _)
@@ -706,14 +822,18 @@ internal sealed partial class WorkspaceManager
 			}
 			catch(Exception) {
 				// Swallow — best effort. Next FSW event or explicit InvalidateFile will retry.
+				// And the next scan: a project file it queued may have been in the batch that was lost.
+				queuedProjectWrites.Clear();
 			}
 		}
 		
 		// The text a document holds, also when it is not at hand. Waited for in place, since Roslyn
-		// has no synchronous way to ask. For the watcher's flush only: a timer callback on a pool
-		// thread, with no context to come back to and no lock held, so the wait is one read, from
-		// Roslyn's store or from one file, and on a starved pool it lasts until the pool has a
-		// thread for it. Never under a lock that pool threads queue on, where it may not end:
+		// has no synchronous way to ask. For the flush only: a timer callback on a pool thread, or a
+		// call that catches up before it compiles (#647), with no context to come back to, so the
+		// wait is one read, from Roslyn's store or from one file, and on a starved pool it lasts
+		// until the pool has a thread for it. The one lock held is flushGate, which only other
+		// catch-up calls wait for (the timer's callback never does): they stall with it, and do not
+		// deadlock. Never under a lock that every pool thread may queue on, where it may not end:
 		// HasCurrentText runs under one and does not ask.
 		static SourceText HeldText(TextDocument document)
 			=> document.TryGetText(out var held)

@@ -295,6 +295,18 @@ internal sealed class WorkspaceResolver
 	}
 	
 	
+	/// <summary>
+	///     Takes in what changed on disk in the workspace serving <paramref name="projectPath"/>,
+	///     for a call that is about to compile (#647).
+	/// </summary>
+	public void CatchUpWithDisk(string projectPath)
+	{
+		var (resolved, _) = ResolveWithKind(projectPath);
+		
+		manager.CatchUp(resolved);
+	}
+	
+	
 	/// <summary>Flags a full reload of the workspace serving <paramref name="projectPath"/> (#399).</summary>
 	public void RequestReload(string projectPath, string reason)
 	{

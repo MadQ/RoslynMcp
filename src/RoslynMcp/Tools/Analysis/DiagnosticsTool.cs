@@ -82,11 +82,24 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// holding the file, found the way every file-anchored tool finds it — a short name that two
 		// projects' files end with is ambiguous_file, never the two files' diagnostics merged.
 		var givenPath     = projectPath;
+		
+		// An edit made outside the server a moment ago is diagnosed, not the text before it (#647).
+		// Before the file is looked up, so that a file created a moment ago is found in its project
+		// by the reload this flags. At a root of several solutions the path given is no workspace,
+		// and the call only lands in one with the file: there it follows the lookup.
+		var atSetRoot = workspace.SolutionSetContext(projectPath) is not null;
+		
+		if(!atSetRoot)
+			CatchUpWithDisk(projectPath);
+		
 		var solutionGiven = filePath is not null && ResolvedSolutionPath(projectPath) is not null;
 		
 		if(filePath is not null && !TryResolveProjectArg(projectPath, filePath, out projectPath, out var fileError))
 			
 			return scope.Error(fileError);
+		
+		if(atSetRoot)
+			CatchUpWithDisk(projectPath);
 		
 		// What the path stands for, compilation by compilation (#376): every project of a solution,
 		// and every target framework of a project — each is compiled on its own, and an error under
@@ -390,6 +403,11 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		if(analyzerNote is not null)
 			hint = hint is null ? analyzerNote : $"{analyzerNote} {hint}";
 		
+		// "0 errors" without the analyzers is not "the build passes" where their findings are
+		// errors (#647): a clean answer was followed by a build that failed on CA1416 and RS0016.
+		if(!includeAnalyzers && errorCount == 0 && await AnalyzerErrorsNoteAsync(targets.Select(target => target.Project), cancellationToken) is { } notRun)
+			hint = hint is null ? notRun : $"{hint} {notRun}";
+		
 		// How many analyzers ran, and how many of them the project's references gave: a clean answer
 		// from a run in which the project's own analyzers did not load reads like one from a run with
 		// them, and Roslyn says nothing (#421). A note used to carry the two counts and went with #579.
@@ -462,6 +480,57 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		scope.Record(DiagnosticPlace.GroupingNote(served.Items));
 		
 		return scope.Outcome(summary, Shape(served));
+	}
+	
+	// An analyzer-config line that makes an analyzer's finding an error: one id that is not the
+	// compiler's, or all of them.
+	static readonly System.Text.RegularExpressions.Regex AnalyzerErrorLine = new(
+		@"^\s*dotnet_(diagnostic\.(?!(CS|SYSLIB|NU|MSB|NETSDK)\d)\w+|analyzer_diagnostic(\.\w[\w.-]*)?)\.severity\s*=\s*error\b",
+		System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+	
+	// The ids that are no analyzer's: the compiler's (SYSLIB is its report of an obsolete API),
+	// NuGet's and MSBuild's. The SDK raises NU1605 and SYSLIB0011 to errors in every project, so
+	// without this every project made "analyzer findings errors".
+	static readonly string[] NotAnAnalyzers = ["CS", "SYSLIB", "NU", "MSB", "NETSDK"];
+	
+	/// <summary>
+	///     What to say with a clean answer that ran no analyzer, for projects whose build fails on
+	///     analyzer findings (#647): warnings as errors (<c>TreatWarningsAsErrors</c>), an id that
+	///     is not the compiler's raised to error (<c>WarningsAsErrors</c>), or an analyzer-config
+	///     file with such a line. Null where no project has analyzers and such a setting. The
+	///     compiler's own warnings need no word: the compilation already reports them as errors.
+	///     Read off the options and the config text, without running an analyzer, so it says that
+	///     a build may fail, never that it will.
+	/// </summary>
+	static async Task<string?> AnalyzerErrorsNoteAsync(IEnumerable<Project?> projects, CancellationToken cancellationToken)
+	{
+		var strict = new HashSet<string>(SecurityBoundary.PathComparer);
+		
+		foreach(var project in projects) {
+			
+			if(project is not { CompilationOptions: { } options, AnalyzerReferences.Count: > 0 } || strict.Contains(project.FilePath ?? project.Name))
+				continue;
+			
+			var raised = options.GeneralDiagnosticOption == ReportDiagnostic.Error
+				|| options.SpecificDiagnosticOptions.Any(option => option.Value == ReportDiagnostic.Error && !NotAnAnalyzers.Any(prefix => option.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)));
+			
+			if(!raised)
+				// The files a person writes, by their names: the SDK's own global configs
+				// (analysislevel_*.globalconfig) come with every project and are not the project's choice.
+				foreach(var config in project.AnalyzerConfigDocuments.Where(config => Path.GetFileName(config.FilePath) is ".editorconfig" or ".globalconfig"))
+					if(AnalyzerErrorLine.IsMatch((await config.GetTextAsync(cancellationToken)).ToString())) {
+						
+						raised = true;
+						break;
+					}
+			
+			if(raised)
+				strict.Add(project.FilePath ?? project.Name);
+		}
+		
+		return strict.Count == 0 ? null
+			: $"Analyzers were not run, and {(strict.Count == 1 ? "the project makes" : $"{strict.Count} projects make")} analyzer findings errors (warnings as errors, or an id set to error), "
+				+ "so a build can fail on a finding that is not here (CA…, IDE…, a package's): includeAnalyzers: true runs them.";
 	}
 	
 	/// <summary>

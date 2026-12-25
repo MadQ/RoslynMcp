@@ -34,7 +34,7 @@ internal sealed class CompileCheck
 	///     once its errors were in hand and before they were compared with the ones it had, how
 	///     many it has; <see cref="FromLoad"/> is the number of added errors set aside as the load's.
 	/// </summary>
-	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, string[] Left, string? Uncompared, int FromLoad);
+	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, string[] Left, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles);
 	
 	readonly Solution    before;
 	readonly Solution    after;
@@ -187,6 +187,10 @@ internal sealed class CompileCheck
 		var reached  = new HashSet<ProjectId>();
 		var fromLoad = new HashSet<(string Code, string File, int Start)>();
 		
+		// The errors the batch leaves that were there before it (#647): "no new errors" was read
+		// as "it compiles". By place, since a file is compiled once per target framework.
+		var standing = new HashSet<(string Code, string File, int Start)>();
+		
 		string? uncompared = null;
 		
 		try {
@@ -250,6 +254,9 @@ internal sealed class CompileCheck
 						
 						fresh.Add(error);
 					}
+					
+					foreach(var error in has.Except(fresh))
+						standing.Add((error.Id, Key(error).File, error.Location.SourceSpan.Start));
 				}
 				
 				// What a missing reference comes out as, where the load is known to be short of one:
@@ -296,6 +303,19 @@ internal sealed class CompileCheck
 		foreach(var key in left.Keys)
 			compiled.Remove(key);
 		
-		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Values.Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count);
+		// The files with the most of them first, three at most: the count is the news, and the
+		// diagnostics list the rest.
+		string[] standingFiles =
+		[
+			..standing
+				.Where(error => error.File.Length > 0)
+				.GroupBy(error => error.File, SecurityBoundary.PathComparer)
+				.OrderByDescending(file => file.Count())
+				.ThenBy(file => file.Key, StringComparer.OrdinalIgnoreCase)
+				.Take(3)
+				.Select(file => nameOf(file.Key) ?? file.Key)
+		];
+		
+		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Values.Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count, standing.Count, standingFiles);
 	}
 }
