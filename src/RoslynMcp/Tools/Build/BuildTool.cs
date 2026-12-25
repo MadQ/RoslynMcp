@@ -38,7 +38,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		RegexOptions.Compiled | RegexOptions.IgnoreCase
 	);
 	
-	[McpServerTool(Name = "roslyn_build_project", Title = "Build Project", OpenWorld = false, Destructive = false)]
+	[McpServerTool(Name = "roslyn_build_project", Title = "Build Project", OpenWorld = true, Destructive = false)]
 	[Description(
 		"Fully validate the project — use this before committing or when you need confidence it completely builds. " +
 		"Runs in two tiers: (1) Roslyn in-process C# type/symbol check — fast, no process spawn; " +
@@ -46,6 +46,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		"(2) 'dotnet build' when Roslyn is clean — catches what Roslyn cannot see: " +
 		"MSBuild target errors, SDK version issues, and source generator problems. " +
 		"The build runs without a restore (--no-restore): roslyn_restore_packages restores packages. " +
+		"A build that ran answers outputs[], the assembly each project wrote (project, path), as MSBuild reported it. " +
+		"artifactsPath puts all of the build's output below another folder and leaves the usual bin and obj alone: for when the binaries there are in use " +
+		"(a running application holds them, MSB3027/MSB3021) or must not be replaced. Only such a build restores first, into that folder, and so may reach the NuGet feeds. " +
 		"Does not modify source files. " +
 		"To check whether code compiles, use roslyn_get_diagnostics instead — it answers in-process, without spawning a build. " +
 		"Build once per solution, not once per project: projects in one solution share build output, so omit projectPath " +
@@ -74,9 +77,10 @@ internal sealed class BuildTool : RoslynMcpTool
 			"(broken .targets file, generator crash), or when roslyn_check_drift reports " +
 			"workspace_healthy: false — skips the Roslyn fast-path entirely. Never set it just to confirm code compiles."
 		)] bool forceBuild = false,
-		[Description("When true, warnings are listed only for the files the git working tree changes (modified, added or untracked, staged or not); the ones in other files are counted in not_listed ('25 warning(s) in 14 unchanged file(s)'). Errors are always listed. warning_count still counts every warning. Default: false.")] bool changedOnly = false)
+		[Description("When true, warnings are listed only for the files the git working tree changes (modified, added or untracked, staged or not); the ones in other files are counted in not_listed ('25 warning(s) in 14 unchanged file(s)'). Errors are always listed. warning_count still counts every warning. Default: false.")] bool changedOnly = false,
+		[Description("A folder for all of this build's output, inside the workspace, relative to its root or absolute (e.g. 'artifacts/alt'): bin and obj go below it (dotnet build --artifacts-path) and the usual output folders are not touched. The build then restores into that folder first. Needs SDK-style projects and a .NET SDK 8 or later. Omit to build where the projects build by themselves.")] string? artifactsPath = null)
 	{
-		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild, changedOnly });
+		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild, changedOnly, artifactsPath });
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -94,6 +98,40 @@ internal sealed class BuildTool : RoslynMcpTool
 		// reported from the root of a set above it (#626). A relative path MSBuild prints is
 		// relative to it.
 		var buildDirectory = WalkRootOf(rootPath);
+		
+		// Where the output goes when the call says so (#660): a folder the boundary allows, as
+		// every path a tool writes to, handed to dotnet as the boundary resolved it, so that what
+		// was approved is where the build writes.
+		string? artifacts = null;
+		
+		if(!string.IsNullOrWhiteSpace(artifactsPath)) {
+			
+			if(!TryResolveFileContext(projectPath, out _, out var writable, out var contextError))
+				
+				return scope.Error(contextError);
+			
+			string full;
+			
+			try {
+				full = Path.GetFullPath(artifactsPath, buildDirectory);
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+				
+				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' is no path: {ex.Message}"));
+			}
+			
+			if(writable.ResolveAllowed(full) is not { } approved)
+				
+				return scope.Error(OutsideWorkspaceError(artifactsPath, full, writable) with {
+					Hint = "artifactsPath must be a folder inside the workspace: the build writes there. Name one below the workspace root, e.g. 'artifacts/alt'."
+				});
+			
+			if(File.Exists(approved))
+				
+				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' is a file. Name a folder."));
+			
+			artifacts = approved;
+		}
 		
 		var read = Reader(rootPath);
 		
@@ -165,7 +203,8 @@ internal sealed class BuildTool : RoslynMcpTool
 		// MSBuild gate for its whole length to fail with NETSDK1004 (#399 review). The advice is the
 		// answer. forceBuild still builds, as asked. Not for a target outside the loaded workspace: its
 		// health was not narrowed to it, so the workspace's other projects would decide for it.
-		if(!forceBuild && !outsideWorkspace && health is { OnlyNeedsRestore: true }) {
+		// Nor for a build into a folder of its own, which restores there first (#660).
+		if(!forceBuild && !outsideWorkspace && artifacts is null && health is { OnlyNeedsRestore: true }) {
 			
 			var reason = $"The workspace {health.Problem}. Builds run with --no-restore, so this one could only fail: call "
 				+ "roslyn_restore_packages first, then roslyn_build_project again.";
@@ -389,7 +428,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			foreach(var target in buildTargets) {
 				
-				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings), buildDirectory, scope, cancellationToken);
+				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings, artifacts), buildDirectory, scope, cancellationToken);
 				
 				output  += text;
 				elapsed += took;
@@ -452,6 +491,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		scope.Record(DiagnosticPlace.GroupingNote(diagnostics));
 		
 		var succeeded = failedOutput is null;
+		var outputs   = OutputsOf(output, rootPath);
 		var inherited = InheritedConfiguration();
 		
 		// When genuinely failed with no structured errors (locked file, linker, restore),
@@ -472,6 +512,10 @@ internal sealed class BuildTool : RoslynMcpTool
 			exitCode:     exitCode,
 			errorDetails: errorDetails
 		) with {
+			// Bounded: a solution of hundreds of projects has a line each.
+			Outputs     = outputs.Length == 0 ? null : outputs.Length > MaxOutputs ? outputs[..MaxOutputs] : outputs,
+			OutputCount = outputs.Length > MaxOutputs ? outputs.Length : null,
+			
 			// What the session set; else the server's Configuration environment variable, which
 			// MSBuild takes for the property and the build is started with; else Debug, said to be
 			// the default it is: a project or a solution can name another, which only an
@@ -518,13 +562,25 @@ internal sealed class BuildTool : RoslynMcpTool
 		}
 	}
 	
-	static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings)
+	static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings, string? artifacts)
 	{
-		// --no-restore: restore is separate; /v:quiet: only errors/warnings + summary line.
-		// -tl:off: disable terminal logger — it activates even with redirected output in some
-		// SDK versions and produces an indented format that breaks the DiagnosticLine regex.
-		var args = new List<string> { "build", csprojPath, "--no-restore", "/nologo", "/v:quiet", "-tl:off" }
+		// /v:minimal: errors, warnings, the summary line, and one line per project built that
+		// names what it wrote ("Foo -> path\Foo.dll"), which the answer lists (#660); quiet left
+		// those out. -tl:off: disable terminal logger — it activates even with redirected output
+		// in some SDK versions and produces an indented format that breaks the DiagnosticLine regex.
+		var args = new List<string> { "build", csprojPath, "/nologo", "/v:minimal", "-tl:off" }
 		;
+		
+		// --no-restore: restore is separate. Not into a folder of the call's own: the intermediate
+		// output moves there with the rest, so what was restored is not there, and the build
+		// restores into it first.
+		if(artifacts is null)
+			args.Add("--no-restore");
+		else {
+			
+			args.Add("--artifacts-path");
+			args.Add(artifacts);
+		}
 		
 		if(tfm is not null) {
 			
@@ -556,6 +612,36 @@ internal sealed class BuildTool : RoslynMcpTool
 		// Every TFM starts with "net" (net48, netstandard2.0, net10.0-windows); a project whose own name
 		// merely ends in parentheses is not one framework of several.
 		return open > 0 && name.AsSpan(open + 1).StartsWith("net", StringComparison.OrdinalIgnoreCase) ? name[(open + 1)..^1] : null;
+	}
+	
+	// The line MSBuild prints for each project it built, at minimal verbosity:
+	//   Foo -> E:\repo\src\Foo\bin\Debug\net10.0\Foo.dll
+	// Not translated, and the one statement of where the output is that holds for an artifacts
+	// layout and a redirected output folder too.
+	static readonly Regex OutputLine = new(@"^\s*(?<project>\S.*?) -> (?<path>\S.*?)\s*$", RegexOptions.Multiline);
+	
+	const int MaxOutputs = 30;
+	
+	/// <summary>
+	///     What the build wrote, per project (#660), from its own output: an agent about to run
+	///     what it had built looked the folder up by hand, and at the file's time to know that it
+	///     was this build's. Only a rooted path counts, so that no other line with an arrow is
+	///     taken for one; a multi-targeted project has a line per framework.
+	/// </summary>
+	static BuildOutput[] OutputsOf(string output, string rootPath)
+	{
+		var seen    = new HashSet<string>(SecurityBoundary.PathComparer);
+		var outputs = new List<BuildOutput>();
+		
+		foreach(Match match in OutputLine.Matches(output)) {
+			
+			var path = match.Groups["path"].Value;
+			
+			if(Path.IsPathRooted(path) && seen.Add(path))
+				outputs.Add(new(match.Groups["project"].Value, TryMakeRelative(path, rootPath) ?? path));
+		}
+		
+		return [..outputs];
 	}
 	
 	/// <summary>

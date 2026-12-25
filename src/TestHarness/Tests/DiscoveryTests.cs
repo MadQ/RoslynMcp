@@ -110,11 +110,12 @@ static class DiscoveryTests
 			
 			// The MCP spec reads a tool with no openWorldHint as one that may reach outside the
 			// machine, so a tool that leaves it out tells a client it does. Every tool sets it,
-			// and only the restore, which downloads from NuGet feeds, sets it true: the build runs
-			// with --no-restore. (A project SDK hosted on NuGet is still fetched at evaluation, by
-			// any load, which no annotation covers.) A new tool that forgets it, or a tool that
-			// starts to reach a feed without saying so, fails here.
-			new("tools/list: every tool sets openWorldHint, and only roslyn_restore_packages is open-world",
+			// and only two set it true: the restore, which downloads from NuGet feeds, and the
+			// build, which runs with --no-restore but restores first when it is given a folder of
+			// its own for its output (artifactsPath, #660). (A project SDK hosted on NuGet is still
+			// fetched at evaluation, by any load, which no annotation covers.) A new tool that
+			// forgets it, or a tool that starts to reach a feed without saying so, fails here.
+			new("tools/list: every tool sets openWorldHint, and only the restore and the build are open-world",
 				async () => {
 					
 					await ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/list", @params = new { } });
@@ -134,7 +135,7 @@ static class DiscoveryTests
 					var unset = Names(tool => tool?["annotations"]?["openWorldHint"] is null);
 					var open  = Names(tool => tool?["annotations"]?["openWorldHint"]?.GetValue<bool>() == true);
 					
-					return unset.Length == 0 && open is ["roslyn_restore_packages"]
+					return unset.Length == 0 && open.Order(StringComparer.Ordinal).SequenceEqual(["roslyn_build_project", "roslyn_restore_packages"])
 						? (true, $"{tools.Count} tools")
 						: (false, $"unset: [{string.Join(", ", unset)}]; open-world: [{string.Join(", ", open)}]");
 				}),
