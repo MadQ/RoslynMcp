@@ -509,6 +509,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		activeScope.Value?.Record(workspace.GetResolutionKind(projectPath) switch {
 			
 			ResolutionKind.Directory          => "dir→.csproj",
+			ResolutionKind.Solution when !WorkspaceManager.IsSolutionPath(projectPath) => "dir→solution",
 			ResolutionKind.FileWalkUp         => "file→.csproj",
 			ResolutionKind.InferredFromCache  => $"inferred from '{Path.GetFileName(projectPath)}'",
 			ResolutionKind.Adhoc              => "adhoc (no .csproj)",
@@ -1441,8 +1442,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		if(kept is null || !SecurityBoundary.PathComparer.Equals(kept.Root, root) || Environment.TickCount64 - kept.At > 5_000) {
 			
 			// The walk starts at the directory of the path it is given, so a name inside the root
-			// makes it start at the root itself: a directory with a solution and no project file
-			// is an AdhocWorkspace too.
+			// makes it start at the root itself: a directory with several solutions, none of them
+			// pinned, and no project file is an AdhocWorkspace too (#656: with one it is that solution).
 			kept       = new(root, WorkspaceAbove(Path.Combine(root, "_")), Environment.TickCount64);
 			adhocAbove = kept;
 		}
@@ -1461,7 +1462,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		// The nearest file is named, not vouched for: loose files beside a repository's projects
 		// are compiled by none of them.
 		var place = SecurityBoundary.PathComparer.Equals(Path.GetDirectoryName(above), root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-			? $"'{root}' holds '{above}' and no project file"
+			? $"'{root}' holds no project file and more than one solution, of which '{above}' is the first by name"
 			: $"'{root}' holds no project file and lies below '{above}'";
 		
 		return $"AdhocWorkspace in use ({Lacks}): {place}. If these files belong to it, pass that as projectPath instead.";
@@ -1737,7 +1738,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	
 	/// <summary>
 	///     The solution file <paramref name="projectPath"/> resolves to — an omitted projectPath whose
-	///     default is a solution, or an explicit .sln/.slnx — or <c>null</c> when it resolves to a single
+	///     default is a solution, an explicit .sln/.slnx, or a directory that stands for its solution (#656) — or <c>null</c> when it resolves to a single
 	///     project. Build-family tools target the whole solution in that case rather than whichever
 	///     project the workspace happens to list first. Call after a guarded resolution has succeeded.
 	/// </summary>

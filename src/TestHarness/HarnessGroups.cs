@@ -88,6 +88,7 @@ static class HarnessGroups
 		Group("Watcher Start-up",                          g => WatcherStartupTests.Build(g.Ctx)),
 		Group("Unwatched Roots",                           g => UnwatchedRootTests.Build(g.Ctx)),
 		Group("Workspace News",                            g => WorkspaceNewsTests.Build(g.Ctx)),
+		Group("Folder Solution",                           g => FolderSolutionTests.Build(g.Ctx)),
 		Group("Watcher Failures",                          g => WatcherFailureTests.Build(g.Ctx)),
 		Group("Watcher Through Writes",                    g => WatcherThroughWritesTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Moved Directory",                           g => MovedDirectoryTests.Build(g.Ctx)),

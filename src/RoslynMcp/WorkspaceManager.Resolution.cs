@@ -10,7 +10,7 @@ internal sealed partial class WorkspaceManager
 	///     Resolves a project path using smart inference:
 	///     - .sln/.slnx file → use directly
 	///     - .csproj file → use directly
-	///     - directory → search for .csproj
+	///     - directory → its one .csproj, else its one (or pinned) .sln/.slnx; never one above or below it
 	///     - source file → walk up to find .csproj
 	///     - bare filename → scan cached MSBuild workspaces
 	/// </summary>
@@ -45,20 +45,36 @@ internal sealed partial class WorkspaceManager
 			return (fullPath, ResolutionKind.Explicit);
 		}
 		
-		// Directory — search for .csproj.
+		// Directory — its one .csproj, else its one solution, else loose sources.
 		if(Directory.Exists(fullPath)) {
 			
-			var csprojPath = FindProjectInDirectory(fullPath);
-			
-			if(csprojPath is not null)
-				
-				return (csprojPath, ResolutionKind.Directory);
-			
 			// The root of the session's solution set is no directory of loose sources (#501): as
-			// an AdhocWorkspace it would be every source file of every solution below it.
+			// an AdhocWorkspace it would be every source file of every solution below it. Asked
+			// before anything is looked for in it: a project or solution file made in the root
+			// while the session runs (an umbrella solution an agent writes) would otherwise take
+			// over every call that names nothing, while the default and the listings still went
+			// by the set. The root is read anew after roslyn_reload.
 			if(IsSolutionSetRoot(fullPath))
 				
 				return (Path.TrimEndingDirectorySeparator(fullPath), ResolutionKind.SolutionSet);
+			
+			var csprojFiles = GetFilesSafe(fullPath, "*.csproj");
+			
+			if(csprojFiles.Length == 1)
+				
+				return (csprojFiles[0], ResolutionKind.Directory);
+			
+			// A folder with a solution and its projects in folders below it is how most repositories
+			// are laid out (#656). As loose sources it was answered without references or type
+			// information, and with a caution that named the solution in this very folder and asked
+			// for the call to be made again. Several project files beside the one solution are
+			// the solution's to name, and no longer a refusal.
+			if(SolutionIn(fullPath) is { } solution)
+				
+				return (solution, ResolutionKind.Solution);
+			
+			if(csprojFiles.Length > 1)
+				throw new MultipleProjectsFoundException(fullPath, csprojFiles);
 			
 			return (fullPath, ResolutionKind.Adhoc);
 		}
@@ -248,6 +264,40 @@ internal sealed partial class WorkspaceManager
 			return matches[0];
 		
 		throw new AmbiguousFileException(fileName, matches.ToArray());
+	}
+	
+	/// <summary>
+	///     The solution a directory given as <c>projectPath</c> stands for (#656): the one the
+	///     config file in that directory pins, else the only one in it, as the session's root is
+	///     read (<see cref="FindDefaultWorkspaceCandidate"/>). Only the directory itself: with a
+	///     solution found above it, a folder inside a repository would get that repository's root,
+	///     and a listing or a search that named the folder to stay inside it would cover the
+	///     whole solution, or read its pattern from the wrong place.
+	/// </summary>
+	/// <returns>
+	///     <c>null</c> for several solutions with none pinned, for none, and where the workspace
+	///     mode is adhoc: a solution path loads as loose sources there too, and the directory
+	///     keeps the answer it had.
+	/// </returns>
+	string? SolutionIn(string directory)
+	{
+		var solutions = SolutionFilesIn(directory);
+		
+		if(solutions.Length == 0)
+			
+			return null;
+		
+		if(MSBuildBootstrap.ResolvedMode == WorkspaceMode.Adhoc || ProjectConfig.EffectiveWorkspaceMode(directory, logger) == WorkspaceMode.Adhoc)
+			
+			return null;
+		
+		// The nearest config file may lie above the directory, and the solution it pins is then
+		// not one of this directory's.
+		if(ProjectConfig.ForPath(directory, logger).Solution is { } pinned && solutions.Contains(pinned, SecurityBoundary.PathComparer))
+			
+			return pinned;
+		
+		return solutions.Length == 1 ? solutions[0] : null;
 	}
 	
 	static string? FindProjectInDirectory(string directory)
