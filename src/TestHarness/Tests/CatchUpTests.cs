@@ -167,7 +167,8 @@ static class CatchUpTests
 				
 				if(output is null)
 					
-					return (false, "FAIL  (the build of the test before left no output file to hold)");
+					// The build test skips where dotnet restore cannot run, and then nothing was built.
+					return Skip.SetupUnavailable("no build output to hold: the build test before this one did not build");
 				
 				JsonNode? built;
 				

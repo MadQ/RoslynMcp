@@ -78,9 +78,6 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			
 			return scope.Error(rootError);
 		
-		// An edit made outside the server a moment ago is diagnosed, not the text before it (#647).
-		CatchUpWithDisk(projectPath);
-		
 		// A file is diagnosed in the project that compiles it. For a solution that is the project
 		// holding the file, found the way every file-anchored tool finds it — a short name that two
 		// projects' files end with is ambiguous_file, never the two files' diagnostics merged.
@@ -90,6 +87,11 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		if(filePath is not null && !TryResolveProjectArg(projectPath, filePath, out projectPath, out var fileError))
 			
 			return scope.Error(fileError);
+		
+		// An edit made outside the server a moment ago is diagnosed, not the text before it (#647).
+		// After the file has named its project: at a root of several solutions the path given is
+		// no workspace, and the call only lands in one with the file.
+		CatchUpWithDisk(projectPath);
 		
 		// What the path stands for, compilation by compilation (#376): every project of a solution,
 		// and every target framework of a project — each is compiled on its own, and an error under
@@ -475,7 +477,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 	// An analyzer-config line that makes an analyzer's finding an error: one id that is not the
 	// compiler's, or all of them.
 	static readonly System.Text.RegularExpressions.Regex AnalyzerErrorLine = new(
-		@"^\s*dotnet_(diagnostic\.(?!CS\d)\w+|analyzer_diagnostic(\.\w[\w.-]*)?)\.severity\s*=\s*error\b",
+		@"^\s*dotnet_(diagnostic\.(?!(CS|SYSLIB|NU|MSB|NETSDK)\d)\w+|analyzer_diagnostic(\.\w[\w.-]*)?)\.severity\s*=\s*error\b",
 		System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 	
 	// The ids that are no analyzer's: the compiler's (SYSLIB is its report of an obsolete API),

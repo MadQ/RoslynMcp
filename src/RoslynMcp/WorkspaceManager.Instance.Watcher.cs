@@ -166,8 +166,20 @@ internal sealed partial class WorkspaceManager
 					
 					try {
 						
-						if(File.GetLastWriteTimeUtc(path) <= sinceUtc)
+						var writtenUtc = File.GetLastWriteTimeUtc(path);
+						
+						if(writtenUtc <= sinceUtc)
 							continue;
+						
+						// Once per write (#647). The scan now also runs before a call compiles, and a
+						// project file is newer than the sync clock for as long as its reload is
+						// pending or deferred, and for good when its time is ahead of this
+						// machine's clock (a share, a dated archive): queued at every scan, each
+						// call flagged a reload for a change that had had one.
+						if(queuedProjectWrites.TryGetValue(path, out var queuedUtc) && queuedUtc == writtenUtc)
+							continue;
+						
+						queuedProjectWrites[path] = writtenUtc;
 					}
 					catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
 						continue;
@@ -510,6 +522,16 @@ internal sealed partial class WorkspaceManager
 		// and beside the timer's flush each would compare files with a solution the other is moving.
 		readonly Lock flushGate = new();
 		
+		// The write time each project file had when the scan last queued it, so that one write is
+		// queued once however often the scan runs.
+		readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> queuedProjectWrites = new(SecurityBoundary.PathComparer);
+		
+		// When the scan of the last catch-up ended and how long it took, in milliseconds of
+		// Environment.TickCount64. Read and written without a lock: two calls that both scan cost a
+		// scan, nothing else.
+		long lastScanEndedMs;
+		long lastScanTookMs;
+		
 		// The timer's flush. It never waits for the gate: a callback that waited would hold a pool
 		// thread for as long as the running flush takes, once per debounce period. What was queued
 		// since stays queued, and the timer is set again for it.
@@ -564,13 +586,27 @@ internal sealed partial class WorkspaceManager
 			
 			var clock = System.Diagnostics.Stopwatch.StartNew();
 			
-			ReconcileMissedChanges(LastSyncedUtc);
+			// The scan asks the file system about every document and walks the directories, which is
+			// milliseconds for most solutions and can be seconds for a very large one or a slow
+			// mount. It is for what no watcher has reported yet, so it is paced by its own cost: not
+			// again before ten times as long as the last one took has passed. A scan of 10 ms runs
+			// at practically every call, one of a second every ten seconds. What the watchers did
+			// report is flushed below at every call.
+			if(Environment.TickCount64 - Volatile.Read(ref lastScanEndedMs) >= 10 * Volatile.Read(ref lastScanTookMs)) {
+				
+				var began = Environment.TickCount64;
+				
+				ReconcileMissedChanges(LastSyncedUtc);
+				
+				Volatile.Write(ref lastScanTookMs, Environment.TickCount64 - began);
+				Volatile.Write(ref lastScanEndedMs, Environment.TickCount64);
+			}
 			
 			// Waited for: a flush that is running holds reports this call is here for.
 			lock(flushGate)
 				FlushPendingChanges(null);
 			
-			// The scan asks the file system about every document. Said when it shows in a call's time.
+			// Said when it shows in a call's time.
 			if(clock.ElapsedMilliseconds >= 250)
 				logger.LogInfo("Sync", $"Catching up with the disk before a compile took {clock.ElapsedMilliseconds} ms ({loadPath})");
 		}
@@ -779,10 +815,12 @@ internal sealed partial class WorkspaceManager
 		}
 		
 		// The text a document holds, also when it is not at hand. Waited for in place, since Roslyn
-		// has no synchronous way to ask. For the watcher's flush only: a timer callback on a pool
-		// thread, with no context to come back to and no lock held, so the wait is one read, from
-		// Roslyn's store or from one file, and on a starved pool it lasts until the pool has a
-		// thread for it. Never under a lock that pool threads queue on, where it may not end:
+		// has no synchronous way to ask. For the flush only: a timer callback on a pool thread, or a
+		// call that catches up before it compiles (#647), with no context to come back to, so the
+		// wait is one read, from Roslyn's store or from one file, and on a starved pool it lasts
+		// until the pool has a thread for it. The one lock held is flushGate, which only other
+		// catch-up calls wait for (the timer's callback never does): they stall with it, and do not
+		// deadlock. Never under a lock that every pool thread may queue on, where it may not end:
 		// HasCurrentText runs under one and does not ask.
 		static SourceText HeldText(TextDocument document)
 			=> document.TryGetText(out var held)

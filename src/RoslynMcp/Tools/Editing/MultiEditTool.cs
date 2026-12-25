@@ -418,7 +418,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					+ (check.Standing > 0
 						? $"; {check.Standing} error(s) that were there before the batch remain"
 							+ (check.StandingFiles.Length > 0 ? $" (in {string.Join(", ", check.StandingFiles)})" : "")
-							+ ", so the projects do not compile: roslyn_get_diagnostics lists them"
+							+ ": roslyn_get_diagnostics lists them"
 						: "");
 		}
 		
@@ -646,7 +646,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left.Count} project(s) not compiled; the errors listed are those found until then.");
 			
 			// A project two workspaces of the batch hold is named once.
-			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad, standing, [..standingFiles.Distinct(StringComparer.OrdinalIgnoreCase).Take(3)]);
+			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad, standing, [..standingFiles.Distinct(SecurityBoundary.PathComparer).Take(3)]);
 		}
 		finally {
 			

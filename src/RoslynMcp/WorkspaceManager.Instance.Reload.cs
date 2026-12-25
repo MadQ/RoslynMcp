@@ -373,6 +373,11 @@ internal sealed partial class WorkspaceManager
 				projectsNotRestored      = newFindings.NotRestored;
 				projectsShortOfReferences = newFindings.Partial;
 
+				// The sync clock moves before the flag is cleared (#647): a catch-up scan that found
+				// the flag cleared and the clock still at its old time took the project file this
+				// reload was for as written since, and flagged a second one.
+				MarkSynced();
+				
 				// Only clear the version counter if no new invalidation arrived between
 				// our load and the write-lock CAS — if one did, we'll reload again next call.
 				Interlocked.CompareExchange(ref reloadVersion, 0, gen)

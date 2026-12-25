@@ -312,7 +312,10 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		try {
 			workspace.CatchUpWithDisk(projectPath);
 		}
-		catch {
+		catch(Exception ex) {
+			
+			// In the log, since nothing else tells a call that compiled without it from one with.
+			logger.LogInfo("Sync", $"No catch-up with the disk before a compile ({projectPath}): {ex.GetType().Name}: {ex.Message}");
 		}
 	}
 	
