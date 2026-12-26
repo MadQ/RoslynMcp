@@ -87,7 +87,7 @@ static partial class HookCommand
 			+ "roslyn_get_project_info with properties answers a property's evaluated value and the lines that set it, and with items where a package or another item is declared; "
 			+ "roslyn_edit_project sets a property or a package's version by name, in whichever file sets it";
 		
-		const string BuildHint   = "Instead of dotnet build, prefer roslyn_build_project (projectPath optional): it checks Roslyn's diagnostics first, builds only when they are clean, "
+		const string BuildHint   = "Instead of dotnet build, prefer roslyn_build_project (projectPath optional; configuration for -c): it checks Roslyn's diagnostics first, builds only when they are clean, "
 			+ "and lists the errors under the declarations they are in; roslyn_get_diagnostics alone is the quick check that the code compiles.";
 		const string RestoreHint = "Instead of dotnet restore, prefer roslyn_restore_packages (projectPath optional): it also reloads the workspace, which does not see the assets file a restore writes.";
 		const string CleanHint   = "Instead of dotnet clean, prefer roslyn_clean_solution (projectPath optional).";

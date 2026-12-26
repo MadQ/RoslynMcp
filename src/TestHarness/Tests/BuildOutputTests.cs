@@ -29,6 +29,10 @@ static class BuildOutputTests
 		usual.Write("One.cs", "static class One660 { }\n");
 		apart.Write("Two.cs", "static class Two660 { }\n");
 		
+		var release = TestFixtures.NewMsBuildProject("BuildOutputRelease");
+		
+		release.Write("Only.cs", "static class Only {\n#if DEBUG\n#error only-in-debug\n#endif\n}\n");
+		
 		static (bool, string) Verdict(bool pass, JsonNode? answer, string? more = null) => pass
 			? (true, "PASS")
 			: (false, $"FAIL  ({answer?.ToJsonString() ?? "null"}{(more is null ? "" : $"; {more}")})");
@@ -107,8 +111,38 @@ static class BuildOutputTests
 					&& answer?["succeeded"] is null
 					&& Directory.GetFileSystemEntries(apart.PathOf("."), "*660*").Length == 0, answer);
 			}),
+			
+			// A configuration for one build (#670). The file has an #error under DEBUG, which the
+			// workspace is loaded with: the Roslyn check would stop any build on it, and a Debug build
+			// fails. That this one succeeds says the check was left out for a configuration the
+			// workspace is not loaded under, and that dotnet was given the configuration; that the
+			// assembly is under bin/Release says where it built.
+			new("build output: configuration builds under that configuration alone, without the workspace's Roslyn check", async () => {
+				
+				var restore = await ctx.CallToolJsonAsync("roslyn_restore_packages", new { projectPath = release.Csproj });
+				var debug   = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = release.Csproj });
+				var answer  = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = release.Csproj, configuration = "Release" });
+				var paths   = Paths(answer);
+				
+				return Verdict(debug?["succeeded"]?.GetValue<bool>() == false
+					&& answer?["succeeded"]?.GetValue<bool>() == true
+					&& answer?["build_skipped"]?.GetValue<bool>() != true
+					&& paths is [var only] && only.StartsWith("bin/Release/") && File.Exists(release.PathOf(only))
+					&& answer?["configuration"]?.GetValue<string>() == "Release"
+					&& (answer?["configuration_source"]?.GetValue<string>() ?? "").Contains("call"), answer, $"debug: {debug?.ToJsonString()}; restore: {restore?.ToJsonString()}");
+			}),
+			
+			// The name is the value of a property on dotnet's command line, as the session's is.
+			new("build output: a configuration that is no name is refused and nothing is built", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = release.Csproj, configuration = "Release;OutDir=escaped670" });
+				
+				return Verdict((answer?["error"]?.GetValue<string>() ?? "").Contains("Invalid configuration")
+					&& answer?["succeeded"] is null
+					&& Directory.GetFileSystemEntries(release.PathOf("."), "*670*").Length == 0, answer);
+			}),
 		};
 		
-		return new TestGroup($"Build Output ({tests.Count} tests)", tests, Teardown: () => { usual.Dispose(); apart.Dispose(); return Task.CompletedTask; });
+		return new TestGroup($"Build Output ({tests.Count} tests)", tests, Teardown: () => { usual.Dispose(); apart.Dispose(); release.Dispose(); return Task.CompletedTask; });
 	}
 }
