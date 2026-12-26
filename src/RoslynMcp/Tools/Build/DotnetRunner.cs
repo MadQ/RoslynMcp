@@ -82,12 +82,54 @@ internal static class DotnetRunner
 		}
 	}
 	
+	/// <summary>
+	///     Runs a dotnet command that builds nothing, outside the MSBuild gate and for no longer than
+	///     <paramref name="limit"/> (#662): a test run of minutes must not hold every workspace load
+	///     and build behind it, and a test that hangs must not hold the call. Past the limit the
+	///     process tree is ended and the answer is what it had written until then, with
+	///     <c>timedOut</c> set. Only for a command that writes nothing a build or a load reads:
+	///     <c>dotnet test --no-build</c>.
+	/// </summary>
+	internal static async Task<(string combined, TimeSpan elapsed, int exitCode, bool timedOut)> RunOutsideGateAsync(
+		IEnumerable<string> args,
+		string workingDirectory,
+		TimeSpan limit,
+		Action<string>? record = null,
+		CancellationToken ct = default)
+	{
+		record?.Invoke($"dotnet {string.Join(" ", args)}");
+		record?.Invoke($"cwd={workingDirectory}");
+		
+		ct.ThrowIfCancellationRequested();
+		
+		using var timer = new CancellationTokenSource(limit);
+		using var both  = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
+		
+		var written = "";
+		var clock   = Stopwatch.StartNew();
+		
+		try {
+			
+			var (combined, elapsed, exitCode) = await RunCoreAsync(args, workingDirectory, record, both.Token, previewOutput: true, partial: text => written = text);
+			
+			return (combined, elapsed, exitCode, false);
+		}
+		catch(OperationCanceledException) when(!ct.IsCancellationRequested) {
+			
+			// The limit, not the caller: the run is answered with what it wrote.
+			record?.Invoke($"ended after {clock.Elapsed.TotalSeconds:F0}s, the limit of the call");
+			
+			return (written, clock.Elapsed, -1, true);
+		}
+	}
+	
 	static async Task<(string combined, TimeSpan elapsed, int exitCode)> RunCoreAsync(
 		IEnumerable<string> args,
 		string workingDirectory,
 		Action<string>? record,
 		CancellationToken ct,
-		bool previewOutput)
+		bool previewOutput,
+		Action<string>? partial = null)
 	{
 		var psi = new ProcessStartInfo("dotnet") {
 			
@@ -137,6 +179,8 @@ internal static class DotnetRunner
 		
 		var sw = Stopwatch.StartNew();
 		
+		Task<string>? stdoutTask = null, stderrTask = null;
+		
 		try {
 			
 			// Start both reads before WaitForExitAsync — prevents deadlock when the process
@@ -144,9 +188,9 @@ internal static class DotnetRunner
 			// Use CancellationToken.None for the drains: ct controls process lifetime (WaitForExitAsync
 			// + Kill below), but once the process has exited the pipes will close naturally. Passing
 			// ct here would abandon already-produced output if ct fires after WaitForExitAsync returns.
-			var stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None)
+			stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None)
 			;
-			var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+			stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 			
 			await process.WaitForExitAsync(ct);
 			sw.Stop();
@@ -203,6 +247,19 @@ internal static class DotnetRunner
 			// stale file locks even though we returned.
 			await process.WaitForExitAsync(CancellationToken.None)
 			;
+			
+			// What the process had written, for a caller that answers a run it ended itself. The
+			// pipes are closed with the process, so the reads end.
+			if(partial is not null && stdoutTask is not null && stderrTask is not null) {
+				
+				try {
+					partial(await stdoutTask + await stderrTask);
+				}
+				catch(Exception ex) when(ex is IOException or ObjectDisposedException) {
+					// Without its output, the run is still answered as ended.
+				}
+			}
+			
 			throw;
 		}
 		finally {

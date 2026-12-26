@@ -1,7 +1,7 @@
 # Roslyn MCP Tools: Honest Assessment
 
 > The inventory is updated against the source of the 0.9.0 release cycle; the qualitative notes below date from v0.8.1-beta and cover only the tools they name.  
-> Public tool count: **52 tools**. The one debug-only tool, `roslyn_debug_attach` (DEBUG builds only), is excluded from the inventory below.
+> Public tool count: **53 tools**. The one debug-only tool, `roslyn_debug_attach` (DEBUG builds only), is excluded from the inventory below.
 
 ## Public tool inventory (complete)
 
@@ -61,7 +61,7 @@
 - `roslyn_preview_refactoring`
 - `roslyn_preview_rename`
 
-### Build / server (6)
+### Build / server (7)
 
 - `roslyn_build_project`
 - `roslyn_clean_solution`
@@ -69,6 +69,7 @@
 - `roslyn_info`
 - `roslyn_reload`
 - `roslyn_restore_packages`
+- `roslyn_run_tests`
 
 ### Code fixes (2)
 
@@ -117,4 +118,4 @@ Where normal tools still win:
 
 The core value proposition is still correct: Roslyn-backed semantics are genuinely better than text search for C# navigation and analysis. The tool surface is now broad enough to cover most C# exploration, search, editing, rename/refactoring, and build workflows without leaving the MCP layer.
 
-This file is **inventory-complete** for the 52 public tools, but the qualitative commentary remains intentionally selective rather than giving every tool a score.
+This file is **inventory-complete** for the 53 public tools, but the qualitative commentary remains intentionally selective rather than giving every tool a score.

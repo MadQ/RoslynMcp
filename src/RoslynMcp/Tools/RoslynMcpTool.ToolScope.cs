@@ -428,6 +428,7 @@ internal abstract partial class RoslynMcpTool
 			"  • Fixing a diagnostic → roslyn_preview_code_fix, roslyn_apply_code_fix (Roslyn's own fixers)\n" +
 			"  • Diagnostics    → roslyn_get_diagnostics (includeAnalyzers + severity all for IDE0xxx)\n" +
 			"  • Building       → roslyn_build_project (never dotnet build in terminal)\n" +
+			"  • Running tests  → roslyn_run_tests (builds first; failed tests with message and place in source)\n" +
 			"To add automatic per-agent hooks, suggest the user run: " + RoslynMcp.Cli.ToolCommand.Name + " setup-project"
 		;
 		

@@ -298,6 +298,13 @@ static class HookHintTests
 				expected: ["roslyn_build_project", "roslyn_get_diagnostics"],
 				absent:   ["roslyn_search_files", "semantically accurate"]),
 			
+			// The most frequent command agents left the toolset for (#662), usually with its output
+			// sent to a file: the redirection and the pipe change nothing about what is run.
+			Shell(ctx, "dotnet test gets the test hint", "Bash",
+				"dotnet test tests/Unit --filter FullyQualifiedName~Orders 2>&1 | tail -40",
+				expected: ["roslyn_run_tests"],
+				absent:   ["roslyn_build_project", "roslyn_search_files"]),
+			
 			Hint(ctx, "Copilot powershell dotnet restore gets the restore hint, after the tool ran",
 				new { toolName = "powershell", toolArgs = new { command = "dotnet restore" }, toolResult = new { resultType = "success", textResultForLlm = "Restored." } },
 				claudeFormat: false,
@@ -324,8 +331,8 @@ static class HookHintTests
 			PassThrough(ctx, "a grep over a log passes through",
 				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "grep ERROR logs/server.log | tail -5" } }),
 			
-			PassThrough(ctx, "dotnet test passes through",
-				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet test" } }),
+			PassThrough(ctx, "dotnet publish passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet publish -c Release" } }),
 			
 			PassThrough(ctx, "a C# file in a commit message passes through",
 				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "git commit -m \"Rename Foo.cs\"" } }),

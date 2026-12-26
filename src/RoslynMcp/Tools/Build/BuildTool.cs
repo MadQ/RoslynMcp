@@ -104,94 +104,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		// was approved is where the build writes.
 		string? artifacts = null;
 		
-		if(!string.IsNullOrWhiteSpace(artifactsPath)) {
+		if(!string.IsNullOrWhiteSpace(artifactsPath) && !TryResolveArtifacts(artifactsPath, projectPath, rootPath, buildDirectory, csprojPath, scope, out artifacts, out var artifactsError))
 			
-			if(!TryResolveFileContext(projectPath, out _, out var writable, out var contextError))
-				
-				return scope.Error(contextError);
-			
-			string full;
-			
-			try {
-				
-				// A relative path is read from the root paths are reported from, as every tool
-				// reads one (#626), where that names a place in this workspace; else from the
-				// workspace's own root.
-				var reported = Path.GetFullPath(artifactsPath, rootPath);
-				
-				full = SecurityBoundary.IsUnderDirectory(reported, buildDirectory) ? reported : Path.GetFullPath(artifactsPath, buildDirectory);
-				
-				// Read from the workspace's root, a path that begins with a directory of the
-				// reported root would make that directory's name a second time, inside this
-				// workspace: it was meant from the reported root, where it is another workspace's.
-				// Only where the two roots differ, and not for a name the workspace has too: a
-				// directory of that name in both is this workspace's.
-				if(!SecurityBoundary.PathComparer.Equals(rootPath, buildDirectory) && !ReferenceEquals(full, reported) && !Path.IsPathRooted(artifactsPath)
-				   && artifactsPath.Split('/', '\\').FirstOrDefault(part => part is not ("" or ".")) is { } first && first != ".."
-				   && Directory.Exists(Path.Combine(rootPath, first)) && !Directory.Exists(Path.Combine(buildDirectory, first)))
-					
-					return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' names a place below '{first}', which is not in the workspace being built.") {
-						Hint = "Name a folder inside the workspace of the project or solution that is built, by its path from the root or as an absolute path."
-					});
-			}
-			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
-				
-				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' is no path: {ex.Message}"));
-			}
-			
-			if(writable.ResolveAllowed(full) is not { } approved)
-				
-				return scope.Error(OutsideWorkspaceError(artifactsPath, full, writable) with {
-					Hint = "artifactsPath must be a folder inside the workspace: the build writes there. Name one below the workspace root, e.g. '.artifacts/alt'."
-				});
-			
-			if(File.Exists(approved))
-				
-				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' is a file. Name a folder."));
-			
-			// The path reaches MSBuild as the value of a property, where a ';' or a ',' begins a
-			// second one and '%xx' is unescaped: text the boundary approved as a folder's name
-			// would send the output somewhere else. The rule BuildSettings has for a value.
-			if(approved.AsSpan().IndexOfAny(";,\"%") >= 0 || approved.Contains("$(") || approved.Contains("@(") || approved.Any(char.IsControl))
-				
-				return scope.Error(new ErrorResult($"The path of artifactsPath '{artifactsPath}', '{approved}', holds a character MSBuild reads as more than a path (one of ; , \" % $( @( or a control character).") {
-					Hint = "Name a folder whose path has none of them. Where the character is in the workspace's own path, no folder inside it can be named, and artifactsPath cannot be used for this workspace."
-				});
-			
-			// The projects the folder is judged against: the loaded ones, and the one that is
-			// built where the workspace does not hold it. A workspace that is being reloaded at
-			// this moment has none to show, and the target alone is judged.
-			Solution? held = null;
-			
-			try {
-				held = workspace.PeekSolution(projectPath);
-			}
-			catch(Exception ex) when(ex is InvalidOperationException or IOException) {
-				scope.Record($"the loaded projects could not be read for artifactsPath: {ex.Message}");
-			}
-			
-			// A solution whose projects cannot be read has none to judge the folder against,
-			// and unjudged it could lie in one of them.
-			if(held is null && !ResolvedTargetPath(projectPath, csprojPath).EndsWith("proj", StringComparison.OrdinalIgnoreCase))
-				
-				return scope.Error(new ErrorResult("The workspace's projects could not be read at this moment, so artifactsPath could not be checked against their directories.") {
-					Hint = "Call again; the workspace is probably being reloaded."
-				});
-			
-			var projectFiles = (held?.Projects ?? []).Select(project => project.FilePath).OfType<string>()
-				.Append(ResolvedTargetPath(projectPath, csprojPath))
-				.Where(file => file.EndsWith("proj", StringComparison.OrdinalIgnoreCase))
-				.Distinct(SecurityBoundary.PathComparer)
-			;
-			
-			if(MisplacedArtifacts(approved, buildDirectory, projectFiles, directory => writable.ResolveAllowed(directory)) is { } misplaced)
-				
-				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' {misplaced}") {
-					Hint = "Name a folder whose name begins with a dot, or one below it, e.g. '.artifacts/alt': the default items of a project leave such folders out."
-				});
-			
-			artifacts = approved;
-		}
+			return scope.Error(artifactsError);
 		
 		var read = Reader(rootPath);
 		
@@ -628,7 +543,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		}
 	}
 	
-	static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings, string? artifacts)
+	internal static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings, string? artifacts)
 	{
 		// /v:minimal: errors, warnings, the summary line, and one line per project built that
 		// names what it wrote ("Foo -> path\Foo.dll"), which the answer lists (#660); quiet left
@@ -721,7 +636,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	///     an arrow and a path is none; nor is a line that explains a failure with an arrow in it
 	///     (a dependency chain), which the tail of a failed build must keep.
 	/// </summary>
-	static (string Project, string Path)? OutputOn(string line)
+	internal static (string Project, string Path)? OutputOn(string line)
 	{
 		line = line.Trim();
 		
@@ -732,49 +647,6 @@ internal sealed class BuildTool : RoslynMcpTool
 		
 		return (match.Groups["project"].Value, match.Groups["path"].Value);
 	}
-
-	/// <summary>
-	///     Why a folder is no place for a build's output (#660), or null. The default items of a
-	///     project take every source file below its directory but the ones in its own bin and obj
-	///     and in folders whose name begins with a dot; with an artifacts folder elsewhere below
-	///     it, the files the build generates there (assembly attributes, global usings) are
-	///     compiled by the project's next ordinary build and load, as duplicates.
-	/// </summary>
-	static string? MisplacedArtifacts(string folder, string workspaceRoot, IEnumerable<string> projectFiles, Func<string, string?> resolved)
-	{
-		static bool Dotted(string part) => part.Length > 1 && part[0] == '.' && part != "..";
-		
-		// As the file system names them: a project's Bin is its bin where case does not count.
-		var byName = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-		
-		// Below the workspace's root only: a workspace that itself lies in a directory of that
-		// name is not refused for it.
-		if(Path.GetRelativePath(workspaceRoot, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part.Equals(".git", byName)))
-			
-			return "is inside a .git directory.";
-		
-		foreach(var file in projectFiles) {
-			
-			if(Path.GetDirectoryName(file) is not { } written)
-				continue;
-			
-			// The folder has its links resolved, so a project reached through a linked directory
-			// is compared by where that leads as well.
-			foreach(var directory in new[] { written, resolved(written) }.OfType<string>().Distinct(SecurityBoundary.PathComparer)) {
-				
-				if(!SecurityBoundary.IsUnderDirectory(Path.Combine(folder, "x"), directory))
-					continue;
-				
-				var parts = Path.GetRelativePath(directory, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-				
-				if(!parts.Any(Dotted) && !parts[0].Equals("bin", byName) && !parts[0].Equals("obj", byName))
-					
-					return $"is in the directory of {Path.GetFileName(file)}, whose later builds would compile the source files this build generates there.";
-			}
-		}
-		
-		return null;
-	}
 	
 	/// <summary>
 	///     Whether one dotnet build succeeded. dotnet build sometimes exits with a non-zero code
@@ -782,7 +654,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	///     code without emitting a parseable CS error line. The output text is trusted over the exit
 	///     code: "Build succeeded." with no structured error is a build that succeeded.
 	/// </summary>
-	static bool BuildSucceeded(string output, int exitCode, string rootPath, string buildDirectory)
+	internal static bool BuildSucceeded(string output, int exitCode, string rootPath, string buildDirectory)
 		=> exitCode == 0
 			|| (output.Contains("Build succeeded.", StringComparison.OrdinalIgnoreCase)
 				&& !ParseMSBuildDiagnostics(output, rootPath, buildDirectory).Any(d => d.Severity == "error"))
@@ -915,7 +787,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	///     the project and not about a place in a file: it has no file, and the file MSBuild
 	///     named, the project's, is its <c>project</c>.
 	/// </summary>
-	static async Task<DiagnosticPlace[]> LocateAsync(DiagnosticItem[] items, SecurityBoundary? boundary, Solution? solution, string rootPath, CancellationToken cancellationToken)
+	internal static async Task<DiagnosticPlace[]> LocateAsync(DiagnosticItem[] items, SecurityBoundary? boundary, Solution? solution, string rootPath, CancellationToken cancellationToken)
 	{
 		var places = new List<DiagnosticPlace>(items.Length);
 		
@@ -965,7 +837,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	// no symbols defined, a member inside '#if DEBUG' or '#if NET10_0' is text the parser skips,
 	// and an error in it was listed under the type. A file of several target frameworks is
 	// parsed as the first of them does.
-	static async Task<(SourceText Text, SyntaxNode Root)?> ReadSourceAsync(string file, string rootPath, SecurityBoundary? boundary, Solution? solution, CancellationToken cancellationToken)
+	internal static async Task<(SourceText Text, SyntaxNode Root)?> ReadSourceAsync(string file, string rootPath, SecurityBoundary? boundary, Solution? solution, CancellationToken cancellationToken)
 	{
 		if(boundary is null || !IsCSharpSourcePath(file))
 			
@@ -1006,7 +878,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	///         one step further up /data does not lead to /data/v2.
 	///     </para>
 	/// </summary>
-	static (string Link, string Real)? LinkAbove(string rootPath)
+	internal static (string Link, string Real)? LinkAbove(string rootPath)
 	{
 		var link = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
 		
@@ -1024,7 +896,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		return (link, real);
 	}
 	
-	private static DiagnosticItem[] ParseMSBuildDiagnostics(string output, string rootPath, string buildDirectory)
+	internal static DiagnosticItem[] ParseMSBuildDiagnostics(string output, string rootPath, string buildDirectory)
 	{
 		var results = new List<(DiagnosticItem Item, string? Context)>();
 		
@@ -1212,7 +1084,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	}
 	
 	
-	private static string TailLines(string output, int count)
+	internal static string TailLines(string output, int count)
 	{
 		ReadOnlySpan<char> span  = output.AsSpan().Trim();
 		var                lines = new List<Range>(count + 4);
