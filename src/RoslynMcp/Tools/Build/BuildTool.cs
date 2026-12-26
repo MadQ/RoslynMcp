@@ -124,8 +124,11 @@ internal sealed class BuildTool : RoslynMcpTool
 				// Read from the workspace's root, a path that begins with a directory of the
 				// reported root would make that directory's name a second time, inside this
 				// workspace: it was meant from the reported root, where it is another workspace's.
-				if(!ReferenceEquals(full, reported) && !Path.IsPathRooted(artifactsPath)
-				   && artifactsPath.Split('/', '\\') is [var first, _, ..] && first is not ("." or "..") && Directory.Exists(Path.Combine(rootPath, first)))
+				// Only where the two roots differ, and not for a name the workspace has too: a
+				// directory of that name in both is this workspace's.
+				if(!SecurityBoundary.PathComparer.Equals(rootPath, buildDirectory) && !ReferenceEquals(full, reported) && !Path.IsPathRooted(artifactsPath)
+				   && artifactsPath.Split('/', '\\').FirstOrDefault(part => part is not ("" or ".")) is { } first && first != ".."
+				   && Directory.Exists(Path.Combine(rootPath, first)) && !Directory.Exists(Path.Combine(buildDirectory, first)))
 					
 					return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' names a place below '{first}', which is not in the workspace being built.") {
 						Hint = "Name a folder inside the workspace of the project or solution that is built, by its path from the root or as an absolute path."
@@ -166,6 +169,14 @@ internal sealed class BuildTool : RoslynMcpTool
 			catch(Exception ex) when(ex is InvalidOperationException or IOException) {
 				scope.Record($"the loaded projects could not be read for artifactsPath: {ex.Message}");
 			}
+			
+			// A solution whose projects cannot be read has none to judge the folder against,
+			// and unjudged it could lie in one of them.
+			if(held is null && !ResolvedTargetPath(projectPath, csprojPath).EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+				
+				return scope.Error(new ErrorResult("The workspace's projects could not be read at this moment, so artifactsPath could not be checked against their directories.") {
+					Hint = "Call again; the workspace is probably being reloaded."
+				});
 			
 			var projectFiles = (held?.Projects ?? []).Select(project => project.FilePath).OfType<string>()
 				.Append(ResolvedTargetPath(projectPath, csprojPath))
