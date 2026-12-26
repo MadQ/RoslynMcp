@@ -138,23 +138,36 @@ internal static class DotnetRunner
 	{
 		readonly StringBuilder text = new();
 		
-		internal Pump(StreamReader reader) => Completion = ReadAsync(reader);
+		// A thread of its own, and no pool thread: a redirected pipe is read synchronously
+		// whatever the call looks like, and the read of a pipe an abandoned process holds
+		// stays blocked until that process ends. Run after run, such reads would use the
+		// pool up (#449); a background thread that waits costs its stack.
+		internal Pump(StreamReader reader) => Completion = Task.Factory.StartNew(
+			() => Read(reader), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		
 		internal Task<string> Completion { get; }
 		
 		internal string Text { get { lock(text) return text.ToString(); } }
 		
-		async Task<string> ReadAsync(StreamReader reader)
+		/// <summary>Why the read ended before the stream did, for the run to note: this thread is not the call's.</summary>
+		internal volatile string? Failure;
+		
+		string Read(StreamReader reader)
 		{
 			var buffer = new char[4096];
 			
 			try {
 				
-				for(int read; (read = await reader.ReadAsync(buffer, CancellationToken.None).ConfigureAwait(false)) > 0; )
+				for(int read; (read = reader.Read(buffer, 0, buffer.Length)) > 0; )
 					lock(text) text.Append(buffer, 0, read);
 			}
-			catch(Exception ex) when(ex is IOException or ObjectDisposedException or InvalidOperationException) {
+			catch(Exception ex) when(ex is ObjectDisposedException or InvalidOperationException) {
 				// The process was disposed with the pipe still open: what was read stands.
+			}
+			catch(IOException ex) {
+				
+				// What was read stands here too, but an output cut short is said.
+				Failure = ex.Message;
 			}
 			
 			return Text;
@@ -235,8 +248,13 @@ internal static class DotnetRunner
 		{
 			var both = Task.WhenAll(stdoutPump!.Completion, stderrPump!.Completion);
 			
-			if(await Task.WhenAny(both, Task.Delay(bound, CancellationToken.None)) != both)
+			if(await Task.WhenAny(both, Task.Delay(bound, CancellationToken.None)) != both) {
+				
 				record?.Invoke($"the output was still open {bound.TotalSeconds:F0}s after the process ended, held by a process it left behind: answered with what was read");
+			}
+			
+			if((stdoutPump.Failure ?? stderrPump.Failure) is { } failure)
+				record?.Invoke($"reading the output failed, so it may be cut short: {failure}");
 			
 			return (stdoutPump.Text, stderrPump.Text);
 		}

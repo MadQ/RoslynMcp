@@ -205,16 +205,21 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			
 			results = Directory.CreateTempSubdirectory("RoslynMcp.TestResults.").FullName;
 			
+			// Where the last attempt wrote, which is the one that is read.
+			var read = results;
+			
 			for(var attempt = 0; ; attempt++) {
 				
 				// What a refused attempt wrote is not this attempt's: read with it, a test
 				// application that ran before another refused would be counted twice.
-				if(attempt > 0)
-					foreach(var stale in Directory.EnumerateFiles(results, "*", SearchOption.AllDirectories))
-						File.Delete(stale);
+				// A folder per attempt, and not the files deleted: one still held by the
+				// application that refused would fail the call instead of running it again.
+				var into = attempt == 0 ? results : Directory.CreateDirectory(Path.Combine(results, $"attempt{attempt}")).FullName;
+				
+				read = into;
 				
 				(output, elapsed, exitCode, timedOut) = await DotnetRunner.RunOutsideGateAsync(
-					TestArgs(target, isSolution, onPlatform, report, filterOption, filter, results, artifacts, settings),
+					TestArgs(target, isSolution, onPlatform, report, filterOption, filter, into, artifacts, settings),
 					buildDirectory, TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 10, 3600)), scope.Record, cancellationToken);
 				
 				// A test application that does not know an option runs no test and says which
@@ -241,7 +246,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 					break;
 			}
 			
-			foreach(var file in Directory.EnumerateFiles(results, "*.trx", SearchOption.AllDirectories)) {
+			foreach(var file in Directory.EnumerateFiles(read, "*.trx", SearchOption.AllDirectories)) {
 				
 				try {
 					
@@ -549,9 +554,12 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			// One line per test assembly.
 			var lines = VSTestCounts.Matches(output);
 			
-			int Sum(string group) => lines.Sum(line => int.Parse(line.Groups[group].Value));
+			long Sum(string group) => lines.Sum(line => long.Parse(line.Groups[group].Value));
 			
-			return lines.Count == 0 ? null : (Sum("total"), Sum("passed"), Sum("failed"), Sum("skipped"));
+			// Lines of that shape in what tests printed can add up to more than a count is.
+			return lines.Count == 0 || Sum("total") > int.MaxValue || Sum("passed") > int.MaxValue || Sum("failed") > int.MaxValue || Sum("skipped") > int.MaxValue
+				? null
+				: ((int) Sum("total"), (int) Sum("passed"), (int) Sum("failed"), (int) Sum("skipped"));
 		}
 		
 		// The last summary: a line of a test's own output may look like one of its lines.
