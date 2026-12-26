@@ -44,6 +44,7 @@ static class HarnessGroups
 		Group("Read Several Places",                       g => ReadSeveralTests.Build(g.Ctx)),
 		Group("Retry Batch",                               g => RetryBatchTests.Build(g.Ctx)),
 		Group("Batch Write",                               g => BatchWriteTests.Build(g.Ctx)),
+		Group("Build Output",                              g => BuildOutputTests.Build(g.Ctx)),
 		Group("Annotate Source",                           g => AnnotateSourceTests.Build(g.Ctx)),
 		Group("Code Generation Tools",                     g => CodeGenerationTests.Build(g.Ctx)),
 		Group("File Content Tools",                        g => FileContentTests.Build(g.Ctx)),

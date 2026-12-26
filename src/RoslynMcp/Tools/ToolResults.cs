@@ -1144,6 +1144,10 @@ internal sealed record DetailedErrorResult(
 
 // ── Build tools ─────────────────────────────────────────────────────────────
 
+/// <summary>One project's output of a build: the project as MSBuild names it, and the assembly it wrote.</summary>
+internal sealed record BuildOutput(
+	[property: JsonPropertyName("project")] string Project,
+	[property: JsonPropertyName("path")]    string Path);
 internal sealed record BuildResult(
 	[property: JsonPropertyName("succeeded")]     bool             Succeeded,
 	[property: JsonPropertyName("error_count")]   int              ErrorCount,
@@ -1177,6 +1181,14 @@ internal sealed record BuildResult(
 	/// </summary>
 	[JsonPropertyName("configuration")]
 	public string? Configuration { get; init; }
+	
+	/// <summary>What the build wrote, per project, as MSBuild reported it (#660); absent where none ran or nothing was written. Thirty at most.</summary>
+	[JsonPropertyName("outputs")]
+	public BuildOutput[]? Outputs { get; init; }
+	
+	/// <summary>How many outputs there are, where <see cref="Outputs"/> does not list them all.</summary>
+	[JsonPropertyName("output_count")]
+	public int? OutputCount { get; init; }
 	
 	/// <summary>What named <see cref="Configuration"/>: the session, the environment, or MSBuild's default, which is a default and no more.</summary>
 	[JsonPropertyName("configuration_source")]
