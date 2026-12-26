@@ -66,6 +66,9 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		
 		public ErrorResult? Stop;
 		
+		/// <summary>A package's version goes on a reference, because no pin of it was seen: wrong when a file that holds one was not read.</summary>
+		public bool VersionOnReference;
+		
 		public void Add(Loaded file, ProjectXml.Edit edit) => (Edits.TryGetValue(file, out var edits) ? edits : Edits[file] = []).Add(edit);
 		
 		public void Note(Loaded file, ProjectXml.Element? element, string what, string change)
@@ -181,12 +184,18 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		// as well, and read below, where a failure is kept with the file's name; for an import
 		// that was skipped only the fact is known.
 		var incomplete = false;
+		var outside    = new List<string>();
 		
 		foreach(var projectFile in projectFiles) {
 			
 			cancellationToken.ThrowIfCancellationRequested();
 			
-			if(seen.Add(projectFile))
+			// By name only what the boundary allows, as AuthoredFiles lists: a solution can hold a
+			// project from a directory that is not trusted.
+			if(!boundary.IsPathAllowed(projectFile))
+				outside.Add(projectFile);
+			
+			else if(seen.Add(projectFile))
 				paths.Add(projectFile);
 			
 			var authored = ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole);
@@ -206,7 +215,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 			paths.Add(onlyPath);
 		
 		var files  = new List<Loaded>();
-		var unread = new List<string>();
+		List<string> unread = [..outside.Select(path => $"{Path.GetRelativePath(rootPath, path)} (outside what the workspace may read)")];
 		
 		foreach(var path in paths) {
 			
@@ -253,10 +262,10 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		
 		// An element is added because nothing was seen to set the thing, which is not known
 		// while a file was not read. A call that names the file to add to has said where.
-		if((unread.Count > 0 || incomplete) && only is null && plan.Changes.Any(change => change.Line is null))
+		if((unread.Count > 0 || incomplete) && only is null && (plan.VersionOnReference || plan.Changes.Any(change => change.Line is null)))
 			
 			return scope.Error(new ErrorResult(
-				"Nothing was written: the edit would add an element, and not every file of the project could be read, so whether one of them already sets it is not known"
+				"Nothing was written: the edit would add an element or a version to a reference, and not every file of the project could be read, so whether one of them already sets it is not known"
 					+ (unread.Count > 0 ? $": {string.Join("; ", unread)}." : " (a file one of them imports)."),
 				"Retry when the file can be read, or name the file the element goes into with filePath."));
 		
@@ -633,8 +642,13 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		var central = managed ? props : null;
 		var toPins  = false;
 		
+		// A project opts out of central management by setting the property to false in its own file.
+		static bool OptedOut(Loaded file) => file.Xml.In("PropertyGroup", "ManagePackageVersionsCentrally").Any(element => Is(element.Value.Trim(), "false"));
+		
 		void NoteUnmanaged()
 		{
+			plan.VersionOnReference = true;
+			
 			if(props is not null && !managed)
 				plan.Cautions.Add($"'{props.Shown}' is there, and no file that was read sets ManagePackageVersionsCentrally to true, so the version was written on the reference. Where central management is on after all, that is NU1008: pin the version with itemType 'PackageVersion' instead.");
 		}
@@ -651,6 +665,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		// for any other element. A condition that fits no pin was the reference's.
 		bool Pin()
 		{
+			// Reached without pins only where a central file is there to take one.
 			if(pins.Count == 0) {
 				
 				if(central!.Xml.Add("ItemGroup", null, $"<PackageVersion Include=\"{ProjectXml.EscapeAttribute(include)}\" Version=\"{ProjectXml.EscapeAttribute(version!)}\" />", beside: "PackageVersion") is not { } pinned) {
@@ -723,7 +738,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 				var target = (only ?? primary)!;
 				
 				// A reference written into the central file itself keeps its version.
-				toPins = central is not null && central != target;
+				toPins = !OptedOut(target) && (pins.Any(pin => pin.File != target) || central is not null && central != target);
 				
 				var attributes = string.Concat(metadata
 					.Where(one => one.Value is not null && !(toPins && Is(one.Key, "Version")))
@@ -762,7 +777,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 					
 					// Under central management the version belongs in the central file, also
 					// where no pin is there yet: on the reference it is an error (NU1008).
-					else if(central is not null && central != place.File) {
+					else if(!OptedOut(place.File) && (pins.Any(pin => pin.File != place.File) || central is not null && central != place.File)) {
 						
 						own    = metadata.Where(one => !Is(one.Key, "Version"));
 						toPins = true;

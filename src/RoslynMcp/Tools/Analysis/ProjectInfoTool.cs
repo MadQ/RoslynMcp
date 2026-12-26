@@ -88,7 +88,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			// The project file and the Directory files above it by name as well: AuthoredFiles
 			// passes over a file it cannot read, which would then be missing without a word.
 			IEnumerable<string> candidates = [
-				projectFile,
+				..boundary.IsPathAllowed(projectFile) ? [projectFile] : Array.Empty<string>(),
 				..ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole).Select(file => file.Path),
 				..ProjectEvaluation.DirectoryFilesAbove([projectFile]).Where(boundary.IsPathAllowed)
 			];
