@@ -275,7 +275,7 @@ static class HookHintTests
 			// names the XML check of the edit tool and the evaluated view of a property.
 			Shell(ctx, "sed -i on project files gets the project-file hint", "Bash",
 				"sed -i 's/<Version>1.0.0</<Version>1.1.0</' src/*/App.csproj",
-				expected: ["project and props files", "roslyn_replace_in_file", "roslyn_get_project_info"],
+				expected: ["project and props files", "roslyn_replace_in_file", "roslyn_get_project_info", "roslyn_edit_project"],
 				absent:   ["roslyn_get_file_outline", "roslyn_replace_in_code", "semantically accurate"]),
 			
 			// xargs hands the listed files to grep, so the hint is the search's. Without xargs, a grep

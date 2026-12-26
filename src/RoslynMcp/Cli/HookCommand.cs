@@ -62,7 +62,7 @@ internal static partial class HookCommand
 	const string ShortRead    = "roslyn_get_file_outline, roslyn_get_member_body or roslyn_read_file (takes a line range, or several places with ranges)";
 	const string ShortSearch  = "roslyn_search_files (takes a regex), roslyn_semantic_search or roslyn_find_references";
 	const string ShortEdit    = "roslyn_replace_in_file, roslyn_replace_in_code, roslyn_multi_edit, or roslyn_write_file for a new file, and roslyn_list_refactorings for a structural change";
-	const string ShortProject = "roslyn_read_file, roslyn_replace_in_file or roslyn_get_project_info";
+	const string ShortProject = "roslyn_read_file, roslyn_replace_in_file, roslyn_get_project_info or roslyn_edit_project";
 
 	/// <summary>
 	///     A hint about to be given: its kind, which says whether one was given in the session

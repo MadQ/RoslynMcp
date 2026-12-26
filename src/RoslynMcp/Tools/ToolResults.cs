@@ -674,6 +674,69 @@ internal sealed record GetUsingsResult(
 ) : ToolResult;
 
 /// <summary>
+///     What <c>roslyn_edit_project</c> did, or with <c>dryRun</c> would do (#527): each element
+///     it changed, added or removed, and the files it wrote with the token that puts each back.
+/// </summary>
+internal sealed record EditProjectResult(
+	[property: JsonPropertyName("applied")] bool            Applied,
+	[property: JsonPropertyName("action")]  string          Action,
+	[property: JsonPropertyName("changes")] ProjectChange[] Changes
+) : ToolResult
+{
+	[JsonPropertyName("files")]
+	public EditedProjectFile[]? Files { get; init; }
+	
+	[JsonPropertyName("message")]
+	public string? Message { get; init; }
+}
+
+/// <summary>One element a project edit changes. <c>line</c> is the element's line before the edit, and absent for one the edit adds.</summary>
+internal sealed record ProjectChange(
+	[property: JsonPropertyName("file")]    string File,
+	[property: JsonPropertyName("line")]    int?   Line,
+	[property: JsonPropertyName("element")] string Element,
+	[property: JsonPropertyName("change")]  string Change
+)
+{
+	/// <summary>The conditions the element is under, its own and its group's.</summary>
+	[JsonPropertyName("condition")]
+	public string? Condition { get; init; }
+}
+
+internal sealed record EditedProjectFile(
+	[property: JsonPropertyName("file")]         string  File,
+	[property: JsonPropertyName("backup_token")] string? BackupToken);
+
+/// <summary>An element of a project file that declares an item or sets a property: where, under which conditions, and as written.</summary>
+internal sealed record ProjectElementInfo(
+	[property: JsonPropertyName("file")]      string  File,
+	[property: JsonPropertyName("line")]      int     Line,
+	[property: JsonPropertyName("condition")] string? Condition,
+	[property: JsonPropertyName("text")]      string  Text
+)
+{
+	/// <summary>The kind of item, where a list holds several kinds.</summary>
+	[JsonPropertyName("item_type")]
+	public string? ItemType { get; init; }
+}
+
+/// <summary>
+///     Where items are declared (#527): the answer of <c>roslyn_get_project_info</c> to
+///     <c>items</c>, read off the project files' text without an evaluation.
+/// </summary>
+internal sealed record DeclaredItemsResult(
+	[property: JsonPropertyName("items")]          ProjectElementInfo[] Items,
+	[property: JsonPropertyName("total")]          int                  Total,
+	[property: JsonPropertyName("files_searched")] int                  FilesSearched
+) : ToolResult;
+
+/// <summary>A project edit that names something several elements set: nothing was written, and these are the elements to pick from.</summary>
+internal sealed record ProjectCandidatesError(string Error, string? Hint) : ErrorResult(Error, Hint)
+{
+	[JsonPropertyName("candidates")]
+	public ProjectElementInfo[]? Candidates { get; init; }
+}
+/// <summary>
 ///     What <c>roslyn_get_project_info</c> returns for a solution, given or the default one (#296):
 ///     the solution and every project of it, each in the shape a single project is returned in.
 /// </summary>
