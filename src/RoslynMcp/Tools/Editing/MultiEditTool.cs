@@ -642,7 +642,39 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					+ (files.Values.Any(file => file.IsNew && written.Any(entry => entry.State == "failed" && entry.File == file.Relative)) ? " The file that failed was being created and has no backup token: if it is there, delete it." : ""),
 			});
 		
-		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled });
+		// What the batch did by hand that a refactoring does (#442), for the log: declarations
+		// renamed, and types taken out of a file and written into one the batch created.
+		var renames = new List<HandRefactorings.Rename>();
+		var removed = new HashSet<(string Kind, string Name)>();
+		var moved   = new HashSet<(string Kind, string Name)>();
+		
+		foreach(var file in files.Values) {
+			
+			if(file.Tree is not null && !file.IsNew) {
+				
+				renames.AddRange(HandRefactorings.RenamesIn(file.Tree, file.NewContent));
+				
+				if(HandRefactorings.Parse(file.Tree, file.NewContent) is { } after) {
+					
+					var gone = HandRefactorings.TypesOf(file.Tree);
+					
+					gone.ExceptWith(HandRefactorings.TypesOf(after.SyntaxTree));
+					removed.UnionWith(gone);
+				}
+			}
+			else if(file.IsNew && file.Physical.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+				moved.UnionWith(HandRefactorings.TypesOf(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(file.NewContent)));
+		}
+		
+		moved.IntersectWith(removed);
+		scope.Record(HandRefactorings.LogNote(renames));
+		
+		if(moved.Count > 0)
+			scope.Record($"moved to a new file by hand: {string.Join(", ", moved.Take(5).Select(type => $"{type.Kind} {type.Name}"))}");
+		
+		// A batch that compiled has its uses in order, wherever they are: only one that was not
+		// checked is told what a text rename leaves.
+		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled, Hint = compiled is null ? HandRefactorings.Hint(renames) : null });
 	}
 	
 	const int MaxAddedErrors = 50;

@@ -212,7 +212,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 | `roslyn_preview_code_fix` | Preview a code fix for a diagnostic — Roslyn's own fixers, the project's analyzer packages, bundled and configured providers — and return a reviewed approval token |
 | `roslyn_apply_code_fix` | Apply or reject an approved code-fix preview using verified physical writes |
 | `roslyn_list_refactorings` | List the refactorings Roslyn offers at a caret or selection (Move type to file, Extract method, Introduce local, Invert if, …) |
-| `roslyn_preview_refactoring` | Compute one listed refactoring into a unified diff plus an approval token; names the files it creates or deletes |
+| `roslyn_preview_refactoring` | Compute one refactoring, named by `action` ("Extract method") or by its index in the list, into a unified diff plus an approval token; names the files it creates or deletes |
 | `roslyn_apply_refactoring` | Apply or reject an approved refactoring preview using verified physical writes |
 | `roslyn_change_signature` | Add parameters with non-breaking forwarding overload |
 | `roslyn_apply_signature_change` | Apply or reject a previewed signature change |
@@ -263,7 +263,7 @@ ALWAYS prefer roslyn_* MCP tools over built-in tools when working with C#:
 - Use `roslyn_replace_in_file` (a few lines) or `roslyn_replace_in_code` (a whole member) for C# edits -- both validate syntax
 - Use `roslyn_search_files` or `roslyn_semantic_search` for code search -- not Grep
 - Use `roslyn_preview_rename` + `roslyn_apply_rename` for renames -- semantic, cross-project
-- Use `roslyn_list_refactorings` -> `roslyn_preview_refactoring` -> `roslyn_apply_refactoring` for structural changes (move a type to its own file, extract a method, introduce a local) -- not retyping code
+- Use `roslyn_preview_refactoring` (with `action`, the refactoring's name) -> `roslyn_apply_refactoring` for structural changes; `roslyn_list_refactorings` says what applies (move a type to its own file, extract a method, introduce a local) -- not retyping code
 - Use `roslyn_preview_code_fix` + `roslyn_apply_code_fix` to clear a diagnostic -- Roslyn's own fixers, not hand edits
 - Use `roslyn_get_file_outline` to understand file structure -- not Read on the whole file
 ```
@@ -280,7 +280,7 @@ When working with C# code, prefer roslyn_* MCP tools:
 - `roslyn_replace_in_file` (a few lines) or `roslyn_replace_in_code` (a whole member) for C# edits (both validate syntax)
 - `roslyn_search_files` / `roslyn_semantic_search` for code discovery
 - `roslyn_preview_rename` + `roslyn_apply_rename` for semantic renames
-- `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring` for structural changes (move type to file, extract method, …) instead of retyping code
+- `roslyn_preview_refactoring` (with `action`, the refactoring's name) → `roslyn_apply_refactoring` for structural changes (move type to file, extract method, …) instead of retyping code; `roslyn_list_refactorings` says what applies
 - `roslyn_preview_code_fix` + `roslyn_apply_code_fix` to clear a diagnostic with Roslyn's own fixers
 - `roslyn_get_file_outline` for file structure (don't read the whole file)
 - `roslyn_get_diagnostics` with `take: 0` for a fast error count check (no items), or `severity: "errors"` to page through individual errors; `changedOnly: true` (also on `roslyn_build_project`) lists warnings only for the files you changed

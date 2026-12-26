@@ -228,7 +228,7 @@ are more accurate than grep/Read/Edit.
 - Several edits: `roslyn_multi_edit` (one call, all written or none) > a run of single edits
 - Write/Undo: `roslyn_write_file` (create/rewrite) + `roslyn_local_history` (undo)
 - Rename: `roslyn_preview_rename` + `roslyn_apply_rename` > find-and-replace
-- Refactor: `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring` (move type to file, extract method, introduce local, …) > retyping code
+- Refactor: `roslyn_preview_refactoring` with `action` (the refactoring's name: move type to file, extract method, introduce local, …) → `roslyn_apply_refactoring` > retyping code; `roslyn_list_refactorings` when the name is not known
 - Fix a diagnostic: `roslyn_preview_code_fix` + `roslyn_apply_code_fix` (Roslyn's own fixers) > hand edits
 - Analyzers: `roslyn_get_diagnostics` with `includeAnalyzers: true` and `severity: "all"` for IDE0xxx findings
 - Build: `roslyn_build_project` > NEVER `dotnet build` in terminal
@@ -264,7 +264,7 @@ Specific alternatives for common tasks:
 - Edit C#:        roslyn_replace_in_code or roslyn_replace_in_file (not Edit)
 - Several edits:  roslyn_multi_edit (one call, positions from the files as last read)
 - Insert lines:   roslyn_insert_lines (not Edit)
-- Refactor:       roslyn_list_refactorings → roslyn_preview_refactoring → roslyn_apply_refactoring (not retyping code: move type to file, extract method, …)
+- Refactor:       roslyn_preview_refactoring with action: 'Extract method' (or 'Move type to file', …) → roslyn_apply_refactoring; roslyn_list_refactorings when the name is not known (not retyping code)
 - Fix diagnostic: roslyn_preview_code_fix → roslyn_apply_code_fix (not hand edits)
 - Build:          roslyn_build_project (NEVER dotnet build in terminal)
 - Diagnostics:    roslyn_get_diagnostics

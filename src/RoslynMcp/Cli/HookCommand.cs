@@ -54,7 +54,7 @@ internal static partial class HookCommand
 	const string ListSuggestion   = "roslyn_list_files (projectPath optional)";
 	const string EditSuggestion   = "roslyn_replace_in_code, roslyn_replace_in_file, roslyn_insert_lines or roslyn_write_file (projectPath optional), or roslyn_multi_edit for several edits in one call, then roslyn_get_diagnostics to verify. "
 		+ "For a structural change Roslyn has a refactoring for (move a type to its own file, extract a method, introduce a local, invert an if) use "
-		+ "roslyn_list_refactorings, roslyn_preview_refactoring and roslyn_apply_refactoring instead of retyping code; for a diagnostic, roslyn_preview_code_fix and roslyn_apply_code_fix";
+		+ "roslyn_preview_refactoring with the refactoring's name as action and then roslyn_apply_refactoring instead of retyping code (roslyn_list_refactorings says what applies at a place); for a diagnostic, roslyn_preview_code_fix and roslyn_apply_code_fix";
 
 	// What a hint says after the first of its kind in a session (#599). The edit hint is ninety
 	// words, and given on every edit it was read once and then skipped; the short form names the

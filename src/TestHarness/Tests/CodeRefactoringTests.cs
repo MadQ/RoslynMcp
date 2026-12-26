@@ -22,6 +22,9 @@ internal static class CodeRefactoringTests
 		fx.Write("Extract.cs", "namespace Fixture;\n\npublic static class Extract\n{\n\tpublic static double Area(double side)\n\t{\n\t\tvar squared = side * side;\n\n\t\treturn squared;\n\t}\n}\n");
 		fx.Write("Introduce.cs", "namespace Fixture;\n\npublic static class Introduce\n{\n\tpublic static double Volume(double side)\n\t{\n\t\treturn side * side * side + 1;\n\t}\n}\n");
 		fx.Write("Invert.cs", InvertSource);
+		fx.Write("Named.cs", "namespace Fixture;\n\npublic class Alpha\n{\n}\n\npublic class Beta\n{\n}\n");
+		fx.Write("NamedIf.cs", InvertSource.Replace("class Invert", "class NamedIf", StringComparison.Ordinal));
+		fx.Write("Hand.cs", "namespace Fixture;\n\npublic class Hand\n{\n\tpublic int Count() => 1;\n\n\tint hidden() => 2;\n\n\tpublic int Both() => Count() + hidden();\n}\n");
 		fx.Write("Stale.cs", InvertSource.Replace("class Invert", "class Stale", StringComparison.Ordinal));
 		fx.Write("Wide.cs", WideSource);
 		fx.Write("Wrap.cs", "namespace Fixture;\n\npublic static class Wrap\n{\n\tpublic static int Sum(int first, int second, int third)\n\t{\n\t\treturn first + second + third;\n\t}\n}\n");
@@ -628,6 +631,85 @@ internal static class CodeRefactoringTests
 				: $"FAIL  ({indented} indented blank line(s) of 5 | apply: {applyText} | file: {written}) [{sw.ElapsedMilliseconds}ms]");
 		}
 		
+		/// <summary>
+		///     A refactoring is previewed by its name, without the list call before it (#442): three
+		///     calls for one refactoring were one more than a rename takes, and a month of logs had one
+		///     listing against 3,911 edits. Checked: a name in the words an agent would use ("move type
+		///     to file", where the title holds the file's name and the provider offers a second action,
+		///     "Rename file to", that the same words reach) picks the one action and gets a token; a
+		///     provider's stem ("InvertIf") does too; a name that fits nothing, and a call with neither
+		///     a name nor an index, are answered with every action at the location, so that the wrong
+		///     guess costs no listing; a name that fits two actions ("type": move type, rename type)
+		///     lists those and picks neither.
+		/// </summary>
+		async Task<(bool pass, string msg)> RunByName()
+		{
+			var sw = Stopwatch.StartNew();
+			
+			Task<(JsonNode? Data, string Text)> Named(string file, int line, int column, string? action)
+				=> Call("roslyn_preview_refactoring", new { projectPath = fx.Csproj!, filePath = file, line, column, action });
+			
+			var (move, moveText)       = await Named("Named.cs", 3, 14, "move type to file");
+			var (invert, invertText)   = await Named("NamedIf.cs", 7, 3, "InvertIf");
+			var (none, noneText)       = await Named("Named.cs", 3, 14, "no such refactoring");
+			var (unnamed, unnamedText) = await Named("Named.cs", 3, 14, null);
+			var (two, twoText)         = await Named("Named.cs", 3, 14, "type");
+			
+			var all = none?["actions"]?.AsArray().Count ?? 0;
+			
+			if(move?["token"] is null || move["action"]?["title"]?.GetValue<string>().StartsWith("Move type to", StringComparison.Ordinal) != true || !Names(move, "createdFiles", "Alpha.cs"))
+				return (false, $"FAIL  (by words: {moveText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			if(invert?["token"] is null || invert["action"]?["provider"]?.GetValue<string>().Contains("InvertIf", StringComparison.Ordinal) != true)
+				return (false, $"FAIL  (by provider: {invertText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			if(none?["token"] is not null || none?["error"]?.GetValue<string>() != "no action of that name" || all < 2)
+				return (false, $"FAIL  (no match: {noneText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			if(unnamed?["token"] is not null || unnamed?["actions"]?.AsArray().Count != all)
+				return (false, $"FAIL  (neither name nor index: {unnamedText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			var pass = two?["token"] is null && two?["error"]?.GetValue<string>() == "several actions of that name" && two["actions"]?.AsArray().Count >= 2;
+			
+			return (pass, pass ? $"PASS  [{sw.ElapsedMilliseconds}ms]" : $"FAIL  (two matches: {twoText}) [{sw.ElapsedMilliseconds}ms]");
+		}
+		
+		/// <summary>
+		///     A declaration renamed by a text edit is said in the edit's answer (#442), since the uses
+		///     in other files are the half such an edit leaves and <c>roslyn_preview_rename</c> does
+		///     both. The detection must not fire on an ordinary edit, which is most of what is checked:
+		///     a public method renamed has the hint with both names; a private one has none (its uses
+		///     are in its type); an edit of a body alone has none; a batch that renames the class has
+		///     it, and the same kind of batch with checkCompiles, which has compiled every use, has
+		///     none.
+		/// </summary>
+		async Task<(bool pass, string msg)> RunHandRename()
+		{
+			var sw = Stopwatch.StartNew();
+			
+			async Task<string?> Replace(string pattern, string replacement, bool replaceAll = false)
+				=> (await Call("roslyn_replace_in_file", new { projectPath = fx.Csproj!, filePath = "Hand.cs", pattern, replacement, replaceAll })).Data?["hint"]?.GetValue<string>();
+			
+			async Task<string?> Batch(string pattern, string replacement, bool checkCompiles)
+				=> (await Call("roslyn_multi_edit", new { projectPath = fx.Csproj!, checkCompiles, edits = new[] { new { op = "roslyn_replace_in_file", filePath = "Hand.cs", pattern, replacement } } })).Data?["hint"]?.GetValue<string>();
+			
+			var seen    = await Replace("Count()", "Total()", replaceAll: true);
+			var hidden  = await Replace("hidden()", "secret()", replaceAll: true);
+			var body    = await Replace("=> 1;", "=> 3;");
+			var batch   = await Batch("class Hand", "class Fist", checkCompiles: false);
+			var checkedBatch = await Batch("class Fist", "class Palm", checkCompiles: true);
+			
+			var pass = seen is not null && seen.Contains("'Count' to 'Total'", StringComparison.Ordinal) && seen.Contains("roslyn_preview_rename", StringComparison.Ordinal)
+				&& hidden is null && body is null
+				&& batch?.Contains("class 'Hand' to 'Fist'", StringComparison.Ordinal) == true
+				&& checkedBatch is null
+				&& (await File.ReadAllTextAsync(fx.PathOf("Hand.cs"))).Contains("class Palm", StringComparison.Ordinal);
+			
+			return (pass, pass
+				? $"PASS  [{sw.ElapsedMilliseconds}ms]"
+				: $"FAIL  (public: {seen ?? "none"} | private: {hidden ?? "none"} | body: {body ?? "none"} | batch: {batch ?? "none"} | checked batch: {checkedBatch ?? "none"}) [{sw.ElapsedMilliseconds}ms]");
+		}
+		
 		List<TestCase> tests = [
 			new("list offers Roslyn's refactorings and keeps dialog actions out", RunNoDialogActions),
 			new("roslyn_info counts the analyzer references without providers and lists them only on request", RunInfoSources),
@@ -641,6 +723,8 @@ internal static class CodeRefactoringTests
 			new("a refactoring token is refused by the code-fix apply and dropped by 'n'", RunTokenDiscipline),
 			new("a file edited after the preview is stale, and the token survives", RunStalePreview),
 			new("invert if round-trips", RunInvertIf),
+			new("a refactoring is previewed by name, and a name that fits none or several is answered with the actions", RunByName),
+			new("a declaration renamed as text is said in the edit's answer, a private one and a compiled batch are not", RunHandRename),
 			new("indented blank lines stay as they were, in the diff and in the file; the diff is raw text", RunBlankLinesKept),
 			new("the same workflow on an AdhocWorkspace", RunAdhoc),
 			new("codeActions.enabled false turns the tools off", RunDisabled),
