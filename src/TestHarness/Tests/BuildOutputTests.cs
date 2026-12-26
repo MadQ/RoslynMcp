@@ -58,25 +58,54 @@ static class BuildOutputTests
 			// makes it, empty.
 			new("build output: artifactsPath builds a project that was never restored, below that folder alone", async () => {
 				
-				var answer  = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = "alt" });
+				var answer  = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = ".alt" });
 				var paths   = Paths(answer);
 				var own     = Directory.Exists(apart.PathOf("bin")) ? Directory.GetFiles(apart.PathOf("bin"), "*.dll", SearchOption.AllDirectories) : [];
 				
 				return Verdict(answer?["succeeded"]?.GetValue<bool>() == true
-					&& paths is [var only] && only.StartsWith("alt/bin/") && only.EndsWith(".dll")
+					&& paths is [var only] && only.StartsWith(".alt/bin/") && only.EndsWith(".dll")
 					&& File.Exists(apart.PathOf(only))
+					// The hint for a workspace that is not restored must not say what is true of
+					// every other build and not of this one.
+					&& !(answer?["hint"]?.GetValue<string>() ?? "").Contains("--no-restore")
 					&& own.Length == 0, answer, $"assemblies in the project's own bin: {string.Join(", ", own)}");
 			}),
 			
 			new("build output: an artifactsPath outside the workspace is refused and nothing is built there", async () => {
 				
-				var name    = $"outside660.{Guid.NewGuid():N}";
+				// Named so that the word the refusal is known by is not in the path it quotes.
+				var name    = $"beside660.{Guid.NewGuid():N}";
 				var outside = Path.GetFullPath(Path.Combine(apart.PathOf("."), "..", name));
 				var answer  = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = $"../{name}" });
 				
 				return Verdict((answer?["error"]?.GetValue<string>() ?? "").Contains("outside")
 					&& answer?["succeeded"] is null
 					&& !Directory.Exists(outside), answer);
+			}),
+			
+			// A project takes every source file below its directory but those in bin, obj and
+			// folders whose name begins with a dot. An artifacts folder elsewhere below it holds
+			// the files the build generates, which the project's next ordinary build compiles as
+			// duplicates: refused before anything is built, and the way out is named.
+			new("build output: an artifactsPath the project itself would compile is refused, and a dot folder is named", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = "plain660" });
+				
+				return Verdict((answer?["error"]?.GetValue<string>() ?? "").Contains("is in the directory of")
+					&& (answer?["hint"]?.GetValue<string>() ?? "").Contains(".artifacts")
+					&& !Directory.Exists(apart.PathOf("plain660")), answer);
+			}),
+			
+			// The path is the value of an MSBuild property on dotnet's command line, where a
+			// semicolon begins a second property: as a folder's name the boundary approves it,
+			// and the build would write where OutDir says. Refused, and nothing built.
+			new("build output: an artifactsPath that would set a second MSBuild property is refused", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = ".semi660;OutDir=../escaped660/" });
+				
+				return Verdict((answer?["error"]?.GetValue<string>() ?? "").Contains("more than a path")
+					&& answer?["succeeded"] is null
+					&& Directory.GetFileSystemEntries(apart.PathOf("."), "*660*").Length == 0, answer);
 			}),
 		};
 		

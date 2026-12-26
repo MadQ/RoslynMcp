@@ -78,7 +78,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			"workspace_healthy: false — skips the Roslyn fast-path entirely. Never set it just to confirm code compiles."
 		)] bool forceBuild = false,
 		[Description("When true, warnings are listed only for the files the git working tree changes (modified, added or untracked, staged or not); the ones in other files are counted in not_listed ('25 warning(s) in 14 unchanged file(s)'). Errors are always listed. warning_count still counts every warning. Default: false.")] bool changedOnly = false,
-		[Description("A folder for all of this build's output, inside the workspace, relative to its root or absolute (e.g. 'artifacts/alt'): bin and obj go below it (dotnet build --artifacts-path) and the usual output folders are not touched. The build then restores into that folder first. Needs SDK-style projects and a .NET SDK 8 or later. Omit to build where the projects build by themselves.")] string? artifactsPath = null)
+		[Description("A folder for all of this build's output, inside the workspace, relative to its root or absolute (e.g. '.artifacts/alt'): not in a project's own directory unless below a folder whose name begins with a dot, since the project would compile what the build generates there. bin and obj go below it (dotnet build --artifacts-path) and the usual output folders are not touched. The build then restores into that folder first. Needs SDK-style projects and a .NET SDK 8 or later. Omit to build where the projects build by themselves.")] string? artifactsPath = null)
 	{
 		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild, changedOnly, artifactsPath });
 		
@@ -113,7 +113,13 @@ internal sealed class BuildTool : RoslynMcpTool
 			string full;
 			
 			try {
-				full = Path.GetFullPath(artifactsPath, buildDirectory);
+				
+				// A relative path is read from the root paths are reported from, as every tool
+				// reads one (#626), where that names a place in this workspace; else from the
+				// workspace's own root.
+				var reported = Path.GetFullPath(artifactsPath, rootPath);
+				
+				full = SecurityBoundary.IsUnderDirectory(reported, buildDirectory) ? reported : Path.GetFullPath(artifactsPath, buildDirectory);
 			}
 			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
 				
@@ -123,12 +129,27 @@ internal sealed class BuildTool : RoslynMcpTool
 			if(writable.ResolveAllowed(full) is not { } approved)
 				
 				return scope.Error(OutsideWorkspaceError(artifactsPath, full, writable) with {
-					Hint = "artifactsPath must be a folder inside the workspace: the build writes there. Name one below the workspace root, e.g. 'artifacts/alt'."
+					Hint = "artifactsPath must be a folder inside the workspace: the build writes there. Name one below the workspace root, e.g. '.artifacts/alt'."
 				});
 			
 			if(File.Exists(approved))
 				
 				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' is a file. Name a folder."));
+			
+			// The path reaches MSBuild as the value of a property, where a ';' or a ',' begins a
+			// second one and '%xx' is unescaped: text the boundary approved as a folder's name
+			// would send the output somewhere else. The rule BuildSettings has for a value.
+			if(approved.AsSpan().IndexOfAny(";,\"%") >= 0 || approved.Contains("$(") || approved.Contains("@(") || approved.Any(char.IsControl))
+				
+				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' holds a character MSBuild reads as more than a path (one of ; , \" % $( @( or a control character).") {
+					Hint = "Name a folder whose path has none of them."
+				});
+			
+			if(MisplacedArtifacts(approved, workspace.PeekSolution(projectPath)) is { } misplaced)
+				
+				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' {misplaced}") {
+					Hint = "Name a folder whose name begins with a dot, or one below it, e.g. '.artifacts/alt': the default items of a project leave such folders out."
+				});
 			
 			artifacts = approved;
 		}
@@ -344,6 +365,7 @@ internal sealed class BuildTool : RoslynMcpTool
 					? "The Roslyn check's errors follow from a restore without the packages the project files declare. Builds run with "
 						+ "--no-restore, so this one could only fail the same way: call roslyn_restore_packages first, then roslyn_build_project again. "
 						+ "The packages are read off the project files' text; where that reading is wrong, forceBuild: true runs the build all the same."
+						+ (artifacts is null ? "" : " With artifactsPath the build restores into that folder for itself, so forceBuild: true may well succeed there; the workspace's own restore stays short until roslyn_restore_packages.")
 					: "Roslyn reported errors — fix these first, then call roslyn_build_project again."
 				;
 				
@@ -498,7 +520,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		// surface the raw output tail so agents don't need to run dotnet build themselves. Asked
 		// of the failed build's own output: another project's errors do not explain this one.
 		var errorDetails = failedOutput is not null && !ParseMSBuildDiagnostics(failedOutput, rootPath, buildDirectory).Any(d => d.Severity == "error")
-			? TailLines(failedOutput, 30)
+			// Without the lines that name an output: one per project built, they would push what
+			// explains the failure out of the tail.
+			? TailLines(string.Join('\n', failedOutput.Split('\n').Where(line => !OutputLine.IsMatch(line))), 30)
 			: null
 		;
 		
@@ -529,6 +553,9 @@ internal sealed class BuildTool : RoslynMcpTool
 			// hundreds of errors is otherwise baffling.
 			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration
 				? noSuchConfiguration
+				: unhealthyWorkspace && health!.OnlyNeedsRestore && artifacts is not null
+				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This build restored into artifactsPath for itself; "
+					+ "the workspace is still not restored, and its diagnostics need roslyn_restore_packages."
 				: unhealthyWorkspace && health!.OnlyNeedsRestore
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This result comes from a real "
 					+ "dotnet build (forceBuild), which runs with --no-restore."
@@ -630,18 +657,57 @@ internal sealed class BuildTool : RoslynMcpTool
 	/// </summary>
 	static BuildOutput[] OutputsOf(string output, string rootPath)
 	{
-		var seen    = new HashSet<string>(SecurityBoundary.PathComparer);
-		var outputs = new List<BuildOutput>();
+		var seen      = new HashSet<string>(SecurityBoundary.PathComparer);
+		var outputs   = new List<BuildOutput>();
+		var spellings = new Lazy<(string Link, string Real)?>(() => LinkAbove(rootPath));
 		
 		foreach(Match match in OutputLine.Matches(output)) {
 			
 			var path = match.Groups["path"].Value;
+			var line = match.Value.Trim();
 			
-			if(Path.IsPathRooted(path) && seen.Add(path))
-				outputs.Add(new(match.Groups["project"].Value, TryMakeRelative(path, rootPath) ?? path));
+			// A warning whose message holds an arrow and a path is no output.
+			if(!Path.IsPathRooted(path) || DiagnosticLine.IsMatch(line) || ProjectLevelDiagnosticLine.IsMatch(line) || !seen.Add(path))
+				continue;
+			
+			// Put back under the link the root is reached by, as a diagnostic's file is (#516).
+			if(!SecurityBoundary.IsUnderDirectory(path, rootPath) && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(path, real))
+				path = Path.Combine(link, Path.GetRelativePath(real, path));
+			
+			outputs.Add(new(match.Groups["project"].Value, TryMakeRelative(path, rootPath) ?? path));
 		}
 		
 		return [..outputs];
+	}
+
+	/// <summary>
+	///     Why a folder is no place for a build's output (#660), or null. The default items of a
+	///     project take every source file below its directory but the ones in its own bin and obj
+	///     and in folders whose name begins with a dot; with an artifacts folder elsewhere below
+	///     it, the files the build generates there (assembly attributes, global usings) are
+	///     compiled by the project's next ordinary build and load, as duplicates.
+	/// </summary>
+	static string? MisplacedArtifacts(string folder, Solution? solution)
+	{
+		static bool Dotted(string part) => part.Length > 1 && part[0] == '.' && part != "..";
+		
+		if(folder.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase))
+			
+			return "is inside a .git directory.";
+		
+		foreach(var file in (solution?.Projects ?? []).Select(project => project.FilePath).OfType<string>().Distinct(SecurityBoundary.PathComparer)) {
+			
+			if(Path.GetDirectoryName(file) is not { } directory || !SecurityBoundary.IsUnderDirectory(Path.Combine(folder, "x"), directory))
+				continue;
+			
+			var parts = Path.GetRelativePath(directory, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+			
+			if(!parts.Any(Dotted) && parts[0] is not ("bin" or "obj"))
+				
+				return $"is in the directory of {Path.GetFileName(file)}, whose later builds would compile the source files this build generates there.";
+		}
+		
+		return null;
 	}
 	
 	/// <summary>
