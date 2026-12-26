@@ -1297,6 +1297,10 @@ internal sealed record FailedTest(
 	/// <summary>The test assembly, where the run had several.</summary>
 	[JsonPropertyName("assembly")]
 	public string? Assembly { get; init; }
+	
+	/// <summary>The target framework the test failed under, where the run had several.</summary>
+	[JsonPropertyName("target_framework")]
+	public string? Framework { get; init; }
 }
 
 internal sealed record SkippedTest(

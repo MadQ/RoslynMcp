@@ -46,13 +46,14 @@ internal sealed class RunTestsTool : RoslynMcpTool
 	static readonly Regex Frame = new(@"\bin (?<file>.+?):(?:\w+ )?(?<line>\d+)\s*$");
 	
 	// The summary a run on Microsoft.Testing.Platform ends with, one count per line.
-	static readonly Regex PlatformCount = new(@"^\s*(?<what>total|failed|succeeded|skipped):\s*(?<count>\d+)\s*$", RegexOptions.Multiline);
+	static readonly Regex PlatformCount = new(@"^\s*(?<what>total|failed|succeeded|skipped):\s*(?<count>\d{1,9})\s*$", RegexOptions.Multiline);
 	
-	// VSTest's summary, one line per test assembly.
-	static readonly Regex VSTestCounts = new(@"Failed:\s*(?<failed>\d+),\s*Passed:\s*(?<passed>\d+),\s*Skipped:\s*(?<skipped>\d+),\s*Total:\s*(?<total>\d+)");
+	// VSTest's summary, one line per test assembly. Nine digits at most in both: the lines are
+	// looked for in what tests print too, and a longer number is no count and no int.
+	static readonly Regex VSTestCounts = new(@"Failed:\s*(?<failed>\d{1,9}),\s*Passed:\s*(?<passed>\d{1,9}),\s*Skipped:\s*(?<skipped>\d{1,9}),\s*Total:\s*(?<total>\d{1,9})(?!\d)");
 	
 	/// <summary>One test of a result file.</summary>
-	sealed record Ran(string Name, string Outcome, long DurationMs, string? Message, string? Stack, string? Output, string? Assembly);
+	sealed record Ran(string Name, string Outcome, long DurationMs, string? Message, string? Stack, string? Output, string? Assembly, string? Framework);
 	
 	[McpServerTool(Name = "roslyn_run_tests", Title = "Run Tests", OpenWorld = true, Destructive = false, Idempotent = false)]
 	[Description(
@@ -63,7 +64,8 @@ internal sealed class RunTestsTool : RoslynMcpTool
 		"Use this instead of dotnet test in a shell: nothing needs to be redirected to a file and searched, and no message is cut. " +
 		"Builds first, as roslyn_build_project does and without a restore; where the build fails no test runs and the answer has build_failed with the errors " +
 		"grouped as that tool groups them. noBuild: true runs what is built already, for a second run with another filter. " +
-		"filter runs some of the tests. The run then goes on without holding up other builds, for maxSeconds at most. " +
+		"filter runs some of the tests. The run then goes on without holding up other builds, for maxSeconds at most; " +
+		"a build started while tests run can find the binaries in use (MSB3027 on Windows), so wait for the run or build with artifactsPath. " +
 		"Works for xunit, NUnit, MSTest and TUnit, on VSTest and on Microsoft.Testing.Platform (platform in the answer says which; a repository's global.json decides it). " +
 		"results_from is 'trx' where a result file gave the tests, and 'output' where the test projects write none: " +
 		"then the counts come from the run's summary and output holds its end, which names the failed tests. " +
@@ -188,7 +190,9 @@ internal sealed class RunTestsTool : RoslynMcpTool
 		
 		// The server's own folder for the result files, never one of the workspace: nothing a
 		// project compiles or a search finds, and gone when the call has read it.
-		var results = Path.Combine(Path.GetTempPath(), "RoslynMcp.TestResults", Guid.NewGuid().ToString("N"));
+		// Made by the system, for this user alone: a folder all runs share under the temporary
+		// directory is the first user's on a machine with several.
+		string? results = null;
 		
 		string   output;
 		TimeSpan elapsed;
@@ -199,9 +203,15 @@ internal sealed class RunTestsTool : RoslynMcpTool
 		
 		try {
 			
-			Directory.CreateDirectory(results);
+			results = Directory.CreateTempSubdirectory("RoslynMcp.TestResults.").FullName;
 			
 			for(var attempt = 0; ; attempt++) {
+				
+				// What a refused attempt wrote is not this attempt's: read with it, a test
+				// application that ran before another refused would be counted twice.
+				if(attempt > 0)
+					foreach(var stale in Directory.EnumerateFiles(results, "*", SearchOption.AllDirectories))
+						File.Delete(stale);
 				
 				(output, elapsed, exitCode, timedOut) = await DotnetRunner.RunOutsideGateAsync(
 					TestArgs(target, isSolution, onPlatform, report, filterOption, filter, results, artifacts, settings),
@@ -256,7 +266,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			
 			try {
 				
-				if(Directory.Exists(results))
+				if(results is not null && Directory.Exists(results))
 					Directory.Delete(results, recursive: true);
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
@@ -280,19 +290,22 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			from = "output";
 		}
 		
-		var succeeded = !timedOut && exitCode == 0 && failed is null or 0 && total is not 0;
+		// Only a run whose tests were counted: a project without tests ends with exit code 0
+		// and no count, which is no test that passed.
+		var succeeded = !timedOut && exitCode == 0 && failed is 0 && total is > 0;
 		
 		// The failed tests, each with the place in source its stack leads to.
 		SecurityBoundary? boundary = TryResolveFileContext(projectPath, out _, out var trusted, out _) ? trusted : null;
 		
 		var sources    = new Dictionary<string, (SourceText Text, SyntaxNode Root)?>(SecurityBoundary.PathComparer);
 		var assemblies = ran.Select(test => test.Assembly).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Count();
-		var failures   = from == "trx" ? ran.Where(test => test.Outcome == "failed").OrderBy(test => test.Name, StringComparer.Ordinal).ToArray() : [];
+		var frameworks = ran.Select(test => test.Framework).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Count();
+		var failures   = from == "trx" ? ran.Where(test => test.Outcome == "failed").OrderBy(test => test.Name, StringComparer.Ordinal).ThenBy(test => test.Framework, StringComparer.Ordinal).ToArray() : [];
 		var skips      = from == "trx" ? ran.Where(test => test.Outcome == "skipped").OrderBy(test => test.Name, StringComparer.Ordinal).ToArray() : [];
 		var listed     = new List<FailedTest>();
 		
 		foreach(var test in failures.Take(MaxListed))
-			listed.Add(await FailedOfAsync(test, assemblies > 1, rootPath, boundary, loaded, sources, cancellationToken));
+			listed.Add(await FailedOfAsync(test, assemblies > 1, frameworks > 1, rootPath, boundary, loaded, sources, cancellationToken));
 		
 		// The run's own words, where the tests listed do not say how it ended.
 		var tail = timedOut || from != "trx" || (!succeeded && listed.Count == 0) ? BuildTool.TailLines(output, 40) : null;
@@ -310,7 +323,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			: total is 0
 			? "No test ran: the project or solution may hold no test project" + (noBuild ? ", or nothing is built where the run looked (noBuild)" : "") + ". output is the end of what the run printed."
 			: total is null
-			? "The run named no counts this tool could read: output is the end of what it printed."
+			? "The run named no counts this tool could read, so it is not taken for passed: the project or solution may hold no test project. output is the end of what it printed."
 			: from == "output" && failed > 0 && onPlatform
 			? "These test projects write no result file, so the failed tests are named in output only. With the package Microsoft.Testing.Extensions.TrxReport referenced by the test projects, they are listed as data."
 			: null
@@ -450,22 +463,23 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			return ran;
 		
 		var ns      = root.Name.Namespace;
-		var methods = new Dictionary<string, (string? Class, string? Assembly)>(StringComparer.OrdinalIgnoreCase);
+		var methods = new Dictionary<string, (string? Class, string? Assembly, string? Framework)>(StringComparer.OrdinalIgnoreCase);
 		
 		foreach(var definition in root.Elements(ns + "TestDefinitions").Elements(ns + "UnitTest"))
 			if(definition.Attribute("id")?.Value is { } id && definition.Element(ns + "TestMethod") is { } method)
-				methods.TryAdd(id, (method.Attribute("className")?.Value, Path.GetFileNameWithoutExtension(method.Attribute("codeBase")?.Value)));
+				methods.TryAdd(id, (method.Attribute("className")?.Value, AssemblyOf(method.Attribute("codeBase")?.Value), FrameworkOf(method.Attribute("codeBase")?.Value)));
 		
 		foreach(var result in root.Elements(ns + "Results").Elements(ns + "UnitTestResult")) {
 			
 			var name = result.Attribute("testName")?.Value ?? "";
-			var (type, assembly) = result.Attribute("testId")?.Value is { } id && methods.TryGetValue(id, out var known) ? known : default;
+			var (type, assembly, framework) = result.Attribute("testId")?.Value is { } id && methods.TryGetValue(id, out var known) ? known : default;
 			
 			if(!string.IsNullOrEmpty(type) && !name.StartsWith(type, StringComparison.Ordinal))
 				name = $"{type}.{name}";
 			
 			var outcome = result.Attribute("outcome")?.Value switch {
-				"Passed"                                    => "passed",
+				// The second: the test passed and the run was ended later, which the exit code says.
+				"Passed" or "PassedButRunAborted"            => "passed",
 				"NotExecuted" or "Inconclusive" or "Pending" => "skipped",
 				_                                           => "failed"
 			};
@@ -483,10 +497,48 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			
 			ran.Add(new(name, outcome,
 				TimeSpan.TryParse(result.Attribute("duration")?.Value, System.Globalization.CultureInfo.InvariantCulture, out var took) ? (long) took.TotalMilliseconds : 0,
-				message, error?.Element(ns + "StackTrace")?.Value, outcome == "skipped" ? null : wrote, assembly));
+				message, error?.Element(ns + "StackTrace")?.Value, outcome == "skipped" ? null : wrote, assembly, framework));
 		}
 		
 		return ran;
+	}
+	
+	/// <summary>The name of the test assembly a result file gives the path of; null for a path that is none.</summary>
+	static string? AssemblyOf(string? codeBase)
+	{
+		try {
+			return string.IsNullOrWhiteSpace(codeBase) ? null : Path.GetFileNameWithoutExtension(codeBase);
+		}
+		catch(ArgumentException) {
+			return null;
+		}
+	}
+	
+	/// <summary>
+	///     The target framework a test assembly was built for, read off the folder it lies in:
+	///     <c>bin/Debug/net10.0</c>, or <c>debug_net10.0</c> below an artifacts folder. The result
+	///     file names no framework, and a project built for several runs each test once per
+	///     framework. Null where the folder's name is no framework's.
+	/// </summary>
+	static string? FrameworkOf(string? codeBase)
+	{
+		string? folder;
+		
+		try {
+			folder = string.IsNullOrWhiteSpace(codeBase) ? null : Path.GetFileName(Path.GetDirectoryName(codeBase));
+		}
+		catch(ArgumentException) {
+			return null;
+		}
+		
+		if(folder is null)
+			
+			return null;
+		
+		var name = folder[(folder.LastIndexOf('_') + 1)..];
+		
+		// net10.0, net48, netstandard2.0, net10.0-windows: "net" and a version.
+		return name.StartsWith("net", StringComparison.OrdinalIgnoreCase) && name.Any(char.IsAsciiDigit) ? name : null;
 	}
 	
 	/// <summary>The counts a run printed in its summary, or null where it printed none this reads.</summary>
@@ -525,14 +577,15 @@ internal sealed class RunTestsTool : RoslynMcpTool
 	///     file is C# source the boundary allows: the frames above it are the assertion library's
 	///     or the framework's, and a file outside the workspace is not read.
 	/// </summary>
-	static async Task<FailedTest> FailedOfAsync(Ran test, bool nameAssembly, string rootPath, SecurityBoundary? boundary, Solution? solution,
+	static async Task<FailedTest> FailedOfAsync(Ran test, bool nameAssembly, bool nameFramework, string rootPath, SecurityBoundary? boundary, Solution? solution,
 		Dictionary<string, (SourceText Text, SyntaxNode Root)?> sources, CancellationToken cancellationToken)
 	{
 		var frames = new List<string>();
 		var failed = new FailedTest(test.Name, Cut(test.Message, MaxMessage)) {
 			Output     = Cut(test.Output, MaxOutput),
 			DurationMs = test.DurationMs,
-			Assembly   = nameAssembly ? test.Assembly : null
+			Assembly   = nameAssembly ? test.Assembly : null,
+			Framework  = nameFramework ? test.Framework : null
 		};
 		
 		var placed    = false;
@@ -544,16 +597,25 @@ internal sealed class RunTestsTool : RoslynMcpTool
 				continue;
 			
 			var file = frame.Groups["file"].Value;
+			string shown;
 			
-			if(!Path.IsPathRooted(file))
+			// The path is text a test run printed: one that is no path costs its frame, and
+			// not the answer of a run that took minutes.
+			try {
+				
+				if(!Path.IsPathRooted(file))
+					continue;
+				
+				// The runtime names a file by its real path, which is not under a root that is
+				// reached through a link: put back under the link, as a build's paths are (#516).
+				if(!SecurityBoundary.IsUnderDirectory(file, rootPath) && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(file, real))
+					file = Path.Combine(link, Path.GetRelativePath(real, file));
+				
+				shown = TryMakeRelative(file, rootPath) ?? file;
+			}
+			catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) {
 				continue;
-			
-			// The runtime names a file by its real path, which is not under a root that is
-			// reached through a link: put back under the link, as a build's paths are (#516).
-			if(!SecurityBoundary.IsUnderDirectory(file, rootPath) && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(file, real))
-				file = Path.Combine(link, Path.GetRelativePath(real, file));
-			
-			var shown = TryMakeRelative(file, rootPath) ?? file;
+			}
 			
 			if(frames.Count < MaxFrames)
 				frames.Add($"{raw[..frame.Index].Trim()} in {shown}:{number}");
@@ -562,7 +624,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 				continue;
 			
 			if(!sources.TryGetValue(file, out var known))
-				sources[file] = known = await BuildTool.ReadSourceAsync(file, rootPath, boundary, solution, cancellationToken);
+				sources[file] = known = await ReadAsync(file);
 			
 			// A line past the end: the file changed since it was built.
 			if(known is not var (source, root) || number < 1 || number > source.Lines.Count)
@@ -584,6 +646,16 @@ internal sealed class RunTestsTool : RoslynMcpTool
 		}
 		
 		return frames.Count > 0 ? failed with { Stack = [..frames] } : failed;
+		
+		async Task<(SourceText Text, SyntaxNode Root)?> ReadAsync(string file)
+		{
+			try {
+				return await BuildTool.ReadSourceAsync(file, rootPath, boundary, solution, cancellationToken);
+			}
+			catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) {
+				return null;
+			}
+		}
 	}
 	
 	/// <summary>Text for an answer: trimmed, with the line breaks of one kind, and cut where it is long, saying by how much.</summary>

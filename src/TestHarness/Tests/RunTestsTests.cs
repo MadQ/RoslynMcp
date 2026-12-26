@@ -14,11 +14,11 @@ using System.Text.Json.Nodes;
 ///         run past its limit is ended and says so, where a zero would read as "nothing failed".
 ///     </para>
 ///     <para>
-///         Three throwaway MSBuild projects. One uses xunit 2 on VSTest and one TUnit on
+///         Four throwaway MSBuild projects. One uses xunit 2 on VSTest and one TUnit on
 ///         Microsoft.Testing.Platform, which a <c>global.json</c> beside the project turns on, as
 ///         in a repository; both restore their packages from NuGet, the one thing here a machine
 ///         may not allow, and then the tests skip. The third references nothing and does not
-///         compile. Nothing is mocked: the server runs <c>dotnet</c>.
+///         compile, and the fourth compiles and holds no test. Nothing is mocked: the server runs <c>dotnet</c>.
 ///     </para>
 /// </summary>
 static class RunTestsTests
@@ -72,9 +72,11 @@ static class RunTestsTests
 			""");
 		
 		var broken = TestFixtures.NewMsBuildProject("RunTestsBroken");
+		var plain  = TestFixtures.NewMsBuildProject("RunTestsPlain");
 		
 		vs.Write("T.cs", VsSource);
 		tu.Write("T.cs", TuSource);
+		plain.Write("Plain.cs", "static class Plain662 { }\n");
 		broken.Write("Broken.cs", "static class Broken662 { static int Value => \"text\"; }\n");
 		
 		// The platform is a repository's setting, in the global.json nearest above where dotnet
@@ -208,6 +210,21 @@ static class RunTestsTests
 				return Verdict(answer?["succeeded"]?.GetValue<bool>() == true && Count(answer, "total") == 1 && Count(answer, "passed") == 1, answer);
 			}),
 			
+			// dotnet test ends such a run with exit code 0 and names no count. Taken for passed,
+			// a call that named the wrong project would read as a green test run.
+			new("run tests: a project without tests is not a run that passed", async () => {
+				
+				if(await RestoreAsync(plain) is { } unavailable)
+					
+					return Skip.SetupUnavailable(unavailable);
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_run_tests", new { projectPath = plain.Csproj });
+				
+				return Verdict(answer?["succeeded"]?.GetValue<bool>() == false && answer?["build_failed"] is null
+					&& Count(answer, "passed") is null or 0
+					&& Text(answer, "hint").Contains("no test project"), answer);
+			}),
+			
 			// Restored, since a build without a restore fails for the assets file and not for the
 			// code; the project has no package, so that needs no feed.
 			new("run tests: a build that fails is answered with its errors and no counts", async () => {
@@ -224,6 +241,6 @@ static class RunTestsTests
 			}),
 		};
 		
-		return new TestGroup($"Run Tests ({tests.Count} tests)", tests, Teardown: () => { vs.Dispose(); tu.Dispose(); broken.Dispose(); return Task.CompletedTask; });
+		return new TestGroup($"Run Tests ({tests.Count} tests)", tests, Teardown: () => { vs.Dispose(); tu.Dispose(); broken.Dispose(); plain.Dispose(); return Task.CompletedTask; });
 	}
 }
