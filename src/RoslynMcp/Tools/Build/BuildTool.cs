@@ -120,6 +120,16 @@ internal sealed class BuildTool : RoslynMcpTool
 				var reported = Path.GetFullPath(artifactsPath, rootPath);
 				
 				full = SecurityBoundary.IsUnderDirectory(reported, buildDirectory) ? reported : Path.GetFullPath(artifactsPath, buildDirectory);
+				
+				// Read from the workspace's root, a path that begins with a directory of the
+				// reported root would make that directory's name a second time, inside this
+				// workspace: it was meant from the reported root, where it is another workspace's.
+				if(!ReferenceEquals(full, reported) && !Path.IsPathRooted(artifactsPath)
+				   && artifactsPath.Split('/', '\\') is [var first, _, ..] && first is not ("." or "..") && Directory.Exists(Path.Combine(rootPath, first)))
+					
+					return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' names a place below '{first}', which is not in the workspace being built.") {
+						Hint = "Name a folder inside the workspace of the project or solution that is built, by its path from the root or as an absolute path."
+					});
 			}
 			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
 				
@@ -141,11 +151,29 @@ internal sealed class BuildTool : RoslynMcpTool
 			// would send the output somewhere else. The rule BuildSettings has for a value.
 			if(approved.AsSpan().IndexOfAny(";,\"%") >= 0 || approved.Contains("$(") || approved.Contains("@(") || approved.Any(char.IsControl))
 				
-				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' holds a character MSBuild reads as more than a path (one of ; , \" % $( @( or a control character).") {
-					Hint = "Name a folder whose path has none of them."
+				return scope.Error(new ErrorResult($"The path of artifactsPath '{artifactsPath}', '{approved}', holds a character MSBuild reads as more than a path (one of ; , \" % $( @( or a control character).") {
+					Hint = "Name a folder whose path has none of them. Where the character is in the workspace's own path, no folder inside it can be named, and artifactsPath cannot be used for this workspace."
 				});
 			
-			if(MisplacedArtifacts(approved, workspace.PeekSolution(projectPath)) is { } misplaced)
+			// The projects the folder is judged against: the loaded ones, and the one that is
+			// built where the workspace does not hold it. A workspace that is being reloaded at
+			// this moment has none to show, and the target alone is judged.
+			Solution? held = null;
+			
+			try {
+				held = workspace.PeekSolution(projectPath);
+			}
+			catch(Exception ex) when(ex is InvalidOperationException or IOException) {
+				scope.Record($"the loaded projects could not be read for artifactsPath: {ex.Message}");
+			}
+			
+			var projectFiles = (held?.Projects ?? []).Select(project => project.FilePath).OfType<string>()
+				.Append(ResolvedTargetPath(projectPath, csprojPath))
+				.Where(file => file.EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+				.Distinct(SecurityBoundary.PathComparer)
+			;
+			
+			if(MisplacedArtifacts(approved, buildDirectory, projectFiles, directory => writable.ResolveAllowed(directory)) is { } misplaced)
 				
 				return scope.Error(new ErrorResult($"artifactsPath '{artifactsPath}' {misplaced}") {
 					Hint = "Name a folder whose name begins with a dot, or one below it, e.g. '.artifacts/alt': the default items of a project leave such folders out."
@@ -522,7 +550,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		var errorDetails = failedOutput is not null && !ParseMSBuildDiagnostics(failedOutput, rootPath, buildDirectory).Any(d => d.Severity == "error")
 			// Without the lines that name an output: one per project built, they would push what
 			// explains the failure out of the tail.
-			? TailLines(string.Join('\n', failedOutput.Split('\n').Where(line => !OutputLine.IsMatch(line))), 30)
+			? TailLines(string.Join('\n', failedOutput.Split('\n').Where(line => OutputOn(line) is null)), 30)
 			: null
 		;
 		
@@ -554,7 +582,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration
 				? noSuchConfiguration
 				: unhealthyWorkspace && health!.OnlyNeedsRestore && artifacts is not null
-				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This build restored into artifactsPath for itself; "
+				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This build restores into artifactsPath for itself; "
 					+ "the workspace is still not restored, and its diagnostics need roslyn_restore_packages."
 				: unhealthyWorkspace && health!.OnlyNeedsRestore
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This result comes from a real "
@@ -645,7 +673,7 @@ internal sealed class BuildTool : RoslynMcpTool
 	//   Foo -> E:\repo\src\Foo\bin\Debug\net10.0\Foo.dll
 	// Not translated, and the one statement of where the output is that holds for an artifacts
 	// layout and a redirected output folder too.
-	static readonly Regex OutputLine = new(@"^\s*(?<project>\S.*?) -> (?<path>\S.*?)\s*$", RegexOptions.Multiline);
+	static readonly Regex OutputLine = new(@"^(?<project>\S.*?) -> (?<path>\S.*)$");
 	
 	const int MaxOutputs = 30;
 	
@@ -661,23 +689,37 @@ internal sealed class BuildTool : RoslynMcpTool
 		var outputs   = new List<BuildOutput>();
 		var spellings = new Lazy<(string Link, string Real)?>(() => LinkAbove(rootPath));
 		
-		foreach(Match match in OutputLine.Matches(output)) {
+		foreach(var line in output.Split('\n')) {
 			
-			var path = match.Groups["path"].Value;
-			var line = match.Value.Trim();
-			
-			// A warning whose message holds an arrow and a path is no output.
-			if(!Path.IsPathRooted(path) || DiagnosticLine.IsMatch(line) || ProjectLevelDiagnosticLine.IsMatch(line) || !seen.Add(path))
+			if(OutputOn(line) is not var (project, path) || !seen.Add(path))
 				continue;
 			
 			// Put back under the link the root is reached by, as a diagnostic's file is (#516).
 			if(!SecurityBoundary.IsUnderDirectory(path, rootPath) && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(path, real))
 				path = Path.Combine(link, Path.GetRelativePath(real, path));
 			
-			outputs.Add(new(match.Groups["project"].Value, TryMakeRelative(path, rootPath) ?? path));
+			outputs.Add(new(project, TryMakeRelative(path, rootPath) ?? path));
 		}
 		
 		return [..outputs];
+	}
+
+	/// <summary>
+	///     The project and the path a line of build output names as written, or null: the one rule
+	///     for what an output line is. Only a rooted path counts, and a warning whose message holds
+	///     an arrow and a path is none; nor is a line that explains a failure with an arrow in it
+	///     (a dependency chain), which the tail of a failed build must keep.
+	/// </summary>
+	static (string Project, string Path)? OutputOn(string line)
+	{
+		line = line.Trim();
+		
+		if(OutputLine.Match(line) is not { Success: true } match || !Path.IsPathRooted(match.Groups["path"].Value)
+		   || DiagnosticLine.IsMatch(line) || ProjectLevelDiagnosticLine.IsMatch(line))
+			
+			return null;
+		
+		return (match.Groups["project"].Value, match.Groups["path"].Value);
 	}
 
 	/// <summary>
@@ -687,24 +729,37 @@ internal sealed class BuildTool : RoslynMcpTool
 	///     it, the files the build generates there (assembly attributes, global usings) are
 	///     compiled by the project's next ordinary build and load, as duplicates.
 	/// </summary>
-	static string? MisplacedArtifacts(string folder, Solution? solution)
+	static string? MisplacedArtifacts(string folder, string workspaceRoot, IEnumerable<string> projectFiles, Func<string, string?> resolved)
 	{
 		static bool Dotted(string part) => part.Length > 1 && part[0] == '.' && part != "..";
 		
-		if(folder.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase))
+		// As the file system names them: a project's Bin is its bin where case does not count.
+		var byName = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+		
+		// Below the workspace's root only: a workspace that itself lies in a directory of that
+		// name is not refused for it.
+		if(Path.GetRelativePath(workspaceRoot, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part.Equals(".git", byName)))
 			
 			return "is inside a .git directory.";
 		
-		foreach(var file in (solution?.Projects ?? []).Select(project => project.FilePath).OfType<string>().Distinct(SecurityBoundary.PathComparer)) {
+		foreach(var file in projectFiles) {
 			
-			if(Path.GetDirectoryName(file) is not { } directory || !SecurityBoundary.IsUnderDirectory(Path.Combine(folder, "x"), directory))
+			if(Path.GetDirectoryName(file) is not { } written)
 				continue;
 			
-			var parts = Path.GetRelativePath(directory, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-			
-			if(!parts.Any(Dotted) && parts[0] is not ("bin" or "obj"))
+			// The folder has its links resolved, so a project reached through a linked directory
+			// is compared by where that leads as well.
+			foreach(var directory in new[] { written, resolved(written) }.OfType<string>().Distinct(SecurityBoundary.PathComparer)) {
 				
-				return $"is in the directory of {Path.GetFileName(file)}, whose later builds would compile the source files this build generates there.";
+				if(!SecurityBoundary.IsUnderDirectory(Path.Combine(folder, "x"), directory))
+					continue;
+				
+				var parts = Path.GetRelativePath(directory, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+				
+				if(!parts.Any(Dotted) && !parts[0].Equals("bin", byName) && !parts[0].Equals("obj", byName))
+					
+					return $"is in the directory of {Path.GetFileName(file)}, whose later builds would compile the source files this build generates there.";
+			}
 		}
 		
 		return null;

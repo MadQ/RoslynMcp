@@ -101,7 +101,7 @@ static class BuildOutputTests
 			// and the build would write where OutDir says. Refused, and nothing built.
 			new("build output: an artifactsPath that would set a second MSBuild property is refused", async () => {
 				
-				var answer = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = ".semi660;OutDir=../escaped660/" });
+				var answer = await ctx.CallToolJsonAsync("roslyn_build_project", new { projectPath = apart.Csproj, artifactsPath = ".semi660;OutDir=escaped660" });
 				
 				return Verdict((answer?["error"]?.GetValue<string>() ?? "").Contains("more than a path")
 					&& answer?["succeeded"] is null
