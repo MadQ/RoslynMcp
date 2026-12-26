@@ -526,7 +526,7 @@ Independent of the hook, the server sends its clients instructions when a sessio
 
 **Upgrading from a version before this one (Claude Code):** run `madq-roslynmcp setup` again. Earlier versions started the hook for the built-in file tools only; the new entry adds the shell tools (`Bash`, `PowerShell`) and keeps the hook's command as it is.
 
-`madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear.
+`madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear, and how well the hints work. Its `detail` is the outcome (`pass-through`, `allow + guidance`, …) and, where they apply: `kind:` the hint's kind (`read`, `search`, `edit`, `list`, `build`, …) with `call` when a filled-in call came with it; `programs:` the programs of a shell command; `unknown:` those of them the hook does not know that were given a C# or project file, which are the commands it has no hint for yet; `session:` the client's session id and `server:` the process id of the server the hint was for, whose log has the calls that followed. Program names and ids only, never a command's arguments.
 
 ### Tools loaded from the start (Claude Code)
 

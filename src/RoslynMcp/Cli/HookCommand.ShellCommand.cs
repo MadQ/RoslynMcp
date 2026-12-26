@@ -38,7 +38,7 @@ static partial class HookCommand
 		
 		// Ordered by how much a hint for it is worth, which picks the one hint of a pipeline: a
 		// listing piped into a search is a search, a read piped into an edit is an edit.
-		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean, Test }
+		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean, Test, Package, PackageList, Property }
 		
 		// What the value of an option is to the hint. Unplain: the option changes what the command
 		// shows in a way no call says (tail's last lines), so the hint goes without one.
@@ -93,6 +93,16 @@ static partial class HookCommand
 		const string CleanHint   = "Instead of dotnet clean, prefer roslyn_clean_solution (projectPath optional).";
 		const string TestHint    = "Instead of dotnet test, prefer roslyn_run_tests (projectPath optional; filter for some of the tests): it builds first and answers each failed test "
 			+ "with its message and the place in source its stack leads to, so no output needs to be written to a file and searched.";
+		
+		// The dotnet commands the project tools stand for (#668). A package added without a version is
+		// dotnet's to resolve, which the hint says.
+		const string PackageHint     = "Instead of dotnet add package or dotnet remove package, prefer roslyn_edit_project (action: \"set_item\" with itemType: \"PackageReference\", include: the package and metadata: {Version: …}, or action: \"remove_item\"; projectPath optional) when the version is known: "
+			+ "it changes the element where the version is pinned, a props file or Directory.Packages.props included; roslyn_restore_packages then restores.";
+		const string PackageListHint = "Instead of dotnet list package, prefer roslyn_get_project_info (projectPath optional): it lists each project's packages, and with items: [\"PackageReference:*\"] the file and line each is declared at.";
+		const string PropertyHint    = "Instead of dotnet msbuild -getProperty, prefer roslyn_get_project_info with properties: [the names] (projectPath optional): the evaluated value of each and the lines that set it.";
+		
+		// What a write by redirection is called in a pipeline's stages, and in the hint.
+		const string RedirectName = ">";
 		
 		static Dictionary<string, Role> Map(params (string Option, Role Role)[] entries)
 		{
@@ -180,6 +190,22 @@ static partial class HookCommand
 			("-E", Role.Skip), ("--exclude", Role.Skip), ("-S", Role.Skip), ("--size", Role.Skip), ("--changed-within", Role.Skip), ("-c", Role.Skip),
 			("--color", Role.Skip), ("-j", Role.Skip), ("--threads", Role.Skip)));
 		
+		// cut shows a part of each line of a file, which no call says: the hint alone (#668).
+		static readonly Tool Cut = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(
+			("-c", Role.Skip), ("--characters", Role.Skip), ("-b", Role.Skip), ("--bytes", Role.Skip), ("-f", Role.Skip), ("--fields", Role.Skip),
+			("-d", Role.Skip), ("--delimiter", Role.Skip), ("--output-delimiter", Role.Skip)));
+		
+		// wc -l of files is a line count, which has a call of its own.
+		static readonly Tool Wc = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map(("--files0-from", Role.Unplain)));
+		
+		// A read unless -i makes it an edit, as sed is; its script comes first unless -e gives it.
+		static readonly Tool Perl = new(Family.Read, Style.Posix, Dialect.None, PatternFirst: true, CaseSensitive: true, Map(
+			("-e", Role.Pattern), ("-E", Role.Pattern), ("-I", Role.Skip), ("-M", Role.Skip), ("-m", Role.Skip), ("-F", Role.Skip)),
+			OptionalAttached: "-i");
+		
+		// A write by redirection (> Foo.cs, >> Foo.cs), which Split hands on as a stage of its own.
+		static readonly Tool Redirect = new(Family.Edit, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map());
+		
 		static readonly Tool Dotnet = new(Family.None, Style.Posix, Dialect.None, PatternFirst: false, CaseSensitive: true, Map());
 		
 		// The options a call can stand in for, per program; a command given any other gets the hint
@@ -224,7 +250,64 @@ static partial class HookCommand
 		///     <paramref name="powerShell"/>, by PowerShell; <see langword="null"/> for a command
 		///     that gets none. One hint per pipeline, three at most.
 		/// </summary>
-		internal static string? HintFor(string command, bool powerShell)
+		internal static string? HintFor(string command, bool powerShell) => HintFor(command, powerShell, null);
+		
+		/// <summary>
+		///     What a command was to the hook, for its log entry (#668): the kinds of the hints it got,
+		///     the programs of its stages, and those of them the parser does not know that were given a
+		///     C# or project file, which are the gaps. Names of programs only, never an argument.
+		/// </summary>
+		internal sealed class Trace
+		{
+			public readonly List<string> Kinds    = [];
+			public readonly List<string> Programs = [];
+			public readonly List<string> Unknown  = [];
+		}
+		
+		static readonly Regex programWord = new(@"^[A-Za-z0-9_.+-]{1,32}$", RegexOptions.CultureInvariant);
+		
+		static void Note(Trace trace, List<string> tokens, Stage? stage)
+		{
+			var at = ProgramAt(tokens, 0, out _);
+			
+			if(at >= tokens.Count || trace.Programs.Count >= 16)
+				
+				return;
+			
+			var name = ProgramName(tokens[at]).ToLowerInvariant();
+			
+			// git and dotnet are named with their verb: git diff is no gap, git grep was one.
+			if(name is "git" or "dotnet" && at + 1 < tokens.Count && programWord.IsMatch(tokens[at + 1]) && tokens[at + 1][0] != '-')
+				name += " " + tokens[at + 1].ToLowerInvariant();
+			
+			else if(name == RedirectName)
+				name = "(redirection)";
+			
+			// A name that is not a plain word may be anything a command line holds.
+			else if(!programWord.IsMatch(name))
+				name = "(other)";
+			
+			if(!trace.Programs.Contains(name))
+				trace.Programs.Add(name);
+			
+			if(stage is null && !trace.Unknown.Contains(name) && tokens.Skip(at + 1).Any(token => KindOf(token) != Kinds.None))
+				trace.Unknown.Add(name);
+		}
+		
+		// A stage that only cuts each line down to its first characters (| cut -c1-200): what the
+		// stage before it shows is still what a call for it shows, since the tools bound a line
+		// themselves. Only this shape: cut -f selects fields, and every other filter changes which
+		// lines there are.
+		static readonly Regex trimArguments = new(@"^-[cb] ?(?:1-\d*|-\d+)$", RegexOptions.CultureInvariant);
+		
+		static bool IsTrim(List<string> tokens)
+		{
+			var at = ProgramAt(tokens, 0, out var fed);
+			
+			return !fed && at < tokens.Count && ProgramName(tokens[at]).ToLowerInvariant() == "cut" && trimArguments.IsMatch(string.Join(' ', tokens.Skip(at + 1)));
+		}
+		
+		internal static string? HintFor(string command, bool powerShell, Trace? trace)
 		{
 			var hints  = new List<string>();
 			var csharp = false;
@@ -240,6 +323,12 @@ static partial class HookCommand
 				
 				Stage? best = null;
 				
+				// The stages at the pipeline's end that only trim lines: the one before them is its last.
+				var last = pipeline.Count - 1;
+				
+				while(last > 0 && IsTrim(pipeline[last]))
+					last--;
+				
 				// What the stages before this one handed on. What a stage read (cat a.cs | grep) is the
 				// input of the next one; what it listed (find | grep) is only names, unless the next stage
 				// was handed them as files: by xargs, by find -exec, or as PowerShell's file objects,
@@ -253,18 +342,30 @@ static partial class HookCommand
 					
 					var stage = StageOf(pipeline[index], 0, powerShell);
 					
+					if(trace is not null)
+						Note(trace, pipeline[index], stage);
+					
 					if(stage is null)
 						continue;
 					
-					if(stage.Family is Family.Build or Family.Restore or Family.Clean or Family.Test) {
+					if(stage.Family >= Family.Build) {
 						
-						Add(stage.Family switch { Family.Build => BuildHint, Family.Restore => RestoreHint, Family.Test => TestHint, _ => CleanHint });
+						Add(stage.Family switch {
+							
+							Family.Build       => BuildHint,
+							Family.Restore     => RestoreHint,
+							Family.Test        => TestHint,
+							Family.Package     => PackageHint,
+							Family.PackageList => PackageListHint,
+							Family.Property    => PropertyHint,
+							_                  => CleanHint,
+						}, stage.Family);
 						continue;
 					}
 					
 					for(var s = stage; s is not null; s = s.Exec) {
 						
-						s.Last = index == pipeline.Count - 1;
+						s.Last = index >= last;
 						
 						// A stage that named no file works on what came down the pipe: a search on what was
 						// read, and on what was listed when it was handed the files. An edit takes files from
@@ -299,7 +400,7 @@ static partial class HookCommand
 					
 					var hint = FileHint(best, withCall: !moved);
 					
-					Add(hint);
+					Add(hint, best.Family);
 					csharp |= best.Kinds.HasFlag(Kinds.CSharp);
 					
 					if(!moved && best.Family == Family.Read && ReadPlace(best) is { } place && !reads.Exists(read => read.Place == place))
@@ -336,10 +437,13 @@ static partial class HookCommand
 			
 			return "ℹ️ RoslynMcp: " + string.Join(" ", hints) + (csharp ? " These use the Roslyn compiler, so results are semantically accurate." : "");
 			
-			void Add(string hint)
+			void Add(string hint, Family family)
 			{
-				if(hints.Count < 3 && !hints.Contains(hint))
+				if(hints.Count < 3 && !hints.Contains(hint)) {
+					
 					hints.Add(hint);
+					trace?.Kinds.Add(family.ToString().ToLowerInvariant());
+				}
 			}
 		}
 		
@@ -359,7 +463,7 @@ static partial class HookCommand
 			var call = !withCall || stage.Unplain ? null : stage.Family switch {
 				
 				Family.Search => SearchCall(stage, csharp),
-				Family.Read   => ReadCall(stage),
+				Family.Read   => stage.Tool == Wc ? LineCountCall(stage) : ReadCall(stage),
 				Family.List   => ListCall(stage),
 				_             => null,
 			};
@@ -555,6 +659,17 @@ static partial class HookCommand
 			=> stage.Flags.Contains(name)
 			|| stage.Tool.Style == Style.PowerShell && stage.Flags.Any(flag => flag.Length >= 2 && name.StartsWith(flag, StringComparison.Ordinal))
 		;
+		
+		// wc -l of files named outright is the line count of each, which one call answers.
+		static string? LineCountCall(Stage stage)
+		{
+			if(stage.NamedOther || stage.Targets.Count is 0 or > 8 || !(stage.Flags.Contains("-l") || stage.Flags.Contains("--lines"))
+				|| stage.Flags.Any(flag => flag is not ("-l" or "--lines")) || stage.Targets.Any(target => target.AsSpan().IndexOfAny("*?{[,") >= 0))
+				
+				return null;
+			
+			return $"roslyn_get_line_count(filePaths: {Quote(string.Join(",", stage.Targets))})";
+		}
 		
 		static string? ReadCall(Stage stage)
 		{
@@ -838,12 +953,14 @@ static partial class HookCommand
 		
 		// ── One stage ────────────────────────────────────────────────────────────────────────
 		
-		static Stage? StageOf(List<string> tokens, int start, bool powerShell)
+		// Where a stage's program is: past variable assignments and the commands that run the command
+		// after them. fed: xargs is among those, so the program's files come from the stage before.
+		static int ProgramAt(List<string> tokens, int start, out bool fed)
 		{
-			var at  = start;
-			var fed = false;
+			var at = start;
 			
-			// Variable assignments and the commands that run the command after them.
+			fed = false;
+			
 			while(at < tokens.Count) {
 				
 				if(assignment.IsMatch(tokens[at])) {
@@ -864,6 +981,13 @@ static partial class HookCommand
 						at++;
 			}
 			
+			return at;
+		}
+		
+		static Stage? StageOf(List<string> tokens, int start, bool powerShell)
+		{
+			var at = ProgramAt(tokens, start, out var fed);
+			
 			if(at >= tokens.Count)
 				
 				return null;
@@ -874,7 +998,25 @@ static partial class HookCommand
 			if(name == "dotnet") {
 				
 				var verb   = at + 1 < tokens.Count ? tokens[at + 1].ToLowerInvariant() : "";
-				var family = verb switch { "build" => Family.Build, "restore" => Family.Restore, "clean" => Family.Clean, "test" => Family.Test, _ => Family.None };
+				var rest   = tokens.Skip(at + 2);
+				
+				bool Has(string word) => rest.Any(token => token.Equals(word, StringComparison.OrdinalIgnoreCase));
+				
+				// dotnet add [project] package X, and the newer dotnet package add X. A listing of what
+				// is outdated or vulnerable asks the feeds, which no tool here does.
+				var family = verb switch {
+					
+					"build"   => Family.Build,
+					"restore" => Family.Restore,
+					"clean"   => Family.Clean,
+					"test"    => Family.Test,
+					"add" or "remove" when Has("package")                 => Family.Package,
+					"package" when Has("add") || Has("remove")            => Family.Package,
+					"list" or "package" when (verb == "list" ? Has("package") : Has("list"))
+						&& !rest.Any(token => token is "--outdated" or "--vulnerable" or "--deprecated" or "--include-transitive") => Family.PackageList,
+					"msbuild" when rest.Any(token => token.TrimStart('-', '/').StartsWith("getProperty", StringComparison.OrdinalIgnoreCase)) => Family.Property,
+					_ => Family.None,
+				};
 				
 				return family == Family.None ? null : new Stage(Dotnet, name, "dotnet " + verb) { Family = family };
 			}
@@ -885,6 +1027,9 @@ static partial class HookCommand
 				name  = "grep";
 				shown = "git grep";
 			}
+			
+			if(name == RedirectName)
+				shown = "writing with >";
 			
 			// PowerShell runs Windows' find.exe for find, unless a find from elsewhere comes first on
 			// the path; only that one takes predicates.
@@ -927,7 +1072,7 @@ static partial class HookCommand
 				AddTarget(stage, positionals[i]);
 			}
 			
-			if(name == "sed" && (stage.Flags.Contains("-i") || stage.Flags.Contains("--in-place")))
+			if(name == "sed" && (stage.Flags.Contains("-i") || stage.Flags.Contains("--in-place")) || name == "perl" && stage.Flags.Contains("-i"))
 				stage.Family = Family.Edit;
 			
 			return stage;
@@ -944,6 +1089,10 @@ static partial class HookCommand
 			"cat" or "type" or "gc" or "get-content" when powerShell    => GetContent,
 			"cat" or "bat" or "less" or "more" or "nl"                  => Cat,
 			"sed"                                                       => Sed,
+			"perl"                                                      => Perl,
+			"cut"                                                       => Cut,
+			"wc"                                                        => Wc,
+			RedirectName                                                => Redirect,
 			"awk" or "gawk"                                             => Awk,
 			"set-content" or "add-content" when powerShell              => SetContent,
 			"out-file" when powerShell                                  => OutFile,
@@ -1160,7 +1309,9 @@ static partial class HookCommand
 		///     The pipelines of a command line, each a list of stages, each a list of words with the
 		///     shell's quoting removed. Pipelines end at <c>&amp;&amp;</c>, <c>||</c>, <c>;</c>,
 		///     <c>&amp;</c>, a line break, a parenthesis and a block's brace; stages at <c>|</c>. A
-		///     redirection and its target are left out, as are comments and here-documents.
+		///     redirection and its target are left out, as are comments and here-documents; a C# or
+		///     project file a redirection writes comes as a last stage of its own, named
+		///     <see cref="RedirectName"/> (#668).
 		/// </summary>
 		static List<List<List<string>>> Split(string text, bool powerShell)
 		{
@@ -1170,6 +1321,8 @@ static partial class HookCommand
 			var word      = new StringBuilder();
 			var inWord    = false; // a quoted empty string is a word too
 			var skipNext  = false; // the target of a redirection
+			var writes    = false; // that redirection writes its target
+			var written   = new List<string>();
 			var escape    = powerShell ? '`' : '\\';
 			
 			string? hereDocument = null;
@@ -1317,6 +1470,7 @@ static partial class HookCommand
 							i++;
 						
 						skipNext = true;
+						writes   = c == '>';
 						break;
 					
 					default:
@@ -1342,8 +1496,15 @@ static partial class HookCommand
 			{
 				if(inWord) {
 					
-					if(skipNext)
+					if(skipNext) {
+						
 						skipNext = false;
+						
+						// A C# or project file written by redirection is a write no program names
+						// (cat > Foo.cs <<EOF, echo … >> Foo.cs): how a file is made from the shell.
+						if(writes && KindOf(word.ToString()) != Kinds.None)
+							written.Add(word.ToString());
+					}
 					else
 						words.Add(word.ToString());
 				}
@@ -1366,6 +1527,13 @@ static partial class HookCommand
 			void EndPipeline()
 			{
 				EndStage();
+				
+				// The files the pipeline's redirections write, as its last stage.
+				if(written.Count > 0) {
+					
+					stages.Add([RedirectName, ..written]);
+					written = [];
+				}
 				
 				if(stages.Count > 0)
 					pipelines.Add(stages);

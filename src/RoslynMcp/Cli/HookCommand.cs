@@ -208,6 +208,15 @@ internal static partial class HookCommand
 		
 		var  eventName = "";
 		var  outcome   = "no-op"; // default — empty input, parse failure, etc.
+		
+		// What the log entry says beyond the outcome (#668): the kind of the hint and whether it
+		// came with a call, a shell command's programs, and the session and server that tie the
+		// hint to the calls that followed it. Collected only when the hook logs.
+		string? sessionId        = null;
+		string? workingDirectory = null;
+		string? hintKind         = null;
+		var     withCall         = false;
+		var     trace            = shouldLog ? new ShellCommand.Trace() : null;
 
 		try {
 
@@ -263,10 +272,10 @@ internal static partial class HookCommand
 				?? (isCopilotPost ? "copilot-postToolUse" : isCopilotFormat ? "copilot-preToolUse" : "claude-code-hook");
 			
 			// Where the session is working; both clients send it.
-			var workingDirectory = node["cwd"] is JsonValue cwd && cwd.GetValueKind() == JsonValueKind.String ? cwd.GetValue<string>() : null;
+			workingDirectory = node["cwd"] is JsonValue cwd && cwd.GetValueKind() == JsonValueKind.String ? cwd.GetValue<string>() : null;
 
 			// Claude Code's session; Copilot CLI's events carry none, and get every hint in full.
-			var sessionId = node["session_id"] is JsonValue session && session.GetValueKind() == JsonValueKind.String ? session.GetValue<string>() : null;
+			sessionId = node["session_id"] is JsonValue session && session.GetValueKind() == JsonValueKind.String ? session.GetValue<string>() : null;
 
 			Hint? candidate = null;
 			
@@ -275,7 +284,7 @@ internal static partial class HookCommand
 				// A shell hint carries the call for the command at hand, so it has no short form; the
 				// kind only decides whether the line that loads the tools comes with it.
 				if(toolArgs?["command"] is JsonValue command && command.GetValueKind() == JsonValueKind.String
-				   && ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase)) is { } shellHint)
+				   && ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase), trace) is { } shellHint)
 					candidate = new Hint("shell", shellHint, shellHint);
 			}
 			else if(toolName is not null)
@@ -289,6 +298,9 @@ internal static partial class HookCommand
 				return 0;
 			}
 
+			hintKind = candidate.Value.Kind == "shell" && trace is { Kinds.Count: > 0 } ? string.Join("+", trace.Kinds) : candidate.Value.Kind;
+			withCall = candidate.Value.Full.Contains(" For this command: ", StringComparison.Ordinal) || candidate.Value.Full.Contains(" For these commands, one call: ", StringComparison.Ordinal);
+			
 			// Copilot takes guidance after the tool, not before it: its preToolUse output is a
 			// permission decision, and advice must not be one.
 			if(isCopilotFormat && !isCopilotPost) {
@@ -352,8 +364,19 @@ internal static partial class HookCommand
 
 					using var logger = new FileLogger();
 
-					if(logger.IsEnabled)
-						logger.LogHook(eventName, toolName, stopwatch.ElapsedMilliseconds, outcome);
+					if(logger.IsEnabled) {
+						
+						// Names of programs and ids only: a command's text holds paths and patterns.
+						var detail = outcome
+							+ (hintKind is null ? "" : $"; kind: {hintKind}{(withCall ? "; call" : "")}")
+							+ (trace is { Programs.Count: > 0 } ? $"; programs: {string.Join(", ", trace.Programs)}" : "")
+							+ (trace is { Unknown.Count: > 0 } ? $"; unknown: {string.Join(", ", trace.Unknown)}" : "")
+							+ (sessionId is { Length: > 0 and <= 64 } && sessionId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? $"; session: {sessionId}" : "")
+							+ (hintKind is not null && ServerHeartbeat.ServerFor(workingDirectory) is { } server ? $"; server: {server}" : "")
+						;
+						
+						logger.LogHook(eventName, toolName, stopwatch.ElapsedMilliseconds, detail);
+					}
 				}
 				catch {
 					// Logging must never break the hook — silent.

@@ -134,6 +134,36 @@ internal static class ServerHeartbeat
     const int StaleSeconds = 600;
 
     /// <summary>
+    ///     The process id of a live server for <paramref name="workingDirectory"/>, as its heartbeat
+    ///     file names it, for the hook's log entry (#668): that server's log has the calls that
+    ///     followed a hint. Null when there is none, and when the lookup fails.
+    /// </summary>
+    internal static string? ServerFor(string? workingDirectory)
+    {
+        try {
+
+            if(!Directory.Exists(HeartbeatDir))
+                return null;
+
+            var cutoff  = DateTime.UtcNow.AddSeconds(-StaleSeconds);
+            var session = workingDirectory is { Length: > 0 } ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory)) : null;
+
+            foreach(var file in Directory.EnumerateFiles(HeartbeatDir, "heartbeat.*")) {
+
+                try {
+
+                    if(File.GetLastWriteTimeUtc(file) >= cutoff && Serves(file, session) && Path.GetExtension(file).TrimStart('.') is { Length: > 0 } pid && pid.All(char.IsAsciiDigit))
+                        return pid;
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    /// <summary>
     ///     Whether a live server serves <paramref name="workingDirectory"/>, the directory a
     ///     hook's session is working in: a heartbeat written within the last ten minutes whose
     ///     directory is that one, holds it, or lies inside it. The last case is a session at a
