@@ -655,6 +655,13 @@ internal static class CodeRefactoringTests
 			var (stem, stemText)   = await Named("Named.cs", 3, 14, "MoveType");
 			var (local, localText) = await Named("NamedLocal.cs", 7, 10, "Introduce local", 7, 28);
 			
+			// A name two different actions begin with is not one action and its variant: "Extract
+			// method" and "Extract local function" are both answered, and neither is picked.
+			var (prefix, prefixText) = await Named("Extract.cs", 7, 1, "Extract", 7);
+			
+			if(prefix?["token"] is not null || prefix?["error"]?.GetValue<string>() != "several actions of that name")
+				return (false, $"FAIL  (a prefix of two actions: {prefixText}) [{sw.ElapsedMilliseconds}ms]");
+			
 			if(stem?["token"] is null || stem["action"]?["title"]?.GetValue<string>().StartsWith("Move type to", StringComparison.Ordinal) != true)
 				return (false, $"FAIL  (by a provider's stem: {stemText}) [{sw.ElapsedMilliseconds}ms]");
 			

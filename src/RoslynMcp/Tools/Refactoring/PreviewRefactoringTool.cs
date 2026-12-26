@@ -43,8 +43,29 @@ internal sealed class PreviewRefactoringTool : RefactoringToolBase
 			
 			var shortest = containing.Min(choice => choice.Title.Length);
 			
-			if(containing.All(choice => Lead(choice).Equals(Lead(containing[0]), ignoreCase)) && containing.Count(choice => choice.Title.Length == shortest) == 1)
-				return [..containing.Where(choice => choice.Title.Length == shortest)];
+			RefactoringActionChoice[] plain = [..containing.Where(choice => choice.Title.Length == shortest)];
+			
+			// A variant says what the plain action says and more: the plain title's words are in
+			// it, in their order. "Extract method" and "Extract local function" are two actions.
+			bool Extends(RefactoringActionChoice variant, RefactoringActionChoice of)
+			{
+				var rest = variant.Title.Split(' ').AsEnumerable();
+				
+				foreach(var word in of.Title.Split(' ')) {
+					
+					rest = rest.SkipWhile(other => !other.Equals(word, ignoreCase));
+					
+					if(!rest.Any())
+						return false;
+					
+					rest = rest.Skip(1);
+				}
+				
+				return true;
+			}
+			
+			if(plain.Length == 1 && containing.All(choice => Lead(choice).Equals(Lead(plain[0]), ignoreCase) && Extends(choice, plain[0])))
+				return plain;
 		}
 		
 		if(containing.Length > 0)
