@@ -244,8 +244,8 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		if((onlyPath is not null && only is null) || (primaryPath is not null && primary is null))
 			
 			return scope.Error(new ErrorResult(
-				$"The file to edit could not be read as XML: {string.Join("; ", unread)}.",
-				"A file that is malformed XML is repaired as text, with roslyn_replace_in_file."));
+				$"The file to edit could not be read: {string.Join("; ", unread)}.",
+				"A file that is malformed XML is repaired as text, with roslyn_replace_in_file. A file outside what the workspace may read is not edited by any tool of the server."));
 		
 		var plan = new Planned();
 		
@@ -642,8 +642,11 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		var central = managed ? props : null;
 		var toPins  = false;
 		
-		// A project opts out of central management by setting the property to false in its own file.
-		static bool OptedOut(Loaded file) => file.Xml.In("PropertyGroup", "ManagePackageVersionsCentrally").Any(element => Is(element.Value.Trim(), "false"));
+		// A project opts out of central management by setting the property to false in its own
+		// file. The last setting without a condition is the one read: under a condition it
+		// says nothing that text settles.
+		static bool OptedOut(Loaded file) => file.Xml.In("PropertyGroup", "ManagePackageVersionsCentrally")
+			.LastOrDefault(element => ProjectXml.ConditionOf(element) is null) is { } last && Is(last.Value.Trim(), "false");
 		
 		void NoteUnmanaged()
 		{
@@ -738,7 +741,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 				var target = (only ?? primary)!;
 				
 				// A reference written into the central file itself keeps its version.
-				toPins = !OptedOut(target) && (pins.Any(pin => pin.File != target) || central is not null && central != target);
+				toPins = !OptedOut(target) && (pins.Count > 0 || central is not null && central != target);
 				
 				var attributes = string.Concat(metadata
 					.Where(one => one.Value is not null && !(toPins && Is(one.Key, "Version")))
@@ -777,7 +780,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 					
 					// Under central management the version belongs in the central file, also
 					// where no pin is there yet: on the reference it is an error (NU1008).
-					else if(!OptedOut(place.File) && (pins.Any(pin => pin.File != place.File) || central is not null && central != place.File)) {
+					else if(!OptedOut(place.File) && (pins.Count > 0 || central is not null && central != place.File)) {
 						
 						own    = metadata.Where(one => !Is(one.Key, "Version"));
 						toPins = true;

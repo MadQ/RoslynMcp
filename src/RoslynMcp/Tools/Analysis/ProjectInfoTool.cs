@@ -87,6 +87,9 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			
 			// The project file and the Directory files above it by name as well: AuthoredFiles
 			// passes over a file it cannot read, which would then be missing without a word.
+			if(!boundary.IsPathAllowed(projectFile))
+				unread.Add($"{Path.GetRelativePath(rootPath, projectFile)} (outside what the workspace may read)");
+			
 			IEnumerable<string> candidates = [
 				..boundary.IsPathAllowed(projectFile) ? [projectFile] : Array.Empty<string>(),
 				..ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole).Select(file => file.Path),
@@ -146,7 +149,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		string? caution = total > found.Count ? $"The first {found.Count} of {total} are listed: narrow items." : null;
 		
 		if(unread.Count > 0)
-			caution = JoinCautions(caution, $"Not searched, since it could not be read as XML: {string.Join(", ", unread.Take(10))}.");
+			caution = JoinCautions(caution, $"Not searched, since it could not be read: {string.Join(", ", unread.Take(10))}.");
 		
 		else if(incomplete)
 			caution = JoinCautions(caution, "A file the project files import could not be read and was not searched.");
