@@ -47,6 +47,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		"MSBuild target errors, SDK version issues, and source generator problems. " +
 		"The build runs without a restore (--no-restore): roslyn_restore_packages restores packages. " +
 		"A build that ran answers outputs[], the assembly each project wrote (project, path), as MSBuild reported it. " +
+		"configuration builds under another configuration than the session's ('Release'), for this build only. " +
 		"artifactsPath puts all of the build's output below another folder and leaves the usual bin and obj alone: for when the binaries there are in use " +
 		"(a running application holds them, MSB3027/MSB3021) or must not be replaced. Only such a build restores first, into that folder, and so may reach the NuGet feeds. " +
 		"Does not modify source files. " +
@@ -78,9 +79,10 @@ internal sealed class BuildTool : RoslynMcpTool
 			"workspace_healthy: false — skips the Roslyn fast-path entirely. Never set it just to confirm code compiles."
 		)] bool forceBuild = false,
 		[Description("When true, warnings are listed only for the files the git working tree changes (modified, added or untracked, staged or not); the ones in other files are counted in not_listed ('25 warning(s) in 14 unchanged file(s)'). Errors are always listed. warning_count still counts every warning. Default: false.")] bool changedOnly = false,
-		[Description("A folder for all of this build's output, inside the workspace, relative to its root or absolute (e.g. '.artifacts/alt'): not in a project's own directory unless below a folder whose name begins with a dot, since the project would compile what the build generates there. bin and obj go below it (dotnet build --artifacts-path) and the usual output folders are not touched. The build then restores into that folder first. Needs SDK-style projects and a .NET SDK 8 or later. Omit to build where the projects build by themselves.")] string? artifactsPath = null)
+		[Description("A folder for all of this build's output, inside the workspace, relative to its root or absolute (e.g. '.artifacts/alt'): not in a project's own directory unless below a folder whose name begins with a dot, since the project would compile what the build generates there. bin and obj go below it (dotnet build --artifacts-path) and the usual output folders are not touched. The build then restores into that folder first. Needs SDK-style projects and a .NET SDK 8 or later. Omit to build where the projects build by themselves.")] string? artifactsPath = null,
+		[Description("The configuration to build, e.g. 'Release', for this build only (dotnet build -c): for a release build of a project, or to have a package packed. Omit to build under the session's configuration, else MSBuild's default. The Roslyn check is of the workspace as it is loaded, so it is not run for another configuration than that one, and dotnet build reports the errors. The build still runs without a restore: where a project's packages differ by configuration, add artifactsPath, whose build restores under this configuration into that folder.")] string? configuration = null)
 	{
-		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild, changedOnly, artifactsPath });
+		using var scope = BeginTool("roslyn_build_project", null, new { targetFramework, forceBuild, changedOnly, artifactsPath, configuration });
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -107,6 +109,52 @@ internal sealed class BuildTool : RoslynMcpTool
 		if(!string.IsNullOrWhiteSpace(artifactsPath) && !TryResolveArtifacts(artifactsPath, projectPath, rootPath, buildDirectory, csprojPath, scope, out artifacts, out var artifactsError))
 			
 			return scope.Error(artifactsError);
+		
+		// A configuration for this build alone (#670): agents ran dotnet build -c Release in the
+		// shell for a release build of one project. Checked as the session's is, since it is the
+		// value of a property on dotnet's command line.
+		if(string.IsNullOrWhiteSpace(configuration))
+			configuration = null;
+		
+		else if(BuildSettings.InvalidConfiguration(configuration) is { } invalid)
+			
+			return scope.Error(new ErrorResult($"Invalid configuration '{configuration}': {invalid}."));
+		
+		// The workspace is loaded under the session's configuration, and its compilations say
+		// nothing certain about another: an error under #if DEBUG must not stop a Release build,
+		// and one under #if !DEBUG is the build's to find.
+		var otherConfiguration = configuration is not null && !LoadedUnder().All(loaded => configuration.Equals(loaded, StringComparison.OrdinalIgnoreCase));
+		
+		// What the workspace is loaded under: the session's setting, else the server's variable,
+		// else what each project the path stands for made of it, which its symbols show (a project
+		// can default its own configuration to Release, and the one beside it not), else MSBuild's
+		// default. Every one of them must be the call's for the check to speak for the build.
+		string[] LoadedUnder()
+		{
+			if((BuildSettingsOf(projectPath).Configuration ?? InheritedConfiguration()) is { } set)
+				
+				return [set];
+			
+			try {
+				
+				string[] inferred = [..workspace.PeekSolution(projectPath).Projects
+					.Where(project => csprojPath is null || SecurityBoundary.PathComparer.Equals(project.FilePath, csprojPath))
+					.Select(project => project.ParseOptions?.PreprocessorSymbolNames)
+					.OfType<IEnumerable<string>>()
+					.Select(symbols => symbols.Contains("RELEASE") && !symbols.Contains("DEBUG") ? "Release" : "Debug")
+					.Distinct()];
+				
+				return inferred.Length > 0 ? inferred : ["Debug"];
+			}
+			catch(Exception ex) when(ex is not OperationCanceledException) {
+				
+				// A workspace that cannot be looked at says nothing: MSBuild's default.
+				return ["Debug"];
+			}
+		}
+		
+		if(otherConfiguration && !forceBuild)
+			scope.Record($"configuration {configuration} is not the one the workspace is loaded under — Roslyn check skipped");
 		
 		var read = Reader(rootPath);
 		
@@ -198,7 +246,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		
 		// Fast path: check Roslyn diagnostics first (unless forceBuild=true, the target is outside the
 		// loaded workspace, or the workspace itself is unhealthy and its diagnostics cannot be trusted).
-		if(!forceBuild && !unhealthyWorkspace && !outsideWorkspace) {
+		if(!forceBuild && !unhealthyWorkspace && !outsideWorkspace && !otherConfiguration) {
 
 			// Every target the path stands for, as roslyn_get_diagnostics checks it (#383): every project of
 			// a solution, and every target framework of a multi-targeted project — one Roslyn project per
@@ -404,7 +452,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			foreach(var target in buildTargets) {
 				
-				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings, artifacts), buildDirectory, scope, cancellationToken);
+				var (text, took, code) = await RunDotnetAsync(BuildArgs(target, targetFramework, settings, artifacts, configuration), buildDirectory, scope, cancellationToken);
 				
 				output  += text;
 				elapsed += took;
@@ -462,6 +510,22 @@ internal sealed class BuildTool : RoslynMcpTool
 		if(boundary is not null && !outsideWorkspace)
 			loaded = workspace.PeekSolution(projectPath);
 		
+		// A build under another configuration than the workspace's is parsed with that one's
+		// symbols: with the workspace's, an error under #if !DEBUG lies in text that is switched
+		// off, under the wrong declaration. Only the two the SDK sets by the configuration's name
+		// change; the rest (the framework's, the project's own) stay. A fork nobody else sees.
+		if(loaded is not null && otherConfiguration)
+			foreach(var project in loaded.Projects)
+				if(project.ParseOptions is CSharpParseOptions options) {
+					
+					var symbols = options.PreprocessorSymbolNames.Where(symbol => symbol is not ("DEBUG" or "RELEASE"));
+					
+					if(configuration!.ToUpperInvariant() is "DEBUG" or "RELEASE")
+						symbols = symbols.Append(configuration.ToUpperInvariant());
+					
+					loaded = loaded.WithProjectParseOptions(project.Id, options.WithPreprocessorSymbols(symbols));
+				}
+		
 		var diagnostics = await LocateAsync(ParseMSBuildDiagnostics(output, rootPath, buildDirectory), boundary, loaded, rootPath, cancellationToken);
 		
 		scope.Record(DiagnosticPlace.GroupingNote(diagnostics));
@@ -498,14 +562,15 @@ internal sealed class BuildTool : RoslynMcpTool
 			// MSBuild takes for the property and the build is started with; else Debug, said to be
 			// the default it is: a project or a solution can name another, which only an
 			// evaluation would show.
-			Configuration       = settings.Configuration ?? inherited ?? "Debug",
-			ConfigurationSource = settings.Configuration is not null ? "the session's setting"
+			Configuration       = configuration ?? settings.Configuration ?? inherited ?? "Debug",
+			ConfigurationSource = configuration is not null ? "the call's configuration"
+				: settings.Configuration is not null ? "the session's setting"
 				: inherited is not null ? "the server's Configuration environment variable, which a project or a solution can override"
 				: "MSBuild's default; a project or a solution can name another, which roslyn_get_project_info (properties: 'Configuration') shows for a project",
 			
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports
 			// hundreds of errors is otherwise baffling.
-			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration
+			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput, configuration) is { } noSuchConfiguration
 				? noSuchConfiguration
 				: unhealthyWorkspace && health!.OnlyNeedsRestore && artifacts is not null
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This build restores into artifactsPath for itself; "
@@ -513,6 +578,17 @@ internal sealed class BuildTool : RoslynMcpTool
 				: unhealthyWorkspace && health!.OnlyNeedsRestore
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This result comes from a real "
 					+ "dotnet build (forceBuild), which runs with --no-restore."
+				// The restore is the workspace's, made under its configuration, and there is one per
+				// project: restoring under this one would replace what the workspace was loaded from.
+				// Said as a possibility, for the errors a restore that does not fit comes out as: an
+				// assets file without the target, or a package's types not found. Below the hints
+				// for a project that was never restored, whose remedy is the restore itself.
+				: failedOutput is not null && otherConfiguration && artifacts is null
+					&& (failedOutput.Contains("NETSDK1005", StringComparison.Ordinal) || failedOutput.Contains("NETSDK1047", StringComparison.Ordinal)
+						|| diagnostics.Any(place => place.Severity == "error" && LoadErrors.IsOne(place.Code)))
+				? $"This build ran without a restore, and the workspace was restored under another configuration than '{configuration}'. "
+					+ "If the errors are for packages or references that this configuration alone has, add artifactsPath: that build restores under "
+					+ "this configuration into the folder named, and leaves the workspace's own restore as it is."
 				: unhealthyWorkspace
 				? $"The Roslyn fast-path was skipped: the workspace {health!.Problem}, so its diagnostics may be phantom. "
 					+ "This result comes from a real dotnet build. If it fails the same way, the project file itself "
@@ -543,7 +619,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		}
 	}
 	
-	internal static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings, string? artifacts)
+	internal static string[] BuildArgs(string csprojPath, string? tfm, BuildSettings settings, string? artifacts, string? configuration)
 	{
 		// /v:minimal: errors, warnings, the summary line, and one line per project built that
 		// names what it wrote ("Foo -> path\Foo.dll"), which the answer lists (#660); quiet left
@@ -569,8 +645,9 @@ internal sealed class BuildTool : RoslynMcpTool
 			args.Add(tfm);
 		}
 		
-		// Built as the workspace is loaded (#603).
-		args.AddRange(settings.Arguments(settings.Configuration));
+		// Built as the workspace is loaded (#603), unless the call names a configuration of its
+		// own (#670); the session's properties stay either way.
+		args.AddRange(settings.Arguments(configuration ?? settings.Configuration));
 		
 		return [.. args];
 	}

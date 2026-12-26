@@ -236,25 +236,32 @@ internal sealed partial record BuildSettings(
 	///     about the pair, so both are named: with a <c>Platform</c> property the configuration may
 	///     well be one the solution has.
 	/// </summary>
-	public string? SolutionConfigurationHint(string output)
+	public string? SolutionConfigurationHint(string output) => SolutionConfigurationHint(output, null);
+
+	/// <summary>
+	///     The same for a command given a configuration of its own (#670): the pair it names is the
+	///     call's configuration with the session's platform, and either may be what the solution lacks.
+	/// </summary>
+	public string? SolutionConfigurationHint(string output, string? ofCall)
 	{
 		if(!output.Contains("MSB4126", StringComparison.Ordinal))
 			
 			return null;
 		
 		// Null where no such property is set: the default of the pair has no value.
-		var platform = Properties.FirstOrDefault(property => property.Key.Equals("Platform", StringComparison.OrdinalIgnoreCase)).Value;
+		var platform      = Properties.FirstOrDefault(property => property.Key.Equals("Platform", StringComparison.OrdinalIgnoreCase)).Value;
+		var configuration = ofCall ?? Configuration;
 		
-		if(Configuration is null && platform is null)
+		if(configuration is null && platform is null)
 			
 			return null;
 		
 		var set = string.Join(" and ", ((string?[]) [
-			Configuration is null ? null : $"configuration '{Configuration}' ({ConfigurationSource})",
+			configuration is null ? null : $"configuration '{configuration}' ({(ofCall is not null ? "the call's" : ConfigurationSource)})",
 			platform is null ? null : $"platform '{platform}' ({PropertiesSource})",
 		]).OfType<string>());
 		
-		return $"The solution file has no such pair of configuration and platform (MSB4126), and the session sets {set}: "
+		return $"The solution file has no such pair of configuration and platform (MSB4126), and {(ofCall is not null ? "this build was given" : "the session sets")} {set}: "
 			+ "a command on a whole solution needs the pair there, while the workspace loads each project on its own. "
 			+ "Add it to the solution file, or pass a project file as projectPath.";
 	}

@@ -153,7 +153,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 			int    code;
 			
 			try {
-				(built, _, code) = await DotnetRunner.RunAsync(BuildTool.BuildArgs(target, null, settings, artifacts), buildDirectory, scope.Record, cancellationToken);
+				(built, _, code) = await DotnetRunner.RunAsync(BuildTool.BuildArgs(target, null, settings, artifacts, null), buildDirectory, scope.Record, cancellationToken);
 			}
 			catch(OperationCanceledException) {
 				
