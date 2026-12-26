@@ -388,6 +388,13 @@ static class HookHintTests
 				expected: ["roslyn_read_file(filePath: \"src/Foo.cs\", startLine: 10, endLine: 40)"],
 				absent:   ["writing with >"]),
 			
+			// An absolute path is how agents name a file of the workspace too: only a temporary
+			// directory makes a redirection's target a scratch copy.
+			Shell(ctx, "a here-document redirected into a C# file by an absolute path gets the edit hint", "Bash",
+				"cat > /home/dev/proj/src/New.cs <<'EOF'\nclass New { }\nEOF",
+				expected: ["writing with >", "roslyn_write_file"],
+				absent:   ["roslyn_get_file_outline"]),
+			
 			Shell(ctx, "wc -l over a glob names the line count tool, without a call", "Bash",
 				"wc -l src/*.cs",
 				expected: ["roslyn_get_line_count"],
@@ -432,12 +439,13 @@ static class HookHintTests
 					// The places where a word that is no program stood at the start of what the parser
 					// takes for a command: an array's elements, the value of an option of sudo or env
 					// the parser does not know, the file dotnet is given, a quoted argument inside
-					// parentheses, a hash key, a pattern of a case statement. None may be named. Two
+					// parentheses, a hash key, the bare words of an array on one line and on several, the
+					// word behind sudo -n, a pattern of a case statement. None may be named. Two
 					// reads are one hint, and so one kind.
 					var other  = Guid.NewGuid().ToString();
-					var tricky = await EntryOf(other, "files=(private/Thing.cs other.cs); sudo --user deploy cat src/Foo.cs; dotnet Acme.Tool.dll; x.IndexOf(\"SecretPattern\"); env -C src/AcmePayroll dotnet build; hashkey = 1\ncase $x in\n hidden) echo hi;;\nesac; cat src/A.cs; cat src/B.cs");
+					var tricky = await EntryOf(other, "files=(private/Thing.cs other.cs); sudo --user deploy cat src/Foo.cs; dotnet Acme.Tool.dll; x.IndexOf(\"SecretPattern\"); env -C src/AcmePayroll dotnet build; hashkey = 1; names=(AlphaWord BetaWord)\nmore=(\n  DeltaWord\n  EpsilonWord\n)\nsudo -n grep GammaWord src/Foo.cs\ncase $x in\n hidden) echo hi;;\nesac; cat src/A.cs; cat src/B.cs");
 					
-					if(tricky is null || new[] { "thing", "deploy", "acme", "secretpattern", "hidden", "hashkey", "read+read" }.FirstOrDefault(word => tricky.Contains(word, StringComparison.OrdinalIgnoreCase)) is not null
+					if(tricky is null || new[] { "thing", "deploy", "acme", "secretpattern", "hidden", "hashkey", "alphaword", "betaword", "gammaword", "deltaword", "epsilonword", "read+read" }.FirstOrDefault(word => tricky.Contains(word, StringComparison.OrdinalIgnoreCase)) is not null
 						|| !tricky.Contains("kind: read; call", StringComparison.Ordinal) || !tricky.Contains("cat", StringComparison.Ordinal))
 						
 						return (false, $"FAIL  (an argument in the entry, or no entry: {tricky})");

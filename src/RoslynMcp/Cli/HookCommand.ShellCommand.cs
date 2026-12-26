@@ -272,12 +272,55 @@ static partial class HookCommand
 		
 		// The options of the commands that run another (sudo, env, xargs) that are known to take no
 		// value. Behind any other option the next word may be its value and not the program.
-		static readonly HashSet<string> prefixFlags = new(StringComparer.Ordinal) { "-0", "-r", "-t", "-i", "-H", "-x", "-k", "-p", "--null", "--no-run-if-empty", "--" };
+		// ProgramAt reads those options by one list for all of them, which is right for xargs alone:
+		// sudo -n takes no value, and the word ProgramAt skips for it is the program. So each command
+		// has its own lists here, and what is on neither hides the program's name.
+		static bool PrefixHides(List<string> tokens, int at)
+		{
+			var prefix = "";
+			
+			for(var i = 0; i < at; i++) {
+				
+				var token = tokens[i];
+				
+				if(token.Length < 2 || token[0] != '-') {
+					
+					if(prefixes.Contains(ProgramName(token).ToLowerInvariant()))
+						prefix = ProgramName(token).ToLowerInvariant();
+					
+					continue;
+				}
+				
+				var known = token == "--" || token.StartsWith("--", StringComparison.Ordinal) && token.Contains('=') || prefix switch {
+					
+					"xargs" => token is "-0" or "-r" or "-t" or "-x" or "-p" or "--null" or "--no-run-if-empty" || prefixValues.Any(option => token.StartsWith(option, StringComparison.Ordinal)),
+					"sudo"  => token is "-H" or "-k" or "-b" or "-A" or "-S" or "-u" or "-g",
+					"env"   => token is "-i" or "-0" or "-u",
+					_       => false,
+				};
+				
+				if(!known)
+					
+					return true;
+			}
+			
+			return false;
+		}
 		
-		// A file written by redirection that is no file of the workspace as far as its path says: a
-		// scratch copy in a temporary directory is no edit the write tools are for.
+		// A file written by redirection into a temporary directory: a scratch copy is no edit the
+		// write tools are for. Only what is known to be scratch: an absolute path is how agents
+		// name a file of the workspace too.
 		static bool Elsewhere(string path)
-			=> path.Length == 0 || path[0] is '/' or '\\' or '~' or '$' or '%' || path.Contains(':') || path.Split('/', '\\').Contains("..");
+			=> path.StartsWith("/dev/", StringComparison.Ordinal) || path.Split('/', '\\').Any(part => {
+				
+				// A directory named tmp or temp, and a variable of that name ($TMPDIR, $env:TEMP, %TEMP%).
+				var name = part.Trim('$', '%', '{', '}');
+				
+				name = name[(name.LastIndexOf(':') + 1)..];
+				
+				return name.Equals("tmp", StringComparison.OrdinalIgnoreCase) || name.Equals("temp", StringComparison.OrdinalIgnoreCase) || name.Equals("tmpdir", StringComparison.OrdinalIgnoreCase);
+			})
+		;
 		
 		static void Note(Trace trace, List<string> tokens, Stage? stage, bool loose)
 		{
@@ -299,7 +342,7 @@ static partial class HookCommand
 			// that option's value.
 			else if(loose || !programWord.IsMatch(name) || token.AsSpan().IndexOfAny('/', '\\') >= 0
 				|| at + 1 < tokens.Count && tokens[at + 1].StartsWith('=')
-				|| at > 0 && tokens[at - 1] is { Length: > 1 } before && before[0] == '-' && !before.Contains('=') && !prefixFlags.Contains(before))
+				|| PrefixHides(tokens, at))
 				
 				name = "(other)";
 			
@@ -1363,12 +1406,13 @@ static partial class HookCommand
 			var written   = new List<string>();
 			
 			// For the log's program names (loose): whether the next stage starts where a command may
-			// stand, whether the word being read held a quote, whether a stage's first word did, and
-			// how many parentheses are open.
+			// stand, whether the word being read held a quote, whether a stage's first word did, the
+			// parentheses that are open, and the case statements, whose patterns are no commands.
 			var atCommand  = true;
 			var quoted     = false;
 			var headQuoted = false;
-			var depth      = 0;
+			var parens     = new List<bool>(); // per open parenthesis: whether a command may stand in it
+			var cases      = 0;                // case statements not yet ended by esac
 			var escape    = powerShell ? '`' : '\\';
 			
 			string? hereDocument = null;
@@ -1448,6 +1492,20 @@ static partial class HookCommand
 						
 						break;
 					
+					// A PowerShell here-string (@' … '@ on lines of its own) is one quoted word: a quote
+					// inside it ends nothing, and its lines are no commands.
+					case '@' when powerShell && i + 2 < text.Length && text[i + 1] is '\'' or '"' && text[i + 2] is '\n' or '\r':
+						
+						var close = text.IndexOf("\n" + text[i + 1] + "@", i + 2, StringComparison.Ordinal);
+						var until = close < 0 ? text.Length : close;
+						
+						word.Append(text, i + 2, until - (i + 2));
+						
+						inWord = true;
+						quoted = true;
+						i      = close < 0 ? text.Length - 1 : close + 2;
+						break;
+					
 					case '#' when !inWord:
 						
 						while(i + 1 < text.Length && text[i + 1] != '\n')
@@ -1465,14 +1523,14 @@ static partial class HookCommand
 						else
 							EndStage();
 						
-						atCommand = true;
+						atCommand = parens.Count == 0 || parens[^1];
 						
 						break;
 					
 					case '\n':
 						
 						EndPipeline();
-						atCommand = true;
+						atCommand = parens.Count == 0 || parens[^1];
 						
 						if(hereDocument is not null) {
 							
@@ -1504,21 +1562,26 @@ static partial class HookCommand
 							
 							'(' => word.Length > 0 ? word[^1] == '$' : words.Count == 0 && atCommand,
 							')' => false,
-							_   => true,
+							_   => parens.Count == 0 || parens[^1],
 						};
 						
 						if(c == '(')
-							depth++;
+							parens.Add(next);
 						
-						// A parenthesis that closes nothing ends a pattern of a case statement: what
-						// stands before it is no command.
-						else if(c == ')' && --depth < 0) {
+						else if(c == ')') {
 							
-							depth     = 0;
-							atCommand = false;
+							if(parens.Count > 0)
+								parens.RemoveAt(parens.Count - 1);
 							
-							foreach(var earlier in stages)
-								loose?.Add(earlier);
+							// A parenthesis that closes nothing ends a pattern of a case statement the
+							// parser did not see begin: what stands before it is no command.
+							else {
+								
+								atCommand = false;
+								
+								foreach(var earlier in stages)
+									loose?.Add(earlier);
+							}
 						}
 						
 						EndPipeline();
@@ -1584,6 +1647,11 @@ static partial class HookCommand
 					else {
 						
 						headQuoted |= words.Count == 0 && quoted;
+						
+						// Inside a case statement a pattern stands where a command does (hidden) … ;;),
+						// so nothing in one is named, up to its esac.
+						if(!powerShell && !quoted && words.Count <= 1 && word.Length == 4 && word.ToString() == "case")
+							cases++;
 						words.Add(word.ToString());
 					}
 				}
@@ -1601,8 +1669,11 @@ static partial class HookCommand
 					
 					stages.Add(words);
 					
-					if(!atCommand || headQuoted)
+					if(!atCommand || headQuoted || cases > 0)
 						loose?.Add(words);
+					
+					if(cases > 0 && words[0] == "esac")
+						cases--;
 				}
 				
 				words      = [];
