@@ -515,6 +515,10 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			
 			static bool Reports(DiagnosticAnalyzer analyzer, string id)
 			{
+				// A suppressor reports no id of its own and decides which of the others' count.
+				if(analyzer is DiagnosticSuppressor)
+					return true;
+				
 				try { return analyzer.SupportedDiagnostics.Any(descriptor => descriptor.Id == id); }
 				catch { return true; }
 			}
