@@ -263,6 +263,54 @@ static class EditProjectTests
 					"\t<ItemGroup>\r\n\t\t<InternalsVisibleTo Include=\"Friend\" />\r\n\t</ItemGroup>\r\n", "")), answer, Shown(csproj));
 			}),
 			
+			new("edit project: a comment beside a group's only item stays with the group; a name MSBuild refuses and metadata named twice are refused; a version pinned once per condition is an error with the pins, and the condition picks one", async () => {
+				
+				var noted = With(Plain, "\t\t<InternalsVisibleTo Include=\"Friend\" />\r\n", "\t\t<!-- friends -->\r\n\t\t<InternalsVisibleTo Include=\"Friend\" />\r\n");
+				
+				File.WriteAllText(csproj, noted);
+				
+				var kept = await Edit(new { action = "remove_item", itemType = "InternalsVisibleTo", include = "Friend", projectPath = csproj });
+				
+				if(!(kept?["applied"]?.GetValue<bool>() == true && Holds(csproj, With(noted, "\t\t<InternalsVisibleTo Include=\"Friend\" />\r\n", ""))))
+					
+					return Verdict(false, kept, Shown(csproj));
+				
+				// Two pins of one package, each under a condition, as a repository has them for a
+				// package whose version goes with the target framework.
+				const string Central = "<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n  <ItemGroup>\n"
+					+ "    <PackageVersion Include=\"Fake.Zed\" Version=\"8.0.0\" Condition=\"'$(TargetFramework)' == 'net8.0'\" />\n"
+					+ "    <PackageVersion Include=\"Fake.Zed\" Version=\"9.0.0\" Condition=\"'$(TargetFramework)' == 'net9.0'\" />\n  </ItemGroup>\n</Project>\n";
+				
+				var start = With(Plain, "\t\t<PackageReference Include=\"Fake.Two\">", "\t\t<PackageReference Include=\"Fake.Zed\" />\r\n\t\t<PackageReference Include=\"Fake.Two\">");
+				
+				File.WriteAllText(csproj, start);
+				
+				var props = plain.Write("Directory.Packages.props", Central);
+				
+				try {
+					
+					var dotted = await Edit(new { action = "set_property", name = "Foo.Bar", value = "1", projectPath = csproj });
+					var twice  = await Edit(new { action = "set_item", itemType = "PackageReference", include = "Fake.One", metadata = new Dictionary<string, string?> { ["Version"] = "1", ["version"] = "2" }, projectPath = csproj });
+					
+					if(!(dotted?["error"] is not null && twice?["error"] is not null && Holds(csproj, start)))
+						
+						return Verdict(false, dotted, twice?.ToJsonString());
+					
+					var refused = await Edit(new { action = "set_item", itemType = "PackageReference", include = "Fake.Zed", metadata = new Dictionary<string, string?> { ["Version"] = "10.0.0" }, projectPath = csproj });
+					
+					if(!(refused?["error"] is not null && refused?["candidates"]?.AsArray() is { Count: 2 } && Holds(props, Central) && Holds(csproj, start)))
+						
+						return Verdict(false, refused, Shown(props));
+					
+					var picked = await Edit(new { action = "set_item", itemType = "PackageReference", include = "Fake.Zed", metadata = new Dictionary<string, string?> { ["Version"] = "10.0.0" }, condition = "'$(TargetFramework)' == 'net9.0'", projectPath = csproj });
+					
+					return Verdict(picked?["applied"]?.GetValue<bool>() == true && Holds(props, With(Central, "\"9.0.0\"", "\"10.0.0\"")) && Holds(csproj, start), picked, $"{Shown(props)} | {Shown(csproj)}");
+				}
+				finally {
+					File.Delete(props);
+				}
+			}),
+			
 			new("project info: items answers where an item is declared, over every project of a solution and the props file above them", async () => {
 				
 				var answer = await ctx.CallToolJsonAsync("roslyn_get_project_info", new { projectPath = all, items = new[] { "PackageReference:fake.*", "PackageVersion" } });

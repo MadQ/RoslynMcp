@@ -77,12 +77,25 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		var found  = new List<ProjectElementInfo>();
 		var unread = new List<string>();
 		var total  = 0;
+		var parsed = 0;
+		
+		var incomplete = false;
 		
 		foreach(var projectFile in projectFiles) {
 			
 			cancellationToken.ThrowIfCancellationRequested();
 			
-			foreach(var (path, _) in ProjectEvaluation.AuthoredFiles(projectFile, boundary)) {
+			// The project file and the Directory files above it by name as well: AuthoredFiles
+			// passes over a file it cannot read, which would then be missing without a word.
+			IEnumerable<string> candidates = [
+				projectFile,
+				..ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole).Select(file => file.Path),
+				..ProjectEvaluation.DirectoryFilesAbove([projectFile]).Where(boundary.IsPathAllowed)
+			];
+			
+			incomplete |= !whole;
+			
+			foreach(var path in candidates) {
 				
 				if(!seen.Add(path))
 					continue;
@@ -107,6 +120,8 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 					unread.Add(shown);
 					continue;
 				}
+				
+				parsed++;
 				
 				foreach(var element in xml.Descendants()) {
 					
@@ -133,7 +148,10 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		if(unread.Count > 0)
 			caution = JoinCautions(caution, $"Not searched, since it could not be read as XML: {string.Join(", ", unread.Take(10))}.");
 		
-		return (null, $"{total} item element(s) in {seen.Count} file(s)", new DeclaredItemsResult([..found], total, seen.Count) {
+		else if(incomplete)
+			caution = JoinCautions(caution, "A file the project files import could not be read and was not searched.");
+		
+		return (null, $"{total} item element(s) in {parsed} file(s)", new DeclaredItemsResult([..found], total, parsed) {
 			Caution = caution,
 			Hint    = total == 0 ? "No file declares such an item. One that comes from a glob or from the SDK (every .cs file is a Compile item) is in no file." : null
 		});

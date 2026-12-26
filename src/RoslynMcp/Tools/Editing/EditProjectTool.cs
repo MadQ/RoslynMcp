@@ -37,8 +37,9 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 	
 	const int MaxCandidates = 20;
 	
-	// What MSBuild takes as the name of a property, an item type or a piece of metadata.
-	[GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_\-.]*$")]
+	// What MSBuild takes as the name of a property, an item type or a piece of metadata. No
+	// dot: XML has one in a name and MSBuild refuses the project.
+	[GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_\-]*$")]
 	private static partial Regex Identifier();
 	
 	// Attributes of an item element that are no metadata: set as one, they would change which item it is.
@@ -174,14 +175,32 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		var paths = new List<string>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
 		
+		// AuthoredFiles passes over a file it cannot read, and a file that was not looked at is
+		// one whose elements are taken for absent: a version is then written where a pin
+		// already is. So the project file and the Directory files above it are listed by name
+		// as well, and read below, where a failure is kept with the file's name; for an import
+		// that was skipped only the fact is known.
+		var incomplete = false;
+		
 		foreach(var projectFile in projectFiles) {
 			
 			cancellationToken.ThrowIfCancellationRequested();
 			
-			foreach(var (path, _) in ProjectEvaluation.AuthoredFiles(projectFile, boundary))
+			if(seen.Add(projectFile))
+				paths.Add(projectFile);
+			
+			var authored = ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole);
+			
+			foreach(var (path, _) in authored)
 				if(seen.Add(path))
 					paths.Add(path);
+			
+			incomplete |= !whole;
 		}
+		
+		foreach(var above in ProjectEvaluation.DirectoryFilesAbove(projectFiles))
+			if(boundary.IsPathAllowed(above) && seen.Add(above))
+				paths.Add(above);
 		
 		if(onlyPath is not null && seen.Add(onlyPath))
 			paths.Add(onlyPath);
@@ -232,8 +251,20 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 			
 			return scope.Error(stop);
 		
+		// An element is added because nothing was seen to set the thing, which is not known
+		// while a file was not read. A call that names the file to add to has said where.
+		if((unread.Count > 0 || incomplete) && only is null && plan.Changes.Any(change => change.Line is null))
+			
+			return scope.Error(new ErrorResult(
+				"Nothing was written: the edit would add an element, and not every file of the project could be read, so whether one of them already sets it is not known"
+					+ (unread.Count > 0 ? $": {string.Join("; ", unread)}." : " (a file one of them imports)."),
+				"Retry when the file can be read, or name the file the element goes into with filePath."));
+		
 		if(unread.Count > 0)
 			plan.Cautions.Add($"Not looked at, since it could not be read as XML: {string.Join("; ", unread)}.");
+		
+		else if(incomplete)
+			plan.Cautions.Add("A file the project files import could not be read and was not looked at.");
 		
 		var caution = plan.Cautions.Count > 0 ? string.Join(" ", plan.Cautions) : null;
 		
@@ -292,6 +323,14 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		
 		var written = new List<EditedProjectFile>();
 		
+		// One write of several failed: what was written stays written and is named, with the
+		// token that puts each file back, the failing file's own included.
+		ErrorResult Failure(Loaded file, string what) => new(
+			$"{what} Its backup_token is {tokens[file] ?? "not there: no backup was saved"}. " + (written.Count == 0
+				? "No other file was written."
+				: $"Already written: {string.Join(", ", written.Select(one => $"{one.File} (backup_token {one.BackupToken})"))}."),
+			BackupRecoveryHint(file.Shown));
+		
 		foreach(var (file, changed, bytes) in writes) {
 			
 			try {
@@ -299,18 +338,12 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 			}
 			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException) {
 				
-				// One write of several failed: what was written stays written and is named,
-				// with the token that puts each file back.
-				return scope.Error(new ErrorResult(
-					$"Write failed for '{file.Shown}': {ex.Message}. " + (written.Count == 0
-						? "No other file was written."
-						: $"Already written: {string.Join(", ", written.Select(one => $"{one.File} (backup_token {one.BackupToken})"))}."),
-					BackupRecoveryHint(file.Shown)));
+				return scope.Error(Failure(file, $"Write failed for '{file.Shown}', which may be in an inconsistent state: {ex.Message}."));
 			}
 			
 			if(await TryRecoverTruncation(file.Shown, file.Path, projectPath, bytes) is { } truncated)
 				
-				return scope.Error(truncated);
+				return scope.Error(Failure(file, truncated.Error ?? $"'{file.Shown}' was left empty by the write."));
 			
 			written.Add(new(file.Shown, tokens[file]));
 		}
@@ -335,7 +368,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 				
 				if(string.IsNullOrEmpty(name) || !Identifier().IsMatch(name))
 					
-					return $"{action} needs name, the property's name: letters, digits, '_', '-' and '.', beginning with a letter or '_'.";
+					return $"{action} needs name, the property's name: letters, digits, '_' and '-', beginning with a letter or '_'.";
 				
 				if(action == "set_property" && value is null)
 					
@@ -347,7 +380,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 				
 				if(string.IsNullOrEmpty(itemType) || !Identifier().IsMatch(itemType))
 					
-					return $"{action} needs itemType, the kind of item, e.g. 'PackageReference'.";
+					return $"{action} needs itemType, the kind of item, e.g. 'PackageReference': letters, digits, '_' and '-'.";
 				
 				if(string.IsNullOrEmpty(include) || include.Contains(';') || include.Any(char.IsControl))
 					
@@ -364,7 +397,18 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 				foreach(var key in metadata?.Keys.AsEnumerable() ?? [])
 					if(!Identifier().IsMatch(key) || NotMetadata.Contains(key, StringComparer.OrdinalIgnoreCase))
 						
-						return $"'{key}' is no metadata name. Include, Update, Remove, Exclude, Condition and Label say which item an element is, and are not set here.";
+						return $"'{key}' is no metadata name: letters, digits, '_' and '-'. Include, Update, Remove, Exclude, Condition and Label say which item an element is, and are not set here.";
+				
+				// MSBuild knows metadata without regard to case, so two spellings are one piece of
+				// metadata given two values.
+				if(metadata?.Keys.GroupBy(key => key, StringComparer.OrdinalIgnoreCase).FirstOrDefault(group => group.Count() > 1) is { } twice)
+					
+					return $"metadata names '{twice.Key}' more than once, in different case: MSBuild reads those as one.";
+				
+				// A line break or a tab in an attribute is read back as a space.
+				if(metadata?.FirstOrDefault(one => one.Value is not null && one.Value.Any(char.IsControl)) is { Key: not null } control)
+					
+					return $"The value of '{control.Key}' holds a control character (a line break or a tab), which an XML attribute does not keep.";
 				
 				return null;
 			
@@ -580,9 +624,84 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		
 		// A package's version is pinned in Directory.Packages.props where a repository manages
 		// its versions centrally: the reference then names none, and the pin is what changes.
+		// The file alone does not say that it does: the property that turns it on has to be set
+		// in a file that was read, or a pin of this package be there.
 		var version = Is(type, "PackageReference") ? metadata.FirstOrDefault(one => Is(one.Key, "Version")).Value : null;
 		var pins    = version is null ? [] : Items(files, "PackageVersion", include, withUpdate: true);
+		var props   = version is null ? null : files.FirstOrDefault(file => Is(Path.GetFileName(file.Path), "Directory.Packages.props"));
+		var managed = pins.Count > 0 || files.Any(file => file.Xml.In("PropertyGroup", "ManagePackageVersionsCentrally").Any(element => Is(element.Value.Trim(), "true")));
+		var central = managed ? props : null;
 		var toPins  = false;
+		
+		void NoteUnmanaged()
+		{
+			if(props is not null && !managed)
+				plan.Cautions.Add($"'{props.Shown}' is there, and no file that was read sets ManagePackageVersionsCentrally to true, so the version was written on the reference. Where central management is on after all, that is NU1008: pin the version with itemType 'PackageVersion' instead.");
+		}
+		
+		// A file the call did not name is changed for the version: said, since filePath reads as the one file.
+		void NoteOutside(Loaded file)
+		{
+			if(only is not null && file != only)
+				plan.Cautions.Add($"filePath names '{only.Shown}', and the package's version is pinned in '{file.Shown}', which is changed for it.");
+		}
+		
+		// The version set where it is pinned. A file pins a package once, or once per condition:
+		// then the call's condition says which, and several that could be meant are an error as
+		// for any other element. A condition that fits no pin was the reference's.
+		bool Pin()
+		{
+			if(pins.Count == 0) {
+				
+				if(central!.Xml.Add("ItemGroup", null, $"<PackageVersion Include=\"{ProjectXml.EscapeAttribute(include)}\" Version=\"{ProjectXml.EscapeAttribute(version!)}\" />", beside: "PackageVersion") is not { } pinned) {
+					
+					plan.Stop = NoPlace(central);
+					
+					return false;
+				}
+				
+				plan.Add(central, pinned);
+				plan.Changes.Add(new(central.Shown, null, $"PackageVersion '{include}'", $"added with Version '{version}'"));
+				NoteShared(plan, central, primary);
+				NoteOutside(central);
+				
+				return true;
+			}
+			
+			foreach(var inFile in pins.GroupBy(pin => pin.File)) {
+				
+				List<Place> ofFile = [..inFile];
+				
+				var (picked, unclear) = Select(ofFile, condition, null, null, every: false);
+				
+				if(picked.Count == 0)
+					(picked, unclear) = Select(ofFile, null, null, null, every: false);
+				
+				if(unclear) {
+					
+					plan.Stop = SeveralError($"The version of '{include}' is pinned", picked, whole: false);
+					
+					return false;
+				}
+				
+				if(!Metadata(plan, picked[0], "PackageVersion", include, [new("Version", version)], primary))
+					
+					return false;
+				
+				NoteOutside(inFile.Key);
+			}
+			
+			return true;
+		}
+		
+		// A condition that fits a pin and no reference is the pin's: the reference is declared, so
+		// nothing is added under that condition, and the version is set on the pin it names.
+		if(chosen.Count == 0 && all.Count > 0 && condition is not null && metadata.Count == 1 && pins.Any(pin => Under(pin.Element, condition))) {
+			
+			Pin();
+			
+			return;
+		}
 		
 		if(chosen.Count == 0) {
 			
@@ -601,14 +720,13 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 			}
 			else {
 				
-				var target  = (only ?? primary)!;
-				var central = version is null ? null : files.FirstOrDefault(file => Is(Path.GetFileName(file.Path), "Directory.Packages.props"));
+				var target = (only ?? primary)!;
 				
-				if(central == target)
-					central = null;
+				// A reference written into the central file itself keeps its version.
+				toPins = central is not null && central != target;
 				
 				var attributes = string.Concat(metadata
-					.Where(one => one.Value is not null && !(central is not null && Is(one.Key, "Version")))
+					.Where(one => one.Value is not null && !(toPins && Is(one.Key, "Version")))
 					.Select(one => $" {one.Key}=\"{ProjectXml.EscapeAttribute(one.Value!)}\""));
 				
 				if(target.Xml.Add("ItemGroup", condition, $"<{type} Include=\"{ProjectXml.EscapeAttribute(include)}\"{attributes} />", beside: type) is not { } added) {
@@ -622,24 +740,12 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 				plan.Changes.Add(new(target.Shown, null, $"{type} '{include}'", "added") { Condition = condition });
 				NoteShared(plan, target, primary);
 				
-				if(central is not null) {
-					
-					if(pins.Count > 0)
-						toPins = true;
-					
-					else if(central.Xml.Add("ItemGroup", null, $"<PackageVersion Include=\"{ProjectXml.EscapeAttribute(include)}\" Version=\"{ProjectXml.EscapeAttribute(version!)}\" />", beside: "PackageVersion") is { } pinned) {
-						
-						plan.Add(central, pinned);
-						plan.Changes.Add(new(central.Shown, null, $"PackageVersion '{include}'", $"added with Version '{version}'"));
-						NoteShared(plan, central, primary);
-					}
-					else {
-						
-						plan.Stop = NoPlace(central);
-						
-						return;
-					}
-				}
+				// Declared elsewhere, or under another condition, which the call's filePath or
+				// condition set aside: the item is then declared twice where both apply.
+				NoteOthers(plan, all, [], "declared", "Where one of those applies as well, the item is now declared twice.");
+				
+				if(!toPins && version is not null)
+					NoteUnmanaged();
 			}
 		}
 		else {
@@ -654,11 +760,15 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 					if(Has(place.Element, "VersionOverride"))
 						own = metadata.Select(one => Is(one.Key, "Version") ? new KeyValuePair<string, string?>("VersionOverride", one.Value) : one);
 					
-					else if(pins.Count > 0) {
+					// Under central management the version belongs in the central file, also
+					// where no pin is there yet: on the reference it is an error (NU1008).
+					else if(central is not null && central != place.File) {
 						
 						own    = metadata.Where(one => !Is(one.Key, "Version"));
 						toPins = true;
 					}
+					else
+						NoteUnmanaged();
 				}
 				
 				if(!Metadata(plan, place, type, include, own, primary))
@@ -671,10 +781,7 @@ internal sealed partial class EditProjectTool : RoslynMcpTool
 		}
 		
 		if(toPins)
-			foreach(var pin in pins)
-				if(!Metadata(plan, pin, "PackageVersion", include, [new("Version", version)], primary))
-					
-					return;
+			Pin();
 	}
 	
 	static bool Has(ProjectXml.Element element, string metadata) => element.Find(metadata) is not null || element.Child(metadata) is not null;

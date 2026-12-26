@@ -354,11 +354,14 @@ internal sealed class ProjectXml
 	
 	/// <summary>
 	///     An element taken out with the lines it has to itself, and with its group where it was
-	///     the group's only one. Where that leaves two blank lines together, one goes with it.
+	///     the group's only content. Where that leaves two blank lines together, one goes with it.
 	/// </summary>
 	public Edit Remove(Element element)
 	{
-		if(element.Parent is { Children.Count: 1, Name: "ItemGroup" or "PropertyGroup" } group && group != Root)
+		// Only a group that holds nothing else: a comment beside the element (an item commented
+		// out, a note on the group) is somebody's, and stays with its group.
+		if(element.Parent is { Children.Count: 1, Name: "ItemGroup" or "PropertyGroup" } group && group != Root
+			&& string.IsNullOrWhiteSpace(Text[group.OpenEnd..element.Start]) && string.IsNullOrWhiteSpace(Text[element.End..group.ContentEnd]))
 			element = group;
 		
 		var (start, end) = Lines(element.Start, element.End);
