@@ -136,7 +136,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 
 **Refactor with the compiler, not by retyping.** `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring` runs Roslyn's own refactorings headless: Move type to file, Extract method, Introduce local, Invert if, and the rest of Visual Studio's Ctrl+. menu. An agent that retypes a class into a new file can drop a line; Roslyn moves it with its trivia and makes the containing types partial. The diff is reviewed before anything is written. The code Roslyn writes follows your `.editorconfig` (indentation, brace placement, spacing), also one that is private and gitignored; without one it is formatted in Roslyn's defaults. See [Workspace Modes](docs/reference/WORKSPACE_MODES.md#code-style-of-refactorings-and-fixes).
 
-**Fix diagnostics with Roslyn's own fixers.** `roslyn_preview_code_fix` offers the fixers Roslyn ships and the ones in your analyzer packages for a diagnostic at a location — add the missing using, remove the unnecessary one, generate the missing member — and `roslyn_get_diagnostics` with `includeAnalyzers` surfaces the IDE0xxx findings they fix.
+**Fix diagnostics with Roslyn's own fixers.** `roslyn_preview_code_fix` offers the fixers Roslyn ships and the ones in your analyzer packages for a diagnostic at a location — add the missing using, remove the unnecessary one, generate the missing member — with `fixAll: "document"` or `"project"` for every occurrence of that diagnostic in one preview and one apply, and `roslyn_get_diagnostics` with `includeAnalyzers` surfaces the IDE0xxx findings they fix.
 
 **Build without leaving the process.** `roslyn_build_project` checks Roslyn diagnostics first — fast, in-process, no MSBuild spawn. If there are errors, it returns them instantly. Clean code triggers a real `dotnet build` for full validation.
 
@@ -209,7 +209,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 |------|--------------|
 | `roslyn_preview_rename` | Compute rename diff + confirmation token |
 | `roslyn_apply_rename` | Apply or reject a previewed rename |
-| `roslyn_preview_code_fix` | Preview a code fix for a diagnostic — Roslyn's own fixers, the project's analyzer packages, bundled and configured providers — and return a reviewed approval token |
+| `roslyn_preview_code_fix` | Preview a code fix for a diagnostic — Roslyn's own fixers, the project's analyzer packages, bundled and configured providers — and return a reviewed approval token; `fixAll` fixes every occurrence in the document or the project |
 | `roslyn_apply_code_fix` | Apply or reject an approved code-fix preview using verified physical writes |
 | `roslyn_list_refactorings` | List the refactorings Roslyn offers at a caret or selection (Move type to file, Extract method, Introduce local, Invert if, …) |
 | `roslyn_preview_refactoring` | Compute one refactoring, named by `action` ("Extract method") or by its index in the list, into a unified diff plus an approval token; names the files it creates or deletes |

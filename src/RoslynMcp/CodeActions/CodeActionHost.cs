@@ -298,10 +298,48 @@ internal sealed class CodeActionHost
 			
 			foreach(var action in registered)
 				Flatten(action, null, entry.Name, unavailable,
-					(leaf, title) => fixes.Add(new AvailableCodeFix(entry.Name, title, leaf.EquivalenceKey, leaf)));
+					(leaf, title) => fixes.Add(new AvailableCodeFix(entry.Name, title, leaf.EquivalenceKey, leaf) { Provider = entry.Provider }));
 		}
 		
 		return new CodeFixQuery(providers.Settings, fixes.ToImmutable(), unavailable.ToImmutable(), providers.Sources, failures.ToImmutable());
+	}
+	
+	/// <summary>
+	///     One fix for every diagnostic of an id in a document or a project (#666), through the
+	///     fixer's own <see cref="FixAllProvider"/>: the same diagnostic twenty times was twenty
+	///     previews and applies, and agents wrote the change by hand instead. Null with the reason
+	///     where the fixer has no such provider, or none for the scope or the id. Never a loop of
+	///     single fixes of the server's own: each would be computed against a text the one before it
+	///     has changed.
+	/// </summary>
+	public static async Task<(CodeAction? Action, string? WhyNot)> GetFixAllAsync(Document document, AvailableCodeFix fix, string diagnosticId, bool wholeProject, FixAllContext.DiagnosticProvider diagnostics, CancellationToken cancellationToken)
+	{
+		var scope = wholeProject ? FixAllScope.Project : FixAllScope.Document;
+		var where = wholeProject ? "project" : "document";
+		
+		try {
+			
+			if(fix.Provider?.GetFixAllProvider() is not { } fixAll)
+				return (null, $"The fixer '{fix.ProviderName}' has no fix for all occurrences: its fix is applied one diagnostic at a time.");
+			
+			if(!fixAll.GetSupportedFixAllScopes().Contains(scope))
+				return (null, $"The fixer '{fix.ProviderName}' fixes all occurrences in {string.Join(" or ", fixAll.GetSupportedFixAllScopes().Select(supported => supported.ToString().ToLowerInvariant()))} only, not in a {where}.");
+			
+			if(!fixAll.GetSupportedFixAllDiagnosticIds(fix.Provider).Contains(diagnosticId))
+				return (null, $"The fixer '{fix.ProviderName}' has no fix for all occurrences of {diagnosticId}.");
+			
+			var context = new FixAllContext(document, fix.Provider, scope, fix.EquivalenceKey, [diagnosticId], diagnostics, cancellationToken);
+			
+			return await fixAll.GetFixAsync(context).ConfigureAwait(false) is { } action
+				? (action, null)
+				: (null, $"The fixer '{fix.ProviderName}' offered no fix for all occurrences of {diagnosticId} in the {where}.");
+		}
+		catch(OperationCanceledException) when(cancellationToken.IsCancellationRequested) {
+			throw;
+		}
+		catch(Exception ex) {
+			return (null, $"The fixer '{fix.ProviderName}' failed while collecting its fix for all occurrences: {Describe(ex)}");
+		}
 	}
 	
 	/// <summary>
