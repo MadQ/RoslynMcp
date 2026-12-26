@@ -1247,6 +1247,97 @@ internal static class CodeFixTests
 				: $"FAIL  (the column named did not pick the diagnostic: {pickedText}) [{sw.ElapsedMilliseconds}ms]");
 		}
 		
+		// One preview and one apply for every diagnostic of an id (#666): the fixer's own fix for all
+		// occurrences, in the file or in the project. CS0219 (a variable assigned and never used) is the
+		// compiler's, so no analyzer has to run, and Roslyn's fixer for it has a fix for all. Two in
+		// one file and one in another tell the scopes apart: 'document' must leave the other file
+		// alone, 'project' must reach it. The harness's own fixer has no fix for all, which must be
+		// said and not papered over with the single fix.
+		async Task<(bool pass, string msg)> RunFixAll()
+		{
+			using var fixture = TestFixtures.NewMsBuildProject("CodeFixAll");
+			var sw = Stopwatch.StartNew();
+			
+			fixture.Write("First.cs", "class First\n{\n\tvoid M()\n\t{\n\t\tint one = 1;\n\t\tint two = 2;\n\t}\n}\n");
+			fixture.Write("Second.cs", "class Second\n{\n\tvoid M()\n\t{\n\t\tint three = 3;\n\t}\n}\n");
+			fixture.Write("Unknown.cs", Fixture("TestSingleWrite"));
+			await fixture.WarmAsync(ctx);
+			
+			async Task<(JsonNode? Data, string Text)> Preview(string? fixAll, int? actionIndex = null) => await Call("roslyn_preview_code_fix", new {
+				projectPath = fixture.Csproj,
+				filePath = "First.cs",
+				line = 5,
+				column = 7,
+				diagnosticId = "CS0219",
+				actionIndex,
+				fixAll
+			});
+			
+			var (choices, choicesText) = await Preview(null);
+			var index = choices?["actions"]?.AsArray()
+				.Where(action => action?["provider"]?.GetValue<string>().Contains("RemoveUnusedVariable", StringComparison.Ordinal) == true)
+				.Select(action => action?["index"]?.GetValue<int>())
+				.FirstOrDefault();
+			
+			if(index is null)
+				return (false, $"FAIL  (no remove-unused-variable fixer: {choicesText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			var (inFile, inFileText) = await Preview("document", index);
+			var fileDiff = PreviewAnswer.Diff(inFileText);
+			
+			if(inFile?["token"] is null
+				|| inFile?["occurrences"]?.GetValue<int>() != 2
+				|| inFile?["changedFiles"]?.GetValue<int>() != 1
+				|| !fileDiff.Contains("-\t\tint one = 1;", StringComparison.Ordinal)
+				|| !fileDiff.Contains("-\t\tint two = 2;", StringComparison.Ordinal)
+				|| fileDiff.Contains("Second.cs", StringComparison.Ordinal))
+				return (false, $"FAIL  (all in the document: {inFileText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			var (inProject, inProjectText) = await Preview("project", index);
+			var token = inProject?["token"]?.GetValue<string>();
+			
+			if(token is null
+				|| inProject?["fixAll"]?.GetValue<string>() != "project"
+				|| inProject?["occurrences"]?.GetValue<int>() != 3
+				|| inProject?["changedFiles"]?.GetValue<int>() != 2
+				|| !PreviewAnswer.Diff(inProjectText).Contains("-\t\tint three = 3;", StringComparison.Ordinal))
+				return (false, $"FAIL  (all in the project: {inProjectText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			var (apply, applyText) = await Apply(token, fixture.Csproj!);
+			var first  = await File.ReadAllTextAsync(Path.Combine(fixture.Dir, "First.cs"));
+			var second = await File.ReadAllTextAsync(Path.Combine(fixture.Dir, "Second.cs"));
+			
+			if(apply?["error"] is not null
+				|| apply?["filesWritten"]?.GetValue<int>() != 2
+				|| first.Contains("one", StringComparison.Ordinal) || first.Contains("two", StringComparison.Ordinal)
+				|| second.Contains("three", StringComparison.Ordinal)
+				|| !first.Contains("void M()", StringComparison.Ordinal))
+				return (false, $"FAIL  (apply: {applyText}; First.cs: {first}) [{sw.ElapsedMilliseconds}ms]");
+			
+			// The harness's fixer for CS0246 names no FixAllProvider.
+			async Task<(JsonNode? Data, string Text)> Unknown(string fixAll) => await Call("roslyn_preview_code_fix", new {
+				projectPath = fixture.Csproj,
+				filePath = "Unknown.cs",
+				line = 1,
+				column = 24,
+				diagnosticId = "CS0246",
+				actionIndex = 0,
+				fixAll
+			});
+			
+			var (none, noneText) = await Unknown("document");
+			
+			if(none?["token"] is not null || none?["error"]?.GetValue<string>() != "fix all unavailable")
+				return (false, $"FAIL  (a fixer without a fix for all: {noneText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			var (solution, solutionText) = await Unknown("solution");
+			var pass = solution?["token"] is null && solution?["error"]?.GetValue<string>() == "invalid fixAll";
+			
+			return (pass, pass
+				? $"PASS  (2 in the document, 3 in the project, applied to 2 files) [{sw.ElapsedMilliseconds}ms]"
+				: $"FAIL  (a scope that is none: {solutionText}) [{sw.ElapsedMilliseconds}ms]");
+		}
+		
 		List<TestCase> tests = [
 			new("one diagnostic id twice over one span is one finding; at two places, the columns are named", RunSameIdDiagnosticsAtOnePlace),
 			new("a diagnostic without a fixer is rejected without a token, naming the provider sources that had a problem", RunUnbundledDiagnosticRejected),
@@ -1274,7 +1365,8 @@ internal static class CodeFixTests
 			new("unsupported solution change shapes are rejected", RunUnsupportedSolutionShapesRejected),
 			new("existing file encoding and BOM are preserved", RunEncodingPreserved),
 			new("external file changes are rejected during preview", RunExternalPathRejectedAtPreview),
-			new("create and delete changes are previewed and applied", RunCreateDeleteApplied)
+			new("create and delete changes are previewed and applied", RunCreateDeleteApplied),
+			new("fixAll fixes every diagnostic of the id in the document or the project, and says when a fixer cannot", RunFixAll)
 		];
 		
 		return new TestGroup($"Code Fix Tools ({tests.Count} tests)", tests);

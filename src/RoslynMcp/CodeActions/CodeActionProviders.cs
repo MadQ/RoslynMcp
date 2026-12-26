@@ -140,7 +140,11 @@ internal sealed record AvailableCodeFix(
 	string          ProviderName,
 	string          Title,
 	string?         EquivalenceKey,
-	CodeAction      Action);
+	CodeAction      Action)
+{
+	/// <summary>The provider that offered the fix: what names the <c>FixAllProvider</c> for it (#666).</summary>
+	public CodeFixProvider? Provider { get; init; }
+}
 
 internal sealed record CodeFixQuery(
 	CodeActionSettings                   Settings,

@@ -229,7 +229,7 @@ are more accurate than grep/Read/Edit.
 - Write/Undo: `roslyn_write_file` (create/rewrite) + `roslyn_local_history` (undo)
 - Rename: `roslyn_preview_rename` + `roslyn_apply_rename` > find-and-replace
 - Refactor: `roslyn_preview_refactoring` with `action` (the refactoring's name: move type to file, extract method, introduce local, …) → `roslyn_apply_refactoring` > retyping code; `roslyn_list_refactorings` when the name is not known
-- Fix a diagnostic: `roslyn_preview_code_fix` + `roslyn_apply_code_fix` (Roslyn's own fixers) > hand edits
+- Fix a diagnostic: `roslyn_preview_code_fix` + `roslyn_apply_code_fix` (Roslyn's own fixers) > hand edits; the same diagnostic many times: add `fixAll: "document"` or `"project"`, one preview for all
 - Analyzers: `roslyn_get_diagnostics` with `includeAnalyzers: true` and `severity: "all"` for IDE0xxx findings
 - Build: `roslyn_build_project` > NEVER `dotnet build` in terminal
 - Diagnostics: `roslyn_get_diagnostics` for fast error checks
