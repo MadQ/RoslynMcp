@@ -8,7 +8,7 @@
 **Give your AI agent a C# compiler instead of grep.**
 ([first battle-test results: 38-69% token savings, bugs found, lessons learned](docs/battle-test-results.md) · [shared workspace architecture](docs/plans/multi-instance-architecture.md) · [help wanted](#help-wanted))
 
-RoslynMcp is a [Model Context Protocol](https://modelcontextprotocol.io/) server that gives AI coding agents real Roslyn compiler semantics: type resolution, cross-file references, semantic rename, diagnostics, and 54 MCP tools (53 public + 1 debug-only). Not string matching. Not regex. Actual compiler-level understanding of your C# code.
+RoslynMcp is a [Model Context Protocol](https://modelcontextprotocol.io/) server that gives AI coding agents real Roslyn compiler semantics: type resolution, cross-file references, semantic rename, diagnostics, and 55 MCP tools (54 public + 1 debug-only). Not string matching. Not regex. Actual compiler-level understanding of your C# code.
 
 ```
 Agent: "Rename OrderStatus.Pending to OrderStatus.AwaitingApproval"
@@ -144,7 +144,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 
 ## Tool Catalog
 
-54 total MCP tools: 53 public tools organized by what you need to do below, plus 1 debug-only tool: `roslyn_debug_attach`. All tools work in-process using Roslyn APIs unless noted.
+55 total MCP tools: 54 public tools organized by what you need to do below, plus 1 debug-only tool: `roslyn_debug_attach`. All tools work in-process using Roslyn APIs unless noted.
 
 ### Discovery
 
@@ -184,7 +184,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 | `roslyn_get_file_outline` | File structure (types + member signatures, no bodies) |
 | `roslyn_get_symbol_documentation` | XML doc comments for any symbol |
 | `roslyn_get_usings` | Using directives + implicit global usings |
-| `roslyn_get_project_info` | Project metadata: TFM, packages, language version; the evaluated value of any MSBuild property, and where it is set |
+| `roslyn_get_project_info` | Project metadata: TFM, packages, language version; the evaluated value of any MSBuild property, and where it is set; where an item (a package reference) is declared across a solution |
 | `roslyn_read_file` | File contents as a short JSON header plus the raw, unescaped lines (tracked text documents from the in-memory workspace) |
 | `roslyn_get_line_count` | Line count for one or more files |
 | `roslyn_get_diagnostics` | Compiler errors and warnings without building |
@@ -200,6 +200,7 @@ AI agents working on C# through file reads and regex have a structural problem: 
 | `roslyn_insert_lines` | Insert lines at a position or anchor pattern |
 | `roslyn_multi_edit` | Several edits of mixed kinds, in one file or several, in one call: all positions refer to the files as last read, and all edits are written or none |
 | `roslyn_write_file` | Atomically write or create a file; returns a backup token for undo |
+| `roslyn_edit_project` | Set a property, or add, change or remove an item such as a package reference, by name: finds the file that sets it (`Directory.Build.props` and `Directory.Packages.props` included) and changes that element alone (experimental) |
 | `roslyn_local_history` | Browse, preview, and restore crash-safe file backups (list/preview/apply) |
 
 ### Refactoring

@@ -84,7 +84,8 @@ static partial class HookCommand
 		
 		internal const string ProjectSuggestion = "roslyn_search_files with a filePattern such as '*.csproj' or 'Directory.Build.*', roslyn_read_file, "
 			+ "or roslyn_replace_in_file, which refuses an edit that leaves the XML malformed (projectPath optional); "
-			+ "roslyn_get_project_info with properties answers a property's evaluated value and the lines that set it";
+			+ "roslyn_get_project_info with properties answers a property's evaluated value and the lines that set it, and with items where a package or another item is declared; "
+			+ "roslyn_edit_project sets a property or a package's version by name, in whichever file sets it";
 		
 		const string BuildHint   = "Instead of dotnet build, prefer roslyn_build_project (projectPath optional): it checks Roslyn's diagnostics first, builds only when they are clean, "
 			+ "and lists the errors under the declarations they are in; roslyn_get_diagnostics alone is the quick check that the code compiles.";

@@ -90,7 +90,8 @@ internal static partial class AgentSkill
 		- After an edit: `roslyn_get_diagnostics`. It says whether the code compiles, without a build. In a project with standing warnings add `changedOnly: true`, which lists warnings only for the files the git working tree changes; errors are always listed.
 		- `roslyn_build_project` only when the binaries are needed, such as before starting the application: one call for the solution, never one per project, and not `dotnet build` in the shell. Without `projectPath` that is the session's solution; for code in another solution, or where the session's root holds several, pass that solution's `.sln` or `.slnx`. `roslyn_restore_packages` restores.
 		- Tests: `roslyn_run_tests`, not `dotnet test` in the shell. It builds first, so no build call goes before it, and answers each failed test with its message and the place in source its stack leads to. `filter` runs some of the tests, in the runner's own syntax (`FullyQualifiedName~OrderTests` for xunit, NUnit and MSTest; a tree filter such as `/*/*/OrderTests/*` for TUnit); `noBuild: true` runs again what is built.
-		- A project's properties as MSBuild evaluates them, and where each is set: `roslyn_get_project_info`.
+		- A project's properties as MSBuild evaluates them, and where each is set: `roslyn_get_project_info`. With `items: ["PackageReference:Some.Package"]` it answers where an item is declared, over every project of a solution.
+		- A property or an item changed by its name: `roslyn_edit_project` (experimental), with `action` `set_property`, `remove_property`, `set_item` or `remove_item`. It finds the file that sets the thing (the project file, a `Directory.Build.props` above it, `Directory.Packages.props` for a centrally managed version) and changes that element alone. A package's version in every project of a solution is one call: `action: "set_item", itemType: "PackageReference", include: "Some.Package", metadata: { "Version": "2.0.0" }` with no `projectPath`. Several elements that could be meant are listed, never guessed between; `dryRun: true` shows the change first.
 		
 		## Paging
 		
@@ -119,7 +120,7 @@ internal static partial class AgentSkill
 	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
 	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
 	/// </summary>
-	internal const int Revision = 8;
+	internal const int Revision = 9;
 	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
 	internal static string Text { get; } = Stamp(Unstamped, Revision);

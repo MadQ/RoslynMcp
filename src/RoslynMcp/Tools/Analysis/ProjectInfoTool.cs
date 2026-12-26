@@ -19,6 +19,126 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 	private static readonly Regex NuGetPattern = new(@"[/\\]packages[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]", RegexOptions.Compiled | RegexOptions.IgnoreCase)
 	;
 	
+	const int MaxDeclaredItems = 200;
+	
+	/// <summary>
+	///     Where the items a call asks about are declared (#527): each element of an asked kind
+	///     in the files a person edits, for one project or every project of a solution. Text
+	///     only. What an evaluation would add (a glob's items, the SDK's) is in no file, and a
+	///     process per project is not started for it; the question agents had was where a package
+	///     is pinned, which the files answer.
+	/// </summary>
+	(ToolResult? Error, string Detail, DeclaredItemsResult? Declared) DeclaredItems(string projectPath, string rootPath, bool isMSBuild, string? csprojPath, string[] items, bool evaluating, CancellationToken cancellationToken)
+	{
+		if(evaluating)
+			
+			return (new ErrorResult("items is answered alone: properties, configuration and targetFramework belong to a call without it."), "", null);
+		
+		if(!isMSBuild)
+			
+			return (new ErrorResult("There is no project file to read items from: the workspace was built from the source files of a directory (AdhocWorkspace)."), "", null);
+		
+		static System.Text.RegularExpressions.Regex Glob(string pattern) => new(
+			"^" + System.Text.RegularExpressions.Regex.Escape(pattern.Trim().Replace('\\', '/')).Replace("\\*", ".*").Replace("\\?", ".") + "$",
+			System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+		
+		var asked = new List<(System.Text.RegularExpressions.Regex Type, System.Text.RegularExpressions.Regex? Include)>();
+		
+		foreach(var item in items) {
+			
+			var colon = item.IndexOf(':');
+			var type  = (colon < 0 ? item : item[..colon]).Trim();
+			
+			if(type.Length == 0 || item.Length > 400)
+				
+				return (new ErrorResult($"'{(item.Length > 60 ? item[..60] + "…" : item)}' names no kind of item. Write 'ItemType' or 'ItemType:Include', e.g. 'PackageReference:Newtonsoft.*'."), "", null);
+			
+			asked.Add((Glob(type), colon < 0 || item[(colon + 1)..].Trim() is not { Length: > 0 } include ? null : Glob(include)));
+		}
+		
+		if(!TryResolveFileContext(projectPath, out _, out var boundary, out var contextError))
+			
+			return (contextError, "", null);
+		
+		string[] projectFiles;
+		
+		if(ResolvedSolutionPath(projectPath) is not null) {
+			
+			if(!TryResolveSolution(projectPath, out var solution, out var solutionError))
+				
+				return (solutionError, "", null);
+			
+			projectFiles = [..solution.Projects.Select(project => project.FilePath).OfType<string>().Distinct(SecurityBoundary.PathComparer)];
+		}
+		else
+			projectFiles = [ResolvedTargetPath(projectPath, csprojPath)];
+		
+		var seen   = new HashSet<string>(SecurityBoundary.PathComparer);
+		var found  = new List<ProjectElementInfo>();
+		var unread = new List<string>();
+		var total  = 0;
+		
+		foreach(var projectFile in projectFiles) {
+			
+			cancellationToken.ThrowIfCancellationRequested();
+			
+			foreach(var (path, _) in ProjectEvaluation.AuthoredFiles(projectFile, boundary)) {
+				
+				if(!seen.Add(path))
+					continue;
+				
+				var shown = Path.GetRelativePath(rootPath, path);
+				
+				ProjectXml? xml;
+				string      text;
+				
+				try {
+					
+					text = FileReader.ReadAllText(path, FileReader.DocumentLimit);
+					xml  = ProjectXml.TryParse(text, out _);
+				}
+				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+					
+					(xml, text) = (null, "");
+				}
+				
+				if(xml is null) {
+					
+					unread.Add(shown);
+					continue;
+				}
+				
+				foreach(var element in xml.Descendants()) {
+					
+					if(element.Parent is not { Name: "ItemGroup" } || ProjectXml.Ancestors(element).Any(ancestor => ancestor.Name == "Target"))
+						continue;
+					
+					var names = ProjectXml.Includes(element["Include"]).Concat(ProjectXml.Includes(element["Update"])).Concat(ProjectXml.Includes(element["Remove"]));
+					
+					if(!asked.Any(one => one.Type.IsMatch(element.Name) && (one.Include is null || names.Any(name => one.Include.IsMatch(name.Replace('\\', '/'))))))
+						continue;
+					
+					if(++total > MaxDeclaredItems)
+						continue;
+					
+					var written = text[element.Start..element.OpenEnd].Trim();
+					
+					found.Add(new(shown, element.Line, ProjectXml.ConditionOf(element), written.Length > 300 ? written[..300] + "…" : written) { ItemType = element.Name });
+				}
+			}
+		}
+		
+		string? caution = total > found.Count ? $"The first {found.Count} of {total} are listed: narrow items." : null;
+		
+		if(unread.Count > 0)
+			caution = JoinCautions(caution, $"Not searched, since it could not be read as XML: {string.Join(", ", unread.Take(10))}.");
+		
+		return (null, $"{total} item element(s) in {seen.Count} file(s)", new DeclaredItemsResult([..found], total, seen.Count) {
+			Caution = caution,
+			Hint    = total == 0 ? "No file declares such an item. One that comes from a glob or from the SDK (every .cs file is a Compile item) is in no file." : null
+		});
+	}
+	
 	[
 		McpServerTool(Name = "roslyn_get_project_info", ReadOnly = true, Title = "Get Project Info", OpenWorld = false, Idempotent = true)
 	,	Description(
@@ -47,6 +167,9 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			"For a solution (projectPath omitted with a solution as default workspace, or a .sln/.slnx given) the answer is " +
 			"{ solution, projects: [...] } with every project in that same shape and version as the .csproj XML has it; " +
 			"properties, configuration and targetFramework need one project, named by projectPath. " +
+			"items: ['PackageReference:Newtonsoft.*', 'InternalsVisibleTo'] answers instead where items are declared: every element of that kind (and, behind ':', with that Include, Update or Remove; * and ? are wildcards) " +
+			"in the project files and the props and targets files above them, for one project or every project of a solution, as { items: [{ file, line, item_type, condition, text }], total, files_searched }. " +
+			"Read off the text, without MSBuild: an item that comes from a glob or the SDK is in no file and is not listed. roslyn_edit_project changes such an item by its name. " +
 			"For build errors or NuGet restore issues, use roslyn_build_project instead.")
 	]
 	public async Task<object> GetProjectInfo(
@@ -55,17 +178,25 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("MSBuild property names to evaluate, e.g. ['Version', 'RuntimeIdentifiers', 'OutputPath']. Needs one project: name it with projectPath when the default workspace is a solution. Default: none.")] string[]? properties = null,
 		[Description("The configuration to evaluate properties for, e.g. 'Release'. Default: the project's own default.")] string? configuration = null,
-		[Description("The target framework to evaluate properties for, e.g. 'net10.0': a multi-targeted project sets some properties per framework. Default: none, the evaluation every framework shares.")] string? targetFramework = null)
+		[Description("The target framework to evaluate properties for, e.g. 'net10.0': a multi-targeted project sets some properties per framework. Default: none, the evaluation every framework shares.")] string? targetFramework = null,
+		[Description("Item kinds to find the declarations of, each 'ItemType' or 'ItemType:Include', e.g. ['PackageReference:Newtonsoft.*', 'ProjectReference']; * and ? are wildcards in both parts. The answer is then where those items are declared, and nothing else. Default: none.")] string[]? items = null)
 	{
-		using var scope = BeginTool("roslyn_get_project_info", null, new { directOnly, projectPath, properties, configuration, targetFramework });
+		using var scope = BeginTool("roslyn_get_project_info", null, new { directOnly, projectPath, properties, configuration, targetFramework, items });
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
 			return scope.Error(projectError);
 		
-		if(!TryResolveWorkspaceInfo(projectPath, out var rootPath, out var isMSBuild, out _, out var wsError))
+		if(!TryResolveWorkspaceInfo(projectPath, out var rootPath, out var isMSBuild, out var csprojPath, out var wsError))
 			
 			return scope.Error(wsError);
+		
+		if(items is { Length: > 0 }) {
+			
+			var (itemsError, itemsDetail, declared) = DeclaredItems(projectPath, rootPath, isMSBuild, csprojPath, items, properties is { Length: > 0 } || configuration is not null || targetFramework is not null, cancellationToken);
+			
+			return itemsError is not null ? scope.Error(itemsError) : scope.Outcome(itemsDetail, declared!);
+		}
 		
 		string[] asked = [..(properties ?? []).Select(name => name.Trim()).Where(name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)];
 		
