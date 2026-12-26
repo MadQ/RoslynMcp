@@ -1650,7 +1650,7 @@ static partial class HookCommand
 						
 						// Inside a case statement a pattern stands where a command does (hidden) … ;;),
 						// so nothing in one is named, up to its esac.
-						if(!powerShell && !quoted && words.Count <= 1 && word.Length == 4 && word.ToString() == "case")
+						if(!powerShell && !quoted && word.Length == 4 && word.ToString() == "case" && (words.Count == 0 || words.Count == 1 && words[0] is "do" or "then" or "else"))
 							cases++;
 						words.Add(word.ToString());
 					}

@@ -431,7 +431,8 @@ static class HookHintTests
 						return Directory.GetFiles(directory).SelectMany(File.ReadAllLines).FirstOrDefault(line => line.Contains("\"HOOK\"", StringComparison.Ordinal) && line.Contains(id, StringComparison.Ordinal));
 					}
 					
-					var entry = await EntryOf(session, "grep -rn SecretPattern --include=*.cs . | cut -c1-200; frobnicate private/Thing.cs");
+					// "case" as an argument begins no case statement, in which nothing would be named.
+					var entry = await EntryOf(session, "echo case; grep -rn SecretPattern --include=*.cs . | cut -c1-200; frobnicate private/Thing.cs");
 					
 					if(entry is null)
 						return (false, $"FAIL  (no HOOK entry in {directory}: [{string.Join(", ", Directory.GetFiles(directory).Select(Path.GetFileName))}])");
@@ -453,7 +454,7 @@ static class HookHintTests
 					var detail = JsonNode.Parse(entry)?["detail"]?.GetValue<string>() ?? "";
 					var pass   = detail.StartsWith("allow + guidance", StringComparison.Ordinal)
 						&& detail.Contains("kind: search; call", StringComparison.Ordinal)
-						&& detail.Contains("programs: grep, cut, frobnicate", StringComparison.Ordinal)
+						&& detail.Contains("programs: echo, grep, cut, frobnicate", StringComparison.Ordinal)
 						&& detail.Contains("unknown: frobnicate", StringComparison.Ordinal)
 						&& detail.Contains($"session: {session}", StringComparison.Ordinal)
 						&& detail.Contains("server: ", StringComparison.Ordinal)
