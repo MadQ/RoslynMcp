@@ -258,14 +258,16 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		// all (#666). What it proposes passes the same checks below as one fix does.
 		if(wide is not null) {
 			
-			var all = new FixAllDiagnostics(this, diagnostic.Id);
+			// A fixer's fix for all picks the actions to merge by their equivalence key. Two fixes of
+			// one fixer with the same key, or with none, are one to it: the diff could be the other
+			// fix's change under a token that names this one.
+			if(fixes.Where((other, i) => i != selectedIndex && other.Provider == selected.Provider && other.EquivalenceKey == selected.EquivalenceKey).Any())
+				return scope.Failed("fix all unavailable", new PreviewCodeFixResult(
+					null, diagnostic.Id, null, [choices[selectedIndex]],
+					$"The fixer '{selected.ProviderName}' offers several fixes here that it does not tell apart ({(selected.EquivalenceKey is null ? "none has an equivalence key" : "they share one equivalence key")}), so its fix for all occurrences could apply another of them than the one chosen. Without fixAll, the fix for the one diagnostic is previewed.",
+					"fix all unavailable"));
 			
-			// Counted before the fixer asks: a project is then diagnosed once, as a whole, and what
-			// the fixer asks for document by document is cut from that.
-			occurrences = wide == "project"
-				? (await all.GetAllDiagnosticsAsync(project, cancellationToken)).Count()
-				: (await all.GetDocumentDiagnosticsAsync(document, cancellationToken)).Count();
-			
+			var all = new FixAllDiagnostics(this, diagnostic.Id, wide == "project");
 			var (forAll, whyNot) = await CodeActionHost.GetFixAllAsync(document, selected, diagnostic.Id, wide == "project", all, cancellationToken);
 			
 			if(forAll is null)
@@ -275,6 +277,12 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 					"fix all unavailable"));
 			
 			toRun = forAll;
+			
+			// Counted only now: a fixer that cannot fix all is known before anything is diagnosed,
+			// and the count is cut from what the fixer was given.
+			occurrences = wide == "project"
+				? (await all.GetAllDiagnosticsAsync(project, cancellationToken)).Count()
+				: (await all.GetDocumentDiagnosticsAsync(document, cancellationToken)).Count();
 			
 			scope.Record($"fix all in {wide}: {occurrences} diagnostic(s)");
 		}
@@ -314,7 +322,8 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		catch(UnsupportedCodeActionChangeException ex) {
 			return scope.Failed("unsupported code-fix change", new PreviewCodeFixResult(
 				null, diagnostic.Id, null, [choices[selectedIndex]],
-				ex.Message,
+				// One refused file refuses a fix for the whole project; the other files still have theirs.
+				wide == "project" ? $"{ex.Message} The fix for the whole project is refused with it: fixAll: 'document' fixes the files this does not concern, one file a call." : ex.Message,
 				"unsupported code-fix change"));
 		}
 		
@@ -379,13 +388,13 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 			[selectedAction],
 			wide is null
 				? $"Review the diff below, then call roslyn_apply_code_fix with token '{token}' and approval 'y' or 'n'."
-				: $"The fix for {occurrences} diagnostic(s) {diagnostic.Id} in the {wide}. Review {(ReferenceEquals(shown, diff) ? "the diff" : "the files")} below, then call roslyn_apply_code_fix with token '{token}' and approval 'y' or 'n'.",
+				: $"One fix computed from the {occurrences} diagnostic(s) {diagnostic.Id} in the {wide}; what it changes is what is shown, and a diagnostic the fixer passed over stays. Review {(ReferenceEquals(shown, diff) ? "the diff" : "the files")} below, then call roslyn_apply_code_fix with token '{token}' and approval 'y' or 'n'.",
 			null)
 		{
 			FixAll      = wide,
 			Occurrences = occurrences,
 			ChangedFiles = wide is null ? null : fileStates.Count,
-			Caution     = ReferenceEquals(shown, diff) ? null : $"The diff has {DiffLines(diff)} lines and is not shown: below are the files it changes, with the lines added and removed in each. Applying the token writes all of them; fixAll: 'document' previews one file's part in full.",
+			Caution     = ReferenceEquals(shown, diff) ? null : $"The diff has {DiffLines(diff)} lines and is not shown: below are the files it changes, with the lines added and removed in each. Applying the token writes all of them. {(wide == "project" ? "fixAll: 'document' previews one file's part." : "Without fixAll, the fix for one diagnostic is previewed in full.")}",
 			CreatedFiles = changes.CreatedFiles.IsEmpty ? null : [..changes.CreatedFiles.Select(path => TryMakeRelative(path, rootPath) ?? path)],
 			DeletedFiles = changes.DeletedFiles.IsEmpty ? null : [..changes.DeletedFiles.Select(path => TryMakeRelative(path, rootPath) ?? path)],
 			Unavailable  = unavailableInfo,
@@ -396,30 +405,56 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 	
 	static int DiffLines(string diff) => diff.AsSpan().Count('\n') + 1;
 	
-	// The files of a unified diff with the lines each adds and removes: "Foo.cs: +3 -1".
+	// The files of a unified diff with the lines each adds and removes: "Foo.cs: +3 -1". Read by
+	// the hunk headers' line counts: inside a hunk a line is content whatever it begins with, and a
+	// removed line "-- x" is no file header.
 	static string DiffSummary(string diff)
 	{
 		var files = new List<(string File, int Added, int Removed)>();
+		var (oldLeft, newLeft) = (0, 0);
+		string? removedFrom = null;
 		
 		foreach(var raw in diff.Split('\n')) {
 			
 			var line = raw.TrimEnd('\r');
 			
-			if(line.StartsWith("+++ ", StringComparison.Ordinal))
-				files.Add((line[4..], 0, 0));
+			if(oldLeft > 0 || newLeft > 0) {
+				
+				if(line.StartsWith('+')) {
+					
+					newLeft--;
+					files[^1] = files[^1] with { Added = files[^1].Added + 1 };
+				}
+				else if(line.StartsWith('-')) {
+					
+					oldLeft--;
+					files[^1] = files[^1] with { Removed = files[^1].Removed + 1 };
+				}
+				else {
+					
+					oldLeft--;
+					newLeft--;
+				}
+			}
+			else if(line.StartsWith("--- ", StringComparison.Ordinal))
+				removedFrom = line[4..];
 			
-			else if(files.Count == 0 || line.StartsWith("--- ", StringComparison.Ordinal))
-				continue;
+			// A deleted file is named by the side it was on.
+			else if(line.StartsWith("+++ ", StringComparison.Ordinal))
+				files.Add((line[4..] == "/dev/null" && removedFrom is not null ? $"{removedFrom} (deleted)" : line[4..], 0, 0));
 			
-			else if(line.StartsWith('+'))
-				files[^1] = files[^1] with { Added = files[^1].Added + 1 };
-			
-			else if(line.StartsWith('-'))
-				files[^1] = files[^1] with { Removed = files[^1].Removed + 1 };
+			else if(files.Count > 0 && HunkHeader.Match(line) is { Success: true } hunk) {
+				
+				oldLeft = int.Parse(hunk.Groups[1].ValueSpan);
+				newLeft = int.Parse(hunk.Groups[2].ValueSpan);
+			}
 		}
 		
 		return string.Join("\n", files.Select(file => $"{file.File}: +{file.Added} -{file.Removed}"));
 	}
+
+	// The header SolutionDiff writes for a hunk: both counts are always there.
+	static readonly System.Text.RegularExpressions.Regex HunkHeader = new(@"^@@ -\d+,(\d+) \+\d+,(\d+) @@");
 	
 	/// <summary>
 	///     The diagnostics a fix for all occurrences is computed from (#666): those of one id, from
@@ -427,7 +462,7 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 	///     A project is diagnosed once, whatever the fixer asks document by document, and by
 	///     several threads at once.
 	/// </summary>
-	sealed class FixAllDiagnostics(PreviewCodeFixTool tool, string id) : Microsoft.CodeAnalysis.CodeFixes.FixAllContext.DiagnosticProvider
+	sealed class FixAllDiagnostics(PreviewCodeFixTool tool, string id, bool whole) : Microsoft.CodeAnalysis.CodeFixes.FixAllContext.DiagnosticProvider
 	{
 		readonly System.Collections.Concurrent.ConcurrentDictionary<ProjectId, Lazy<Task<ImmutableArray<Diagnostic>>>>  projects  = new();
 		readonly System.Collections.Concurrent.ConcurrentDictionary<DocumentId, Lazy<Task<ImmutableArray<Diagnostic>>>> documents = new();
@@ -435,16 +470,18 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		ImmutableArray<Diagnostic> OfId(ImmutableArray<Diagnostic> all) => [..all.Where(diagnostic => diagnostic.Id == id && diagnostic.Location.IsInSource)];
 		
 		public override async Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken cancellationToken)
-			=> await projects.GetOrAdd(project.Id, _ => new(async () => OfId(await tool.GetProjectDiagnosticsAsync(project, cancellationToken).ConfigureAwait(false)))).Value.ConfigureAwait(false);
+			=> await projects.GetOrAdd(project.Id, _ => new(async () => OfId(await tool.GetProjectDiagnosticsAsync(project, id, cancellationToken).ConfigureAwait(false)))).Value.ConfigureAwait(false);
 		
 		public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken)
 		{
-			// Of a project that was diagnosed whole, a document's are the ones in its tree.
-			if(projects.TryGetValue(document.Project.Id, out var whole)) {
+			// For a fix over the project, the project is diagnosed once, whatever the fixer asks for
+			// first: a document's are then the ones in its tree. Document by document it would be an
+			// analyzer run per file.
+			if(whole || projects.ContainsKey(document.Project.Id)) {
 				
 				var tree = await document.GetSyntaxTreeAsync(cancellationToken).ConfigureAwait(false);
 				
-				return (await whole.Value.ConfigureAwait(false)).Where(diagnostic => diagnostic.Location.SourceTree == tree);
+				return (await GetAllDiagnosticsAsync(document.Project, cancellationToken).ConfigureAwait(false)).Where(diagnostic => diagnostic.Location.SourceTree == tree);
 			}
 			
 			return await documents.GetOrAdd(document.Id, _ => new(async () => {
@@ -462,8 +499,10 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 	
 	// Every diagnostic of a project, the compiler's and the analyzers' the preview runs for one
 	// document: what a fix for all occurrences in the project is computed from. An analyzer that
-	// fails leaves the compiler's, as for one document.
-	async Task<ImmutableArray<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+	// fails leaves the compiler's, as for one document. Only the analyzers that can report the id
+	// are run: every analyzer over every file, to keep one id, was most of the call's time. One
+	// that cannot say what it reports is run.
+	async Task<ImmutableArray<Diagnostic>> GetProjectDiagnosticsAsync(Project project, string id, CancellationToken cancellationToken)
 	{
 		if(await project.GetCompilationAsync(cancellationToken).ConfigureAwait(false) is not { } compilation)
 			return [];
@@ -474,10 +513,16 @@ internal sealed class PreviewCodeFixTool : RoslynMcpTool
 		
 		try {
 			
-			var set = codeActionHost.AnalyzersFor(project);
+			static bool Reports(DiagnosticAnalyzer analyzer, string id)
+			{
+				try { return analyzer.SupportedDiagnostics.Any(descriptor => descriptor.Id == id); }
+				catch { return true; }
+			}
 			
-			if(!set.Analyzers.IsEmpty)
-				builder.AddRange(await compilation.WithAnalyzers(set.Analyzers, project.AnalyzerOptions).GetAnalyzerDiagnosticsAsync(cancellationToken).ConfigureAwait(false));
+			ImmutableArray<DiagnosticAnalyzer> reporting = [..codeActionHost.AnalyzersFor(project).Analyzers.Where(analyzer => Reports(analyzer, id))];
+			
+			if(!reporting.IsEmpty)
+				builder.AddRange(await compilation.WithAnalyzers(reporting, project.AnalyzerOptions).GetAnalyzerDiagnosticsAsync(cancellationToken).ConfigureAwait(false));
 		}
 		catch(Exception ex) when(ex is not OperationCanceledException) {
 			

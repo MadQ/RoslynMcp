@@ -1261,6 +1261,8 @@ internal static class CodeFixTests
 			fixture.Write("First.cs", "class First\n{\n\tvoid M()\n\t{\n\t\tint one = 1;\n\t\tint two = 2;\n\t}\n}\n");
 			fixture.Write("Second.cs", "class Second\n{\n\tvoid M()\n\t{\n\t\tint three = 3;\n\t}\n}\n");
 			fixture.Write("Unknown.cs", Fixture("TestSingleWrite"));
+			fixture.Write("UsingA.cs", "using System.Text;\n\nclass UsingA { }\n");
+			fixture.Write("UsingB.cs", "using System.Text;\n\nclass UsingB { }\n");
 			await fixture.WarmAsync(ctx);
 			
 			async Task<(JsonNode? Data, string Text)> Preview(string? fixAll, int? actionIndex = null) => await Call("roslyn_preview_code_fix", new {
@@ -1313,6 +1315,33 @@ internal static class CodeFixTests
 				|| second.Contains("three", StringComparison.Ordinal)
 				|| !first.Contains("void M()", StringComparison.Ordinal))
 				return (false, $"FAIL  (apply: {applyText}; First.cs: {first}) [{sw.ElapsedMilliseconds}ms]");
+			
+			// An analyzer's diagnostic, fixed through a companion of the id asked for: the
+			// unnecessary-using fixer answers to another id than IDE0005, and the fix for all must be
+			// computed from that id's diagnostics, by the analyzer that reports it and no other.
+			async Task<(JsonNode? Data, string Text)> Usings(string? fixAll, int? actionIndex) => await Call("roslyn_preview_code_fix", new {
+				projectPath = fixture.Csproj,
+				filePath = "UsingA.cs",
+				line = 1,
+				column = 1,
+				diagnosticId = "IDE0005",
+				actionIndex,
+				fixAll
+			});
+			
+			var (usingChoices, usingChoicesText) = await Usings(null, null);
+			var usingIndex = usingChoices?["actions"]?.AsArray()
+				.Where(action => action?["provider"]?.GetValue<string>().EndsWith("RemoveUnnecessaryImportsCodeFixProvider", StringComparison.Ordinal) == true)
+				.Select(action => action?["index"]?.GetValue<int>())
+				.FirstOrDefault();
+			var (usings, usingsText) = await Usings("project", usingIndex);
+			var usingsDiff = PreviewAnswer.Diff(usingsText);
+			
+			if(usingIndex is null
+				|| usings?["token"] is null
+				|| !usingsDiff.Contains("UsingA.cs", StringComparison.Ordinal)
+				|| !usingsDiff.Contains("UsingB.cs", StringComparison.Ordinal))
+				return (false, $"FAIL  (all of an analyzer's diagnostic, through its companion: {usingsText}; choices: {usingChoicesText}) [{sw.ElapsedMilliseconds}ms]");
 			
 			// The harness's fixer for CS0246 names no FixAllProvider.
 			async Task<(JsonNode? Data, string Text)> Unknown(string fixAll) => await Call("roslyn_preview_code_fix", new {
