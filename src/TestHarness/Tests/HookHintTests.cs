@@ -305,6 +305,169 @@ static class HookHintTests
 				expected: ["roslyn_run_tests"],
 				absent:   ["roslyn_build_project", "roslyn_search_files"]),
 			
+			// Programs the parser did not know (#668): cut was seen on a C# file and got no hint at
+			// all. It shows a part of each line, which no call says, so it gets the hint without one.
+			Shell(ctx, "cut of a C# file gets the read hint, without a call", "Bash",
+				"cut -c1-120 src/Foo.cs",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_read_file(filePath", "roslyn_search_files"]),
+			
+			// As the last stage, cut -c from the first character only bounds the length of a line, which
+			// the tools do themselves: the read before it keeps its call.
+			Shell(ctx, "a read piped into cut -c1-N keeps its call", "Bash",
+				"cat src/Foo.cs | cut -c1-200",
+				expected: ["roslyn_read_file(filePath: \"src/Foo.cs\")"],
+				absent:   ["roslyn_search_files"]),
+			
+			// cut -f selects fields: what comes out is not the file's lines, and no call says it.
+			Shell(ctx, "a read piped into cut -f gets no call", "Bash",
+				"cat src/Foo.cs | cut -d, -f2",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_read_file(filePath"]),
+			
+			Shell(ctx, "wc -l of C# files gets the line count call", "Bash",
+				"wc -l src/Foo.cs src/Bar.cs",
+				expected: ["roslyn_get_line_count(filePaths: \"src/Foo.cs,src/Bar.cs\")"],
+				absent:   ["roslyn_search_files"]),
+			
+			// The other in-place editor beside sed -i.
+			Shell(ctx, "perl -pi -e on a C# file gets the edit hint", "Bash",
+				"perl -pi -e 's/Foo/Bar/g' src/Foo.cs",
+				expected: ["roslyn_replace_in_file", "roslyn_multi_edit"],
+				absent:   ["roslyn_get_file_outline"]),
+			
+			Shell(ctx, "perl without -i on a C# file is a read", "Bash",
+				"perl -ne 'print if /class/' src/Foo.cs",
+				expected: ["roslyn_read_file"],
+				absent:   ["roslyn_replace_in_code"]),
+			
+			// How a file is made from the shell: no program names the file, the redirection does.
+			Shell(ctx, "a here-document redirected into a C# file gets the edit hint", "Bash",
+				"cat > src/New.cs <<'EOF'\nclass New { }\nEOF",
+				expected: ["writing with >", "roslyn_write_file"],
+				absent:   ["roslyn_get_file_outline"]),
+			
+			Shell(ctx, "an append to a project file by redirection gets the project hint", "Bash",
+				"echo '<Project />' >> Directory.Build.props",
+				expected: ["writing with >", "roslyn_edit_project"],
+				absent:   ["roslyn_get_file_outline"]),
+			
+			// A redirection that writes no C# or project file, and one of a file descriptor, change
+			// nothing: the search keeps its call.
+			Shell(ctx, "a search redirected into a text file keeps its call", "Bash",
+				"grep -rn Foo --include=*.cs . > hits.txt 2>&1",
+				expected: ["roslyn_search_files(pattern: \"Foo\", caseSensitive: true)"],
+				absent:   ["writing with >"]),
+			
+			Shell(ctx, "dotnet add package gets the project edit hint", "Bash",
+				"dotnet add src/App package Serilog --version 4.0.0",
+				expected: ["roslyn_edit_project", "roslyn_restore_packages"],
+				absent:   ["roslyn_search_files"]),
+			
+			Shell(ctx, "dotnet list package gets the project info hint", "Bash",
+				"dotnet list package",
+				expected: ["roslyn_get_project_info"],
+				absent:   ["roslyn_edit_project"]),
+			
+			Shell(ctx, "dotnet msbuild -getProperty gets the project info hint", "Bash",
+				"dotnet msbuild src/App/App.csproj -getProperty:TargetFramework",
+				expected: ["roslyn_get_project_info with properties"],
+				absent:   ["roslyn_edit_project"]),
+			
+			// What is outdated is asked of the feeds, which no tool here does.
+			PassThrough(ctx, "dotnet list package --outdated passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet list package --outdated" } }),
+			
+			PassThrough(ctx, "a redirection into a Markdown file passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "echo done > notes.md" } }),
+			
+			// A copy written outside the workspace is no edit the write tools are for: the redirection
+			// changes nothing, and the read keeps the call it had.
+			Shell(ctx, "a read redirected into a scratch C# file outside the workspace keeps its call", "Bash",
+				"sed -n '10,40p' src/Foo.cs > /tmp/part.cs",
+				expected: ["roslyn_read_file(filePath: \"src/Foo.cs\", startLine: 10, endLine: 40)"],
+				absent:   ["writing with >"]),
+			
+			// An absolute path is how agents name a file of the workspace too: only a temporary
+			// directory makes a redirection's target a scratch copy.
+			Shell(ctx, "a here-document redirected into a C# file by an absolute path gets the edit hint", "Bash",
+				"cat > /home/dev/proj/src/New.cs <<'EOF'\nclass New { }\nEOF",
+				expected: ["writing with >", "roslyn_write_file"],
+				absent:   ["roslyn_get_file_outline"]),
+			
+			Shell(ctx, "wc -l over a glob names the line count tool, without a call", "Bash",
+				"wc -l src/*.cs",
+				expected: ["roslyn_get_line_count"],
+				absent:   ["roslyn_get_line_count(filePaths", "roslyn_read_file"]),
+			
+			// A script may do anything with the files it is given: only a one-liner is a read of them.
+			PassThrough(ctx, "perl with a script file passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "perl tools/gen.pl src/Foo.cs" } }),
+			
+			// add and remove count only as the word behind package, not as what is searched for.
+			PassThrough(ctx, "dotnet package search remove passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet package search remove" } }),
+			
+			// With --log the hook's entry says what the hint was and what the command ran (#668): the
+			// kind, whether a call came with it, the programs, the ones the parser does not know that
+			// were given a C# file (the gaps), and the session. Never an argument: the pattern and
+			// the path of this command must not be in the entry.
+			new("hook: --log says the hint's kind, the programs and the session, and no argument", async () => {
+				
+				var directory = Path.Combine(TestFixtures.TempRoot, "hook-log." + Guid.NewGuid().ToString("N"));
+				
+				Directory.CreateDirectory(directory);
+				
+				try {
+					
+					var session = Guid.NewGuid().ToString();
+					
+					async Task<string?> EntryOf(string id, string command)
+					{
+						await RunHookAsync(ctx,
+							new { hook_event_name = "PreToolUse", session_id = id, tool_name = "Bash", tool_input = new { command } },
+							heartbeatDirectory: null, logPath: Path.Combine(directory, "hook.log"));
+						
+						return Directory.GetFiles(directory).SelectMany(File.ReadAllLines).FirstOrDefault(line => line.Contains("\"HOOK\"", StringComparison.Ordinal) && line.Contains(id, StringComparison.Ordinal));
+					}
+					
+					// "case" as an argument begins no case statement, in which nothing would be named.
+					var entry = await EntryOf(session, "echo case; grep -rn SecretPattern --include=*.cs . | cut -c1-200; frobnicate private/Thing.cs");
+					
+					if(entry is null)
+						return (false, $"FAIL  (no HOOK entry in {directory}: [{string.Join(", ", Directory.GetFiles(directory).Select(Path.GetFileName))}])");
+					
+					// The places where a word that is no program stood at the start of what the parser
+					// takes for a command: an array's elements, the value of an option of sudo or env
+					// the parser does not know, the file dotnet is given, a quoted argument inside
+					// parentheses, a hash key, the bare words of an array on one line and on several, the
+					// word behind sudo -n, a pattern of a case statement. None may be named. Two
+					// reads are one hint, and so one kind.
+					var other  = Guid.NewGuid().ToString();
+					var tricky = await EntryOf(other, "files=(private/Thing.cs other.cs); sudo --user deploy cat src/Foo.cs; dotnet Acme.Tool.dll; x.IndexOf(\"SecretPattern\"); env -C src/AcmePayroll dotnet build; hashkey = 1; names=(AlphaWord BetaWord)\nmore=(\n  DeltaWord\n  EpsilonWord\n)\nsudo -n grep GammaWord src/Foo.cs\ncase $x in\n hidden) echo hi;;\nesac; cat src/A.cs; cat src/B.cs");
+					
+					if(tricky is null || new[] { "thing", "deploy", "acme", "secretpattern", "hidden", "hashkey", "alphaword", "betaword", "gammaword", "deltaword", "epsilonword", "read+read" }.FirstOrDefault(word => tricky.Contains(word, StringComparison.OrdinalIgnoreCase)) is not null
+						|| !tricky.Contains("kind: read; call", StringComparison.Ordinal) || !tricky.Contains("cat", StringComparison.Ordinal))
+						
+						return (false, $"FAIL  (an argument in the entry, or no entry: {tricky})");
+					
+					var detail = JsonNode.Parse(entry)?["detail"]?.GetValue<string>() ?? "";
+					var pass   = detail.StartsWith("allow + guidance", StringComparison.Ordinal)
+						&& detail.Contains("kind: search; call", StringComparison.Ordinal)
+						&& detail.Contains("programs: echo, grep, cut, frobnicate", StringComparison.Ordinal)
+						&& detail.Contains("unknown: frobnicate", StringComparison.Ordinal)
+						&& detail.Contains($"session: {session}", StringComparison.Ordinal)
+						&& detail.Contains("server: ", StringComparison.Ordinal)
+						&& !entry.Contains("SecretPattern", StringComparison.Ordinal)
+						&& !entry.Contains("Thing.cs", StringComparison.Ordinal);
+					
+					return pass ? (true, "PASS") : (false, $"FAIL  (entry: {entry})");
+				}
+				finally {
+					TestFixtures.DeleteTree(directory);
+				}
+			}),
+			
 			Hint(ctx, "Copilot powershell dotnet restore gets the restore hint, after the tool ran",
 				new { toolName = "powershell", toolArgs = new { command = "dotnet restore" }, toolResult = new { resultType = "success", textResultForLlm = "Restored." } },
 				claudeFormat: false,
@@ -752,12 +915,13 @@ static class HookHintTests
 	///     config would put the key of their server into the hints, and a test would pass or fail on it.
 	/// </param>
 	/// <param name="stderr">Collects what the hook writes to stderr, when given.</param>
-	static async Task<JsonNode?> RunHookAsync(TestContext ctx, object hookEvent, string? heartbeatDirectory, string? claudeConfigDirectory = null, StringBuilder? stderr = null)
+	/// <param name="logPath">When given, the hook is run with <c>--log</c> and writes its entry to a log of this path (the process id goes into the name).</param>
+	static async Task<JsonNode?> RunHookAsync(TestContext ctx, object hookEvent, string? heartbeatDirectory, string? claudeConfigDirectory = null, StringBuilder? stderr = null, string? logPath = null)
 	{
 		var psi = new ProcessStartInfo("dotnet")
 		{
 			
-			Arguments              = $"run --no-build --no-launch-profile --project \"{ctx.ServerProj}\" -f net10.0 -- hook",
+			Arguments              = $"run --no-build --no-launch-profile --project \"{ctx.ServerProj}\" -f net10.0 -- hook{(logPath is null ? "" : " --log")}",
 			WorkingDirectory       = TestFixtures.TempRoot,
 			RedirectStandardInput  = true,
 			RedirectStandardOutput = true,
@@ -768,6 +932,10 @@ static class HookHintTests
 		
 		if(heartbeatDirectory is not null)
 			psi.Environment["ROSLYNMCP_HEARTBEAT_PATH"] = heartbeatDirectory;
+		
+		// Where the hook's own log entry goes when it is asked for one (--log).
+		if(logPath is not null)
+			psi.Environment["ROSLYNMCP_LOG_PATH"] = logPath;
 		
 		psi.Environment["CLAUDE_CONFIG_DIR"] = claudeConfigDirectory ?? Path.Combine(TestFixtures.TempRoot, "hook-no-claude-config");
 		

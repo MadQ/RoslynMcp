@@ -526,7 +526,7 @@ Independent of the hook, the server sends its clients instructions when a sessio
 
 **Upgrading from a version before this one (Claude Code):** run `madq-roslynmcp setup` again. Earlier versions started the hook for the built-in file tools only; the new entry adds the shell tools (`Bash`, `PowerShell`) and keeps the hook's command as it is.
 
-`madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear.
+`madq-roslynmcp hook --log` writes one `HOOK` entry per call to the server log, for finding out why a hint did or did not appear, and how well the hints work. Its `detail` is the outcome (`pass-through`, `allow + guidance`, …) and, where they apply: `kind:` the hint's kind (`read`, `search`, `edit`, `list`, `build`, …) with `call` when a filled-in call came with it; `programs:` the programs of a shell command; `unknown:` those of them the hook does not know that were given a C# or project file, which are the commands it has no hint for yet; `session:` the client's session id and `server:` the process id of each server the hint was for, whose log has the calls that followed. `kind:` and `server:` are there only when a hint was given. A program is named only when it is a plain word (letters, digits, `-`, `_`; no dot, no path) standing where a command does; anything else is `(other)`. That keeps file names, paths and quoted text out, but the hook reads a command line loosely and this is no proof that no word of a command is ever taken for a program: do not turn `--log` on where a command's words must not be written down.
 
 ### Tools loaded from the start (Claude Code)
 
