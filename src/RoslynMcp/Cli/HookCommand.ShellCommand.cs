@@ -101,6 +101,8 @@ static partial class HookCommand
 		const string PackageListHint = "Instead of dotnet list package, prefer roslyn_get_project_info (projectPath optional): it lists each project's packages, and with items: [\"PackageReference:*\"] the file and line each is declared at.";
 		const string PropertyHint    = "Instead of dotnet msbuild -getProperty, prefer roslyn_get_project_info with properties: [the names] (projectPath optional): the evaluated value of each and the lines that set it.";
 		
+		const string LineCountSuggestion = "roslyn_get_line_count (filePaths: the files, comma-separated) for the line count of each, and roslyn_get_file_outline for what a file holds";
+		
 		// What a write by redirection is called in a pipeline's stages, and in the hint.
 		const string RedirectName = ">";
 		
@@ -264,9 +266,20 @@ static partial class HookCommand
 			public readonly List<string> Unknown  = [];
 		}
 		
-		static readonly Regex programWord = new(@"^[A-Za-z0-9_.+-]{1,32}$", RegexOptions.CultureInvariant);
+		// What the log may name: a plain word. No dot, so no file name, and nothing with a path.
+		static readonly Regex programWord = new(@"^[A-Za-z][A-Za-z0-9_-]{0,31}$", RegexOptions.CultureInvariant);
+		static readonly Regex verbWord    = new(@"^[a-z][a-z-]{1,19}$", RegexOptions.CultureInvariant);
 		
-		static void Note(Trace trace, List<string> tokens, Stage? stage)
+		// The options of the commands that run another (sudo, env, xargs) that are known to take no
+		// value. Behind any other option the next word may be its value and not the program.
+		static readonly HashSet<string> prefixFlags = new(StringComparer.Ordinal) { "-0", "-r", "-t", "-i", "-H", "-x", "-k", "-p", "--null", "--no-run-if-empty", "--" };
+		
+		// A file written by redirection that is no file of the workspace as far as its path says: a
+		// scratch copy in a temporary directory is no edit the write tools are for.
+		static bool Elsewhere(string path)
+			=> path.Length == 0 || path[0] is '/' or '\\' or '~' or '$' or '%' || path.Contains(':') || path.Split('/', '\\').Contains("..");
+		
+		static void Note(Trace trace, List<string> tokens, Stage? stage, bool loose)
 		{
 			var at = ProgramAt(tokens, 0, out _);
 			
@@ -274,23 +287,31 @@ static partial class HookCommand
 				
 				return;
 			
-			var name = ProgramName(tokens[at]).ToLowerInvariant();
+			var token = tokens[at];
+			var name  = ProgramName(token).ToLowerInvariant();
 			
-			// git and dotnet are named with their verb: git diff is no gap, git grep was one.
-			if(name is "git" or "dotnet" && at + 1 < tokens.Count && programWord.IsMatch(tokens[at + 1]) && tokens[at + 1][0] != '-')
-				name += " " + tokens[at + 1].ToLowerInvariant();
-			
-			else if(name == RedirectName)
+			if(at == 0 && token == RedirectName)
 				name = "(redirection)";
 			
-			// A name that is not a plain word may be anything a command line holds.
-			else if(!programWord.IsMatch(name))
+			// Only a plain word that stands where a command does is named. Anything else may be a part
+			// of the command's text: a word inside parentheses or quotes, a path, a file name, what is
+			// assigned to (Name = …), and the word behind an option of sudo, env or xargs that may be
+			// that option's value.
+			else if(loose || !programWord.IsMatch(name) || token.AsSpan().IndexOfAny('/', '\\') >= 0
+				|| at + 1 < tokens.Count && tokens[at + 1].StartsWith('=')
+				|| at > 0 && tokens[at - 1] is { Length: > 1 } before && before[0] == '-' && !before.Contains('=') && !prefixFlags.Contains(before))
+				
 				name = "(other)";
+			
+			// git and dotnet are named with their verb: git diff is no gap, git grep was one. A verb is
+			// lower case letters; dotnet App.dll and dotnet app.cs name a file.
+			else if(name is "git" or "dotnet" && at + 1 < tokens.Count && verbWord.IsMatch(tokens[at + 1]))
+				name += " " + tokens[at + 1];
 			
 			if(!trace.Programs.Contains(name))
 				trace.Programs.Add(name);
 			
-			if(stage is null && !trace.Unknown.Contains(name) && tokens.Skip(at + 1).Any(token => KindOf(token) != Kinds.None))
+			if(stage is null && name[0] != '(' && !trace.Unknown.Contains(name) && tokens.Skip(at + 1).Any(token => KindOf(token) != Kinds.None))
 				trace.Unknown.Add(name);
 		}
 		
@@ -319,7 +340,10 @@ static partial class HookCommand
 			// The reads a call can stand for, each with the hint it got: two or more are one call (#649).
 			var reads = new List<(string Hint, Stage Stage, (string File, int? Start, int? End) Place)>();
 			
-			foreach(var pipeline in Split(command, powerShell)) {
+			// The stages the log must not name a program of, which only a trace asks for.
+			var loose = trace is null ? null : new HashSet<List<string>>(ReferenceEqualityComparer.Instance);
+			
+			foreach(var pipeline in Split(command, powerShell, loose)) {
 				
 				Stage? best = null;
 				
@@ -343,7 +367,7 @@ static partial class HookCommand
 					var stage = StageOf(pipeline[index], 0, powerShell);
 					
 					if(trace is not null)
-						Note(trace, pipeline[index], stage);
+						Note(trace, pipeline[index], stage, loose!.Contains(pipeline[index]));
 					
 					if(stage is null)
 						continue;
@@ -442,7 +466,10 @@ static partial class HookCommand
 				if(hints.Count < 3 && !hints.Contains(hint)) {
 					
 					hints.Add(hint);
-					trace?.Kinds.Add(family.ToString().ToLowerInvariant());
+					
+					// Once per kind: two reads are one hint in the end.
+					if(trace is not null && family.ToString().ToLowerInvariant() is var kind && !trace.Kinds.Contains(kind))
+						trace.Kinds.Add(kind);
 				}
 			}
 		}
@@ -454,6 +481,7 @@ static partial class HookCommand
 			var suggestion = stage.Family switch {
 				
 				Family.List     => ListSuggestion,
+				_ when stage.Tool == Wc => LineCountSuggestion,
 				_ when !csharp  => ProjectSuggestion,
 				Family.Read     => ReadSuggestion,
 				Family.Search   => SearchSuggestion,
@@ -999,6 +1027,7 @@ static partial class HookCommand
 				
 				var verb   = at + 1 < tokens.Count ? tokens[at + 1].ToLowerInvariant() : "";
 				var rest   = tokens.Skip(at + 2);
+				var second = at + 2 < tokens.Count ? tokens[at + 2].ToLowerInvariant() : "";
 				
 				bool Has(string word) => rest.Any(token => token.Equals(word, StringComparison.OrdinalIgnoreCase));
 				
@@ -1011,8 +1040,8 @@ static partial class HookCommand
 					"clean"   => Family.Clean,
 					"test"    => Family.Test,
 					"add" or "remove" when Has("package")                 => Family.Package,
-					"package" when Has("add") || Has("remove")            => Family.Package,
-					"list" or "package" when (verb == "list" ? Has("package") : Has("list"))
+					"package" when second is "add" or "remove"            => Family.Package,
+					"list" or "package" when (verb == "list" ? Has("package") : second == "list")
 						&& !rest.Any(token => token is "--outdated" or "--vulnerable" or "--deprecated" or "--include-transitive") => Family.PackageList,
 					"msbuild" when rest.Any(token => token.TrimStart('-', '/').StartsWith("getProperty", StringComparison.OrdinalIgnoreCase)) => Family.Property,
 					_ => Family.None,
@@ -1074,6 +1103,12 @@ static partial class HookCommand
 			
 			if(name == "sed" && (stage.Flags.Contains("-i") || stage.Flags.Contains("--in-place")) || name == "perl" && stage.Flags.Contains("-i"))
 				stage.Family = Family.Edit;
+			
+			// perl with a script file runs a program that may do anything with the files it is given;
+			// only a one-liner over them (-e, -n, -p, -i) is a read or an edit of them.
+			if(name == "perl" && !stage.Flags.Any(flag => flag is "-e" or "-E" or "-n" or "-p" or "-i"))
+				
+				return null;
 			
 			return stage;
 		}
@@ -1311,9 +1346,12 @@ static partial class HookCommand
 		///     <c>&amp;</c>, a line break, a parenthesis and a block's brace; stages at <c>|</c>. A
 		///     redirection and its target are left out, as are comments and here-documents; a C# or
 		///     project file a redirection writes comes as a last stage of its own, named
-		///     <see cref="RedirectName"/> (#668).
+		///     <see cref="RedirectName"/> (#668), unless it is written somewhere else than the workspace
+		///     (<see cref="Elsewhere"/>). <paramref name="loose"/>, when given, collects the stages whose
+		///     first word does not stand where a command may: an argument list, an array, a pattern of
+		///     a case statement, a quoted word.
 		/// </summary>
-		static List<List<List<string>>> Split(string text, bool powerShell)
+		static List<List<List<string>>> Split(string text, bool powerShell, HashSet<List<string>>? loose)
 		{
 			var pipelines = new List<List<List<string>>>();
 			var stages    = new List<List<string>>();
@@ -1323,6 +1361,14 @@ static partial class HookCommand
 			var skipNext  = false; // the target of a redirection
 			var writes    = false; // that redirection writes its target
 			var written   = new List<string>();
+			
+			// For the log's program names (loose): whether the next stage starts where a command may
+			// stand, whether the word being read held a quote, whether a stage's first word did, and
+			// how many parentheses are open.
+			var atCommand  = true;
+			var quoted     = false;
+			var headQuoted = false;
+			var depth      = 0;
 			var escape    = powerShell ? '`' : '\\';
 			
 			string? hereDocument = null;
@@ -1336,6 +1382,7 @@ static partial class HookCommand
 					case '\'':
 						
 						inWord = true;
+						quoted = true;
 						
 						for(i++; i < text.Length; i++) {
 							
@@ -1360,6 +1407,7 @@ static partial class HookCommand
 					case '"':
 						
 						inWord = true;
+						quoted = true;
 						
 						for(i++; i < text.Length; i++) {
 							
@@ -1417,11 +1465,14 @@ static partial class HookCommand
 						else
 							EndStage();
 						
+						atCommand = true;
+						
 						break;
 					
 					case '\n':
 						
 						EndPipeline();
+						atCommand = true;
 						
 						if(hereDocument is not null) {
 							
@@ -1446,7 +1497,32 @@ static partial class HookCommand
 					case '{' when !inWord && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1])):
 					case '}' when !inWord:
 						
+						// Where a command may stand next: behind a separator, a block's brace, $( and a
+						// parenthesis that itself stands where a command may. Not behind one that opens
+						// an argument list or an array, nor behind one that closes.
+						var next = c switch {
+							
+							'(' => word.Length > 0 ? word[^1] == '$' : words.Count == 0 && atCommand,
+							')' => false,
+							_   => true,
+						};
+						
+						if(c == '(')
+							depth++;
+						
+						// A parenthesis that closes nothing ends a pattern of a case statement: what
+						// stands before it is no command.
+						else if(c == ')' && --depth < 0) {
+							
+							depth     = 0;
+							atCommand = false;
+							
+							foreach(var earlier in stages)
+								loose?.Add(earlier);
+						}
+						
 						EndPipeline();
+						atCommand = next;
 						break;
 					
 					case '<' or '>':
@@ -1502,26 +1578,36 @@ static partial class HookCommand
 						
 						// A C# or project file written by redirection is a write no program names
 						// (cat > Foo.cs <<EOF, echo … >> Foo.cs): how a file is made from the shell.
-						if(writes && KindOf(word.ToString()) != Kinds.None)
+						if(writes && KindOf(word.ToString()) != Kinds.None && !Elsewhere(word.ToString()))
 							written.Add(word.ToString());
 					}
-					else
+					else {
+						
+						headQuoted |= words.Count == 0 && quoted;
 						words.Add(word.ToString());
+					}
 				}
 				
 				word.Clear();
 				inWord = false;
+				quoted = false;
 			}
 			
 			void EndStage()
 			{
 				EndWord();
 				
-				if(words.Count > 0)
+				if(words.Count > 0) {
+					
 					stages.Add(words);
+					
+					if(!atCommand || headQuoted)
+						loose?.Add(words);
+				}
 				
-				words    = [];
-				skipNext = false;
+				words      = [];
+				skipNext   = false;
+				headQuoted = false;
 			}
 			
 			void EndPipeline()

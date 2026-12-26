@@ -367,12 +367,15 @@ internal static partial class HookCommand
 					if(logger.IsEnabled) {
 						
 						// Names of programs and ids only: a command's text holds paths and patterns.
+						// The kind and the server only for a hint that was given: a candidate that
+						// no server was there for is no hint to count.
+						var guided = hintKind is not null && outcome.Contains("guidance", StringComparison.Ordinal);
 						var detail = outcome
-							+ (hintKind is null ? "" : $"; kind: {hintKind}{(withCall ? "; call" : "")}")
+							+ (guided ? $"; kind: {hintKind}{(withCall ? "; call" : "")}" : "")
 							+ (trace is { Programs.Count: > 0 } ? $"; programs: {string.Join(", ", trace.Programs)}" : "")
 							+ (trace is { Unknown.Count: > 0 } ? $"; unknown: {string.Join(", ", trace.Unknown)}" : "")
 							+ (sessionId is { Length: > 0 and <= 64 } && sessionId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? $"; session: {sessionId}" : "")
-							+ (hintKind is not null && ServerHeartbeat.ServerFor(workingDirectory) is { } server ? $"; server: {server}" : "")
+							+ (guided && ServerHeartbeat.ServerFor(workingDirectory) is { } server ? $"; server: {server}" : "")
 						;
 						
 						logger.LogHook(eventName, toolName, stopwatch.ElapsedMilliseconds, detail);

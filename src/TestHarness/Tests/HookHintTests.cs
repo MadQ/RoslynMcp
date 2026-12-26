@@ -381,6 +381,26 @@ static class HookHintTests
 			PassThrough(ctx, "a redirection into a Markdown file passes through",
 				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "echo done > notes.md" } }),
 			
+			// A copy written outside the workspace is no edit the write tools are for: the redirection
+			// changes nothing, and the read keeps the call it had.
+			Shell(ctx, "a read redirected into a scratch C# file outside the workspace keeps its call", "Bash",
+				"sed -n '10,40p' src/Foo.cs > /tmp/part.cs",
+				expected: ["roslyn_read_file(filePath: \"src/Foo.cs\", startLine: 10, endLine: 40)"],
+				absent:   ["writing with >"]),
+			
+			Shell(ctx, "wc -l over a glob names the line count tool, without a call", "Bash",
+				"wc -l src/*.cs",
+				expected: ["roslyn_get_line_count"],
+				absent:   ["roslyn_get_line_count(filePaths", "roslyn_read_file"]),
+			
+			// A script may do anything with the files it is given: only a one-liner is a read of them.
+			PassThrough(ctx, "perl with a script file passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "perl tools/gen.pl src/Foo.cs" } }),
+			
+			// add and remove count only as the word behind package, not as what is searched for.
+			PassThrough(ctx, "dotnet package search remove passes through",
+				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet package search remove" } }),
+			
 			// With --log the hook's entry says what the hint was and what the command ran (#668): the
 			// kind, whether a call came with it, the programs, the ones the parser does not know that
 			// were given a C# file (the gaps), and the session. Never an argument: the pattern and
@@ -395,14 +415,32 @@ static class HookHintTests
 					
 					var session = Guid.NewGuid().ToString();
 					
-					await RunHookAsync(ctx,
-						new { hook_event_name = "PreToolUse", session_id = session, tool_name = "Bash", tool_input = new { command = "grep -rn SecretPattern --include=*.cs . | cut -c1-200; frobnicate private/Thing.cs" } },
-						heartbeatDirectory: null, logPath: Path.Combine(directory, "hook.log"));
+					async Task<string?> EntryOf(string id, string command)
+					{
+						await RunHookAsync(ctx,
+							new { hook_event_name = "PreToolUse", session_id = id, tool_name = "Bash", tool_input = new { command } },
+							heartbeatDirectory: null, logPath: Path.Combine(directory, "hook.log"));
+						
+						return Directory.GetFiles(directory).SelectMany(File.ReadAllLines).FirstOrDefault(line => line.Contains("\"HOOK\"", StringComparison.Ordinal) && line.Contains(id, StringComparison.Ordinal));
+					}
 					
-					var entry = Directory.GetFiles(directory).SelectMany(File.ReadAllLines).FirstOrDefault(line => line.Contains("\"HOOK\"", StringComparison.Ordinal));
+					var entry = await EntryOf(session, "grep -rn SecretPattern --include=*.cs . | cut -c1-200; frobnicate private/Thing.cs");
 					
 					if(entry is null)
 						return (false, $"FAIL  (no HOOK entry in {directory}: [{string.Join(", ", Directory.GetFiles(directory).Select(Path.GetFileName))}])");
+					
+					// The places where a word that is no program stood at the start of what the parser
+					// takes for a command: an array's elements, the value of an option of sudo or env
+					// the parser does not know, the file dotnet is given, a quoted argument inside
+					// parentheses, a hash key, a pattern of a case statement. None may be named. Two
+					// reads are one hint, and so one kind.
+					var other  = Guid.NewGuid().ToString();
+					var tricky = await EntryOf(other, "files=(private/Thing.cs other.cs); sudo --user deploy cat src/Foo.cs; dotnet Acme.Tool.dll; x.IndexOf(\"SecretPattern\"); env -C src/AcmePayroll dotnet build; hashkey = 1\ncase $x in\n hidden) echo hi;;\nesac; cat src/A.cs; cat src/B.cs");
+					
+					if(tricky is null || new[] { "thing", "deploy", "acme", "secretpattern", "hidden", "hashkey", "read+read" }.FirstOrDefault(word => tricky.Contains(word, StringComparison.OrdinalIgnoreCase)) is not null
+						|| !tricky.Contains("kind: read; call", StringComparison.Ordinal) || !tricky.Contains("cat", StringComparison.Ordinal))
+						
+						return (false, $"FAIL  (an argument in the entry, or no entry: {tricky})");
 					
 					var detail = JsonNode.Parse(entry)?["detail"]?.GetValue<string>() ?? "";
 					var pass   = detail.StartsWith("allow + guidance", StringComparison.Ordinal)

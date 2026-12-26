@@ -134,12 +134,16 @@ internal static class ServerHeartbeat
     const int StaleSeconds = 600;
 
     /// <summary>
-    ///     The process id of a live server for <paramref name="workingDirectory"/>, as its heartbeat
-    ///     file names it, for the hook's log entry (#668): that server's log has the calls that
-    ///     followed a hint. Null when there is none, and when the lookup fails.
+    ///     The process ids of the live servers for <paramref name="workingDirectory"/>, as their
+    ///     heartbeat files name them, for the hook's log entry (#668): such a server's log has the
+    ///     calls that followed a hint. Every one that matches, four at most, since a session may
+    ///     have a server above its directory and one in it. Null when there is none, and when the
+    ///     lookup fails.
     /// </summary>
     internal static string? ServerFor(string? workingDirectory)
     {
+        var pids = new List<string>();
+
         try {
 
             if(!Directory.Exists(HeartbeatDir))
@@ -153,14 +157,17 @@ internal static class ServerHeartbeat
                 try {
 
                     if(File.GetLastWriteTimeUtc(file) >= cutoff && Serves(file, session) && Path.GetExtension(file).TrimStart('.') is { Length: > 0 } pid && pid.All(char.IsAsciiDigit))
-                        return pid;
+                        pids.Add(pid);
                 }
                 catch { }
+
+                if(pids.Count == 4)
+                    break;
             }
         }
         catch { }
 
-        return null;
+        return pids.Count == 0 ? null : string.Join(",", pids);
     }
 
     /// <summary>
