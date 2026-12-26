@@ -123,8 +123,26 @@ internal sealed class BuildTool : RoslynMcpTool
 		// The workspace is loaded under the session's configuration, and its compilations say
 		// nothing certain about another: an error under #if DEBUG must not stop a Release build,
 		// and one under #if !DEBUG is the build's to find.
-		var otherConfiguration = configuration is not null
-			&& !configuration.Equals(BuildSettingsOf(projectPath).Configuration ?? InheritedConfiguration() ?? "Debug", StringComparison.OrdinalIgnoreCase);
+		var otherConfiguration = configuration is not null && !configuration.Equals(LoadedUnder(), StringComparison.OrdinalIgnoreCase);
+		
+		// What the workspace is loaded under: the session's setting, else the server's variable,
+		// else what the project made of it, which its symbols show (a project can default its own
+		// configuration to Release), else MSBuild's default.
+		string LoadedUnder()
+		{
+			if((BuildSettingsOf(projectPath).Configuration ?? InheritedConfiguration()) is { } set)
+				
+				return set;
+			
+			var symbols = workspace.PeekSolution(projectPath).Projects
+				.Where(project => csprojPath is null || SecurityBoundary.PathComparer.Equals(project.FilePath, csprojPath))
+				.Select(project => project.ParseOptions?.PreprocessorSymbolNames)
+				.OfType<IEnumerable<string>>()
+				.FirstOrDefault()
+			;
+			
+			return symbols is not null && symbols.Contains("RELEASE") && !symbols.Contains("DEBUG") ? "Release" : "Debug";
+		}
 		
 		if(otherConfiguration && !forceBuild)
 			scope.Record($"configuration {configuration} is not the one the workspace is loaded under — Roslyn check skipped");
@@ -480,7 +498,9 @@ internal sealed class BuildTool : RoslynMcpTool
 		// target outside the workspace has none, and its files are parsed without. The
 		// snapshot the workspace holds, not a current one: asking for that waits for a reload
 		// the build itself may have caused, and no reload changes how a file is parsed here.
-		if(boundary is not null && !outsideWorkspace)
+		// Nor for a build under another configuration than the workspace's: its symbols would
+		// leave an error under #if !DEBUG in text that is switched off, under the wrong declaration.
+		if(boundary is not null && !outsideWorkspace && !otherConfiguration)
 			loaded = workspace.PeekSolution(projectPath);
 		
 		var diagnostics = await LocateAsync(ParseMSBuildDiagnostics(output, rootPath, buildDirectory), boundary, loaded, rootPath, cancellationToken);
@@ -527,23 +547,25 @@ internal sealed class BuildTool : RoslynMcpTool
 			
 			// Say so explicitly: a build that succeeds while roslyn_get_diagnostics reports
 			// hundreds of errors is otherwise baffling.
-			Hint = failedOutput is not null && configuration is not null && failedOutput.Contains("MSB4126", StringComparison.Ordinal)
-				? $"The solution file has no configuration '{configuration}' (MSB4126): a build of a whole solution needs it there. "
-					+ "Pass a project file as projectPath, or add the configuration to the solution file."
-				: failedOutput is not null && settings.SolutionConfigurationHint(failedOutput) is { } noSuchConfiguration
+			Hint = failedOutput is not null && settings.SolutionConfigurationHint(failedOutput, configuration) is { } noSuchConfiguration
 				? noSuchConfiguration
-				// The restore is the workspace's, made under its configuration, and there is one per
-				// project: restoring under this one would replace what the workspace was loaded from.
-				: failedOutput is not null && otherConfiguration && artifacts is null
-					&& (failedOutput.Contains("NETSDK1004", StringComparison.Ordinal) || failedOutput.Contains("NETSDK1005", StringComparison.Ordinal) || failedOutput.Contains("NETSDK1047", StringComparison.Ordinal))
-				? $"The build ran without a restore, and what is restored does not fit configuration '{configuration}'. Add artifactsPath: "
-					+ "that build restores under this configuration into the folder named, and leaves the workspace's own restore as it is."
 				: unhealthyWorkspace && health!.OnlyNeedsRestore && artifacts is not null
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This build restores into artifactsPath for itself; "
 					+ "the workspace is still not restored, and its diagnostics need roslyn_restore_packages."
 				: unhealthyWorkspace && health!.OnlyNeedsRestore
 				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This result comes from a real "
 					+ "dotnet build (forceBuild), which runs with --no-restore."
+				// The restore is the workspace's, made under its configuration, and there is one per
+				// project: restoring under this one would replace what the workspace was loaded from.
+				// Said as a possibility, for the errors a restore that does not fit comes out as: an
+				// assets file without the target, or a package's types not found. Below the hints
+				// for a project that was never restored, whose remedy is the restore itself.
+				: failedOutput is not null && otherConfiguration && artifacts is null
+					&& (failedOutput.Contains("NETSDK1005", StringComparison.Ordinal) || failedOutput.Contains("NETSDK1047", StringComparison.Ordinal)
+						|| diagnostics.Any(place => place.Severity == "error" && LoadErrors.IsOne(place.Code)))
+				? $"This build ran without a restore, and the workspace was restored under another configuration than '{configuration}'. "
+					+ "If the errors are for packages or references that this configuration alone has, add artifactsPath: that build restores under "
+					+ "this configuration into the folder named, and leaves the workspace's own restore as it is."
 				: unhealthyWorkspace
 				? $"The Roslyn fast-path was skipped: the workspace {health!.Problem}, so its diagnostics may be phantom. "
 					+ "This result comes from a real dotnet build. If it fails the same way, the project file itself "

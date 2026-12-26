@@ -125,6 +125,8 @@ static class BuildOutputTests
 				var paths   = Paths(answer);
 				
 				return Verdict(debug?["succeeded"]?.GetValue<bool>() == false
+					// Stopped by the Roslyn check, not by a build that ran and failed.
+					&& debug?["build_skipped"]?.GetValue<bool>() == true
 					&& answer?["succeeded"]?.GetValue<bool>() == true
 					&& answer?["build_skipped"]?.GetValue<bool>() != true
 					&& paths is [var only] && only.StartsWith("bin/Release/") && File.Exists(release.PathOf(only))
