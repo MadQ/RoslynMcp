@@ -479,10 +479,15 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// The last check, and before the dry run's answer, which is then the answer to "would this
 		// compile" (#630). After the syntax check: a file that does not parse has errors enough.
 		string? compiled = null;
+		var compiledWhole = false;
 		
 		if(checkCompiles) {
 			
+			var said  = cautions.Count;
 			var check = await CheckCompilesAsync(files.Values, cautions, seconds, cancellationToken);
+			
+			// Every caution of the check is something it did not judge.
+			compiledWhole = cautions.Count == said;
 			
 			scope.Record($"compile check: {check.Projects} project(s) in {check.ElapsedMs} ms, {check.Added.Length} error(s) added" + (check.Left.Length > 0 ? $", {check.Left.Length} project(s) left at the limit" : "")
 				+ (check.FromLoad > 0 ? $", {check.FromLoad} error(s) set aside as the load's" : ""));
@@ -648,22 +653,31 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		var removed = new HashSet<(string Kind, string Name)>();
 		var moved   = new HashSet<(string Kind, string Name)>();
 		
-		foreach(var file in files.Values) {
+		// The batch is written: nothing found out about it here may fail the call.
+		try {
 			
-			if(file.Tree is not null && !file.IsNew) {
+			// A new file is parsed as the files beside it in the batch are.
+			var like = files.Values.FirstOrDefault(file => file.Tree is not null)?.Tree;
+			
+			foreach(var file in files.Values) {
 				
-				renames.AddRange(HandRefactorings.RenamesIn(file.Tree, file.NewContent));
-				
-				if(HandRefactorings.Parse(file.Tree, file.NewContent) is { } after) {
+				if(file.Tree is not null && !file.IsNew) {
 					
-					var gone = HandRefactorings.TypesOf(file.Tree);
+					var after = HandRefactorings.Parse(file.Tree, file.NewContent);
+					var gone  = HandRefactorings.TypesOf(file.Tree.GetRoot() as Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax);
 					
-					gone.ExceptWith(HandRefactorings.TypesOf(after.SyntaxTree));
+					renames.AddRange(HandRefactorings.RenamesIn(file.Tree, after));
+					gone.ExceptWith(HandRefactorings.TypesOf(after));
 					removed.UnionWith(gone);
 				}
+				else if(file.IsNew && file.Physical.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+					moved.UnionWith(HandRefactorings.TypesOf(HandRefactorings.Parse(like, file.NewContent)));
 			}
-			else if(file.IsNew && file.Physical.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-				moved.UnionWith(HandRefactorings.TypesOf(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(file.NewContent)));
+		}
+		catch(Exception ex) when(ex is not OperationCanceledException) {
+			
+			renames.Clear();
+			moved.Clear();
 		}
 		
 		moved.IntersectWith(removed);
@@ -673,8 +687,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			scope.Record($"moved to a new file by hand: {string.Join(", ", moved.Take(5).Select(type => $"{type.Kind} {type.Name}"))}");
 		
 		// A batch that compiled has its uses in order, wherever they are: only one that was not
-		// checked is told what a text rename leaves.
-		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled, Hint = compiled is null ? HandRefactorings.Hint(renames) : null });
+		// checked, or not all of it, is told what a text rename leaves.
+		return scope.Outcome($"{edits.Length} edit(s) in {files.Count} file(s)", new MultiEditResult(true, edits.Length, named, [..written], null) { Caution = caution, CompileCheck = compiled, Hint = compiled is null || !compiledWhole ? HandRefactorings.Hint(renames) : null });
 	}
 	
 	const int MaxAddedErrors = 50;

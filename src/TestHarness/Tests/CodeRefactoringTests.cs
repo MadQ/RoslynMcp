@@ -23,6 +23,7 @@ internal static class CodeRefactoringTests
 		fx.Write("Introduce.cs", "namespace Fixture;\n\npublic static class Introduce\n{\n\tpublic static double Volume(double side)\n\t{\n\t\treturn side * side * side + 1;\n\t}\n}\n");
 		fx.Write("Invert.cs", InvertSource);
 		fx.Write("Named.cs", "namespace Fixture;\n\npublic class Alpha\n{\n}\n\npublic class Beta\n{\n}\n");
+		fx.Write("NamedLocal.cs", "namespace Fixture;\n\npublic static class NamedLocal\n{\n\tpublic static double Volume(double side)\n\t{\n\t\treturn side * side * side + 1;\n\t}\n}\n");
 		fx.Write("NamedIf.cs", InvertSource.Replace("class Invert", "class NamedIf", StringComparison.Ordinal));
 		fx.Write("Hand.cs", "namespace Fixture;\n\npublic class Hand\n{\n\tpublic int Count() => 1;\n\n\tint hidden() => 2;\n\n\tpublic int Both() => Count() + hidden();\n}\n");
 		fx.Write("Stale.cs", InvertSource.Replace("class Invert", "class Stale", StringComparison.Ordinal));
@@ -646,8 +647,19 @@ internal static class CodeRefactoringTests
 		{
 			var sw = Stopwatch.StartNew();
 			
-			Task<(JsonNode? Data, string Text)> Named(string file, int line, int column, string? action)
-				=> Call("roslyn_preview_refactoring", new { projectPath = fx.Csproj!, filePath = file, line, column, action });
+			Task<(JsonNode? Data, string Text)> Named(string file, int line, int column, string? action, int? endLine = null, int? endColumn = null)
+				=> Call("roslyn_preview_refactoring", new { projectPath = fx.Csproj!, filePath = file, line, column, action, endLine, endColumn });
+			
+			// A provider's stem fits every action of the provider, and "Introduce local" is in the
+			// title of the action and of its variant for all occurrences: each must still be one.
+			var (stem, stemText)   = await Named("Named.cs", 3, 14, "MoveType");
+			var (local, localText) = await Named("NamedLocal.cs", 7, 10, "Introduce local", 7, 28);
+			
+			if(stem?["token"] is null || stem["action"]?["title"]?.GetValue<string>().StartsWith("Move type to", StringComparison.Ordinal) != true)
+				return (false, $"FAIL  (by a provider's stem: {stemText}) [{sw.ElapsedMilliseconds}ms]");
+			
+			if(local?["token"] is null || local["action"]?["title"]?.GetValue<string>().Contains("all occurrences", StringComparison.Ordinal) != false)
+				return (false, $"FAIL  (the plain action of two variants: {localText}) [{sw.ElapsedMilliseconds}ms]");
 			
 			var (move, moveText)       = await Named("Named.cs", 3, 14, "move type to file");
 			var (invert, invertText)   = await Named("NamedIf.cs", 7, 3, "InvertIf");
@@ -666,7 +678,7 @@ internal static class CodeRefactoringTests
 			if(none?["token"] is not null || none?["error"]?.GetValue<string>() != "no action of that name" || all < 2)
 				return (false, $"FAIL  (no match: {noneText}) [{sw.ElapsedMilliseconds}ms]");
 			
-			if(unnamed?["token"] is not null || unnamed?["actions"]?.AsArray().Count != all)
+			if(unnamed?["token"] is not null || unnamed?["error"]?.GetValue<string>() != "no action named" || unnamed["actions"]?.AsArray().Count != all)
 				return (false, $"FAIL  (neither name nor index: {unnamedText}) [{sw.ElapsedMilliseconds}ms]");
 			
 			var pass = two?["token"] is null && two?["error"]?.GetValue<string>() == "several actions of that name" && two["actions"]?.AsArray().Count >= 2;
@@ -699,15 +711,21 @@ internal static class CodeRefactoringTests
 			var batch   = await Batch("class Hand", "class Fist", checkCompiles: false);
 			var checkedBatch = await Batch("class Fist", "class Palm", checkCompiles: true);
 			
+			
+			// A member replaced by another of its signature is no rename: the body differs too.
+			var other   = await Replace("Total() => 3;", "Other() => 99;");
+			var written = await File.ReadAllTextAsync(fx.PathOf("Hand.cs"));
+			
+			// The edits that must answer no hint were made: without that, a failed call passes too.
 			var pass = seen is not null && seen.Contains("'Count' to 'Total'", StringComparison.Ordinal) && seen.Contains("roslyn_preview_rename", StringComparison.Ordinal)
-				&& hidden is null && body is null
+				&& hidden is null && body is null && other is null
 				&& batch?.Contains("class 'Hand' to 'Fist'", StringComparison.Ordinal) == true
 				&& checkedBatch is null
-				&& (await File.ReadAllTextAsync(fx.PathOf("Hand.cs"))).Contains("class Palm", StringComparison.Ordinal);
+				&& written.Contains("class Palm", StringComparison.Ordinal) && written.Contains("int secret() => 2;", StringComparison.Ordinal) && written.Contains("public int Other() => 99;", StringComparison.Ordinal);
 			
 			return (pass, pass
 				? $"PASS  [{sw.ElapsedMilliseconds}ms]"
-				: $"FAIL  (public: {seen ?? "none"} | private: {hidden ?? "none"} | body: {body ?? "none"} | batch: {batch ?? "none"} | checked batch: {checkedBatch ?? "none"}) [{sw.ElapsedMilliseconds}ms]");
+				: $"FAIL  (public: {seen ?? "none"} | private: {hidden ?? "none"} | body: {body ?? "none"} | batch: {batch ?? "none"} | checked batch: {checkedBatch ?? "none"} | replaced: {other ?? "none"} | file: {written}) [{sw.ElapsedMilliseconds}ms]");
 		}
 		
 		List<TestCase> tests = [

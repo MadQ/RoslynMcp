@@ -35,10 +35,24 @@ internal sealed class PreviewRefactoringTool : RefactoringToolBase
 		
 		RefactoringActionChoice[] containing = [..choices.Where(choice => choice.Title.Contains(name, ignoreCase))];
 		
+		// Several titles that begin alike up to the name are one action and its variants ("Introduce
+		// local for 'x'", "Introduce local for all occurrences of 'x'"): the shortest is the plain one.
+		if(containing.Length > 1) {
+			
+			string Lead(RefactoringActionChoice choice) => choice.Title[..choice.Title.IndexOf(name, ignoreCase)];
+			
+			var shortest = containing.Min(choice => choice.Title.Length);
+			
+			if(containing.All(choice => Lead(choice).Equals(Lead(containing[0]), ignoreCase)) && containing.Count(choice => choice.Title.Length == shortest) == 1)
+				return [..containing.Where(choice => choice.Title.Length == shortest)];
+		}
+		
 		if(containing.Length > 0)
 			return containing;
 		
-		var words = name.Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries);
+		// A provider's name is words without spaces ("MoveType"), which count in a title one by one.
+		string[] words = [..name.Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries)
+			.SelectMany(word => System.Text.RegularExpressions.Regex.Split(word, "(?<=[a-z0-9])(?=[A-Z])"))];
 		
 		RefactoringActionChoice[] loose = [..choices.Where(choice => {
 			
@@ -120,16 +134,17 @@ internal sealed class PreviewRefactoringTool : RefactoringToolBase
 			// By name, the list call is not needed (#442): three calls for one refactoring were
 			// one more than a rename takes, and rename is the two-step tool agents reach for.
 			var named = string.IsNullOrWhiteSpace(action) ? [] : Named(choices, action);
+			var code  = string.IsNullOrWhiteSpace(action) ? "no action named" : named.Length == 0 ? "no action of that name" : "several actions of that name";
 			
 			if(named.Length != 1)
-				return scope.Failed(named.Length == 0 ? "no action of that name" : "several actions of that name", new PreviewRefactoringResult(
+				return scope.Failed(code, new PreviewRefactoringResult(
 					null, null, null,
 					string.IsNullOrWhiteSpace(action)
 						? "Name the refactoring with action (its title or part of it) or with actionIndex; the ones that apply at this location are listed under actions."
 						: named.Length == 0
 							? $"No refactoring at this location fits '{action}'; the ones that apply here are listed under actions. {LocationHint}"
 							: $"'{action}' fits {named.Length} refactorings at this location, listed under actions: pass the whole title of one, or its index as actionIndex.",
-					named.Length == 0 ? "no action of that name" : "several actions of that name") { Actions = named.Length == 0 ? choices : named });
+					code) { Actions = named.Length == 0 ? choices : named });
 			
 			index = named[0].Index;
 			scope.Record($"by name '{action}'");

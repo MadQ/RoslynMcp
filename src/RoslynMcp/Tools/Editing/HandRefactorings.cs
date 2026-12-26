@@ -10,53 +10,66 @@ namespace RoslynMcp.Tools;
 ///     and no way to say how many of the edits were such a change made by hand, since an edit's
 ///     text is not logged. Read off the syntax trees before and after, with no compilation, and
 ///     conservative: a change that is more than the rename or the move is not reported, since a
-///     wrong note costs more than a missed one.
+///     wrong note costs more than a missed one. Asked after the write, so nothing here may fail
+///     the call: whatever goes wrong is no finding.
 /// </summary>
 internal static class HandRefactorings
 {
-	/// <param name="Private">Whether nothing outside the declaring type can name the declaration, so that a rename inside the file may be complete.</param>
+	/// <param name="Private">Whether no other file can name the declaration, so that a rename inside the file is complete.</param>
 	internal readonly record struct Rename(string Kind, string From, string To, bool Private);
 	
-	/// <summary>The declarations whose name changed and nothing else of their signature, each in the place it had.</summary>
+	/// <summary>The declarations whose name changed and nothing else of them, each in the place it had.</summary>
 	public static List<Rename> RenamesIn(SyntaxTree before, string newContent)
+	{
+		try {
+			return RenamesIn(before, Parse(before, newContent));
+		}
+		catch(Exception ex) when(ex is not OperationCanceledException) {
+			return [];
+		}
+	}
+	
+	public static List<Rename> RenamesIn(SyntaxTree before, CompilationUnitSyntax? now)
 	{
 		var found = new List<Rename>();
 		
-		if(before.GetRoot() is not CompilationUnitSyntax was || Parse(before, newContent) is not { } now)
-			return found;
-		
-		Compare(was.Members, now.Members, null, found);
+		if(before.GetRoot() is CompilationUnitSyntax was && now is not null)
+			Compare(was.Members, now.Members, null, false, found);
 		
 		return found;
 	}
 	
-	/// <summary>The types declared outside any type, by kind and name: what a file holds for a move.</summary>
-	public static HashSet<(string Kind, string Name)> TypesOf(SyntaxTree tree)
+	/// <summary>The types declared outside any type, by kind and name with the namespace: what a file holds for a move.</summary>
+	public static HashSet<(string Kind, string Name)> TypesOf(CompilationUnitSyntax? unit)
 	{
 		var types = new HashSet<(string, string)>();
 		
-		if(tree.GetRoot() is CompilationUnitSyntax unit)
-			Collect(unit.Members);
+		if(unit is not null)
+			Collect(unit.Members, "");
 		
 		return types;
 		
-		void Collect(SyntaxList<MemberDeclarationSyntax> members)
+		void Collect(SyntaxList<MemberDeclarationSyntax> members, string within)
 		{
 			foreach(var member in members) {
 				
 				if(member is BaseNamespaceDeclarationSyntax space)
-					Collect(space.Members);
+					Collect(space.Members, $"{within}{space.Name}.");
 				
 				else if(member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax && NameOf(member) is { } name)
-					types.Add((KindOf(member), name));
+					types.Add((KindOf(member), within + name));
 			}
+			
+			// A file-scoped namespace holds the types that follow it, which the tree lists as its own.
 		}
 	}
 	
-	public static CompilationUnitSyntax? Parse(SyntaxTree like, string content)
-		=> CSharpSyntaxTree.ParseText(content, like.Options as CSharpParseOptions).GetRoot() as CompilationUnitSyntax;
+	public static CompilationUnitSyntax? Parse(SyntaxTree? like, string content)
+		=> CSharpSyntaxTree.ParseText(content, like?.Options as CSharpParseOptions).GetRoot() as CompilationUnitSyntax;
 	
-	static void Compare(SyntaxList<MemberDeclarationSyntax> was, SyntaxList<MemberDeclarationSyntax> now, MemberDeclarationSyntax? container, List<Rename> found)
+	// hidden: the container, or one around it, is private or file-local, so nothing in it is seen
+	// from another file whatever its own modifiers say.
+	static void Compare(SyntaxList<MemberDeclarationSyntax> was, SyntaxList<MemberDeclarationSyntax> now, MemberDeclarationSyntax? container, bool hidden, List<Rename> found)
 	{
 		// A member added or removed moves the places, and by place is how the two sides are paired.
 		if(was.Count != now.Count)
@@ -72,26 +85,34 @@ internal static class HandRefactorings
 			if(from == to) {
 				
 				if(old is BaseNamespaceDeclarationSyntax oldSpace && changed is BaseNamespaceDeclarationSyntax newSpace)
-					Compare(oldSpace.Members, newSpace.Members, null, found);
+					Compare(oldSpace.Members, newSpace.Members, null, false, found);
 				
 				else if(old is TypeDeclarationSyntax oldType && changed is TypeDeclarationSyntax newType)
-					Compare(oldType.Members, newType.Members, old, found);
+					Compare(oldType.Members, newType.Members, old, hidden || IsPrivate(old, container), found);
 				
 				else if(old is EnumDeclarationSyntax oldEnum && changed is EnumDeclarationSyntax newEnum)
-					Compare([..oldEnum.Members], [..newEnum.Members], old, found);
+					Compare([..oldEnum.Members], [..newEnum.Members], old, hidden || IsPrivate(old, container), found);
 				
 				continue;
 			}
 			
 			// A namespace is renamed by no tool of the server. Neither side may hold the other's
 			// name beside it: that is an overload added or taken away, or two members swapped.
-			if(old is BaseNamespaceDeclarationSyntax || ShapeOf(old) != ShapeOf(changed)
+			if(old is BaseNamespaceDeclarationSyntax || !SameButName(old, changed, from, to)
 				|| now.Any(member => NameOf(member) == from) || was.Any(member => NameOf(member) == to))
 				continue;
 			
-			found.Add(new(KindOf(old), from, to, IsPrivate(old, container)));
+			found.Add(new(KindOf(old), from, to, hidden || IsPrivate(old, container)));
 		}
 	}
+	
+	// A rename and nothing else: the declaration's tokens are the same on both sides once the old
+	// name is read as the new one, which also covers a type's constructors and a method that calls
+	// itself. A member replaced by another of the same signature is no rename, and was taken for
+	// one while only the signature was compared.
+	static bool SameButName(MemberDeclarationSyntax old, MemberDeclarationSyntax changed, string from, string to)
+		=> old.DescendantTokens().Select(token => token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == from ? to : token.Text)
+			.SequenceEqual(changed.DescendantTokens().Select(token => token.IsKind(SyntaxKind.IdentifierToken) ? token.ValueText : token.Text), StringComparer.Ordinal);
 	
 	static string? NameOf(MemberDeclarationSyntax member) => member switch {
 		BaseNamespaceDeclarationSyntax space                               => space.Name.ToString(),
@@ -121,27 +142,20 @@ internal static class HandRefactorings
 		_                            => "declaration",
 	};
 	
-	// What must be the same on both sides for the change to be a rename: the signature, and for
-	// a type the names of what it declares, its constructors apart, which take the type's name.
-	static string ShapeOf(MemberDeclarationSyntax member) => member switch {
-		MethodDeclarationSyntax method     => $"{Flat(method.ReturnType)}{Flat(method.TypeParameterList)}{Flat(method.ParameterList)}",
-		PropertyDeclarationSyntax property => Flat(property.Type),
-		EventDeclarationSyntax declared    => Flat(declared.Type),
-		BaseFieldDeclarationSyntax field   => Flat(field.Declaration.Type),
-		DelegateDeclarationSyntax type     => $"{Flat(type.ReturnType)}{Flat(type.TypeParameterList)}{Flat(type.ParameterList)}",
-		TypeDeclarationSyntax type         => $"{Flat(type.TypeParameterList)}{Flat(type.ParameterList)}:{string.Join(",", type.Members.Select(inner => inner is ConstructorDeclarationSyntax or DestructorDeclarationSyntax ? ".ctor" : NameOf(inner) ?? inner.Kind().ToString()))}",
-		EnumDeclarationSyntax type         => string.Join(",", type.Members.Select(value => value.Identifier.ValueText)),
-		_                                  => "",
-	};
-	
-	static string Flat(SyntaxNode? node) => node is null ? "" : string.Concat(node.DescendantTokens().Select(token => token.Text + " "));
-	
+	// Whether no other file can name the declaration. A file-local type is seen in its file
+	// alone. A private member is seen in its type, which is one file unless the type is partial.
 	static bool IsPrivate(MemberDeclarationSyntax member, MemberDeclarationSyntax? container)
 	{
+		if(member.Modifiers.Any(SyntaxKind.FileKeyword))
+			return true;
+		
+		if(container is not null && container.Modifiers.Any(SyntaxKind.PartialKeyword))
+			return false;
+		
 		if(member.Modifiers.Any(SyntaxKind.PrivateKeyword))
 			return !member.Modifiers.Any(SyntaxKind.ProtectedKeyword);
 		
-		if(member.Modifiers.Any(modifier => modifier.Kind() is SyntaxKind.PublicKeyword or SyntaxKind.InternalKeyword or SyntaxKind.ProtectedKeyword or SyntaxKind.FileKeyword))
+		if(member.Modifiers.Any(modifier => modifier.Kind() is SyntaxKind.PublicKeyword or SyntaxKind.InternalKeyword or SyntaxKind.ProtectedKeyword))
 			return false;
 		
 		// Without a modifier, a member of a class, struct or record is private; an interface's
@@ -154,9 +168,9 @@ internal static class HandRefactorings
 		=> renames.Count == 0 ? null : $"renamed by hand: {string.Join(", ", renames.Take(5).Select(rename => $"{rename.Kind} {rename.From}→{rename.To}{(rename.Private ? " (private)" : "")}"))}{(renames.Count > 5 ? $" and {renames.Count - 5} more" : "")}";
 	
 	/// <summary>
-	///     What the answer says of renames other code can see: the edit changed the declaration, and
-	///     the uses in other files are the half a text edit leaves. Null when every rename is of a
-	///     private member, whose uses are in its own type.
+	///     What the answer says of renames another file can see: the edit changed the declaration,
+	///     and the uses in other files are the half a text edit leaves. Null when no other file can
+	///     name any of them.
 	/// </summary>
 	public static string? Hint(IReadOnlyCollection<Rename> renames)
 	{
@@ -167,6 +181,6 @@ internal static class HandRefactorings
 		
 		var which = string.Join(", ", seen.Take(3).Select(rename => $"{rename.Kind} '{rename.From}' to '{rename.To}'"));
 		
-		return $"The edit renamed {which}{(seen.Length > 3 ? $" and {seen.Length - 3} more" : "")} as text: uses in files the edit did not touch still have the old name. roslyn_preview_rename renames a symbol with every use of it, in one preview and one apply.";
+		return $"The edit renamed {which}{(seen.Length > 3 ? $" and {seen.Length - 3} more" : "")} as text: a use in a file the edit did not touch still has the old name. roslyn_preview_rename renames a symbol with every use of it, in one preview and one apply.";
 	}
 }
