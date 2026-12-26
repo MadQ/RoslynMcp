@@ -20,7 +20,7 @@ internal static class ServerInstructions
 		+ "roslyn_find_references and roslyn_find_callers for a symbol's uses (a package's type or member too), roslyn_get_symbol_definition for its declaration, "
 		+ "roslyn_search_metadata for what a referenced package offers (names by pattern, with signatures and doc summaries).\n"
 		+ "- Edit: roslyn_replace_in_file for a few lines, roslyn_replace_in_code for a whole member, roslyn_multi_edit for several edits in one call; "
-		+ "an edit that adds a syntax error is refused. Before retyping code, roslyn_list_refactorings (move a type to its own file, extract a method), "
+		+ "an edit that adds a syntax error is refused. Before retyping code, roslyn_preview_refactoring with the refactoring's name as action (move a type to its own file, extract a method; roslyn_list_refactorings says what applies at a place), "
 		+ "and roslyn_preview_rename for a rename.\n"
 		+ "- Check: roslyn_get_diagnostics says whether the code compiles; roslyn_build_project only when a real build is needed; roslyn_run_tests runs the tests and answers the failed ones with their place in source.\n"
 		+ "- Project files: roslyn_get_project_info for a property's evaluated value and where it is set, or where an item is declared; roslyn_edit_project to set a property or an item (a package's version) by name.\n"

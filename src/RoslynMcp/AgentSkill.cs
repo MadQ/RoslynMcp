@@ -81,7 +81,7 @@ internal static partial class AgentSkill
 		Each is a preview that answers a diff and a token, then an apply that takes the token:
 		
 		- Rename: `roslyn_preview_rename`, then `roslyn_apply_rename`. Every reference in the loaded solution is updated; a `_caution` on the preview names other solutions that hold the symbol's project, which the rename does not reach.
-		- Move a type to its own file, extract a method, introduce a local, invert an `if`: `roslyn_list_refactorings` at the place, `roslyn_preview_refactoring` for one action at the same place, `roslyn_apply_refactoring`.
+		- Move a type to its own file, extract a method, introduce a local, invert an `if`: `roslyn_preview_refactoring` at the place with the refactoring's name (`action: "Extract method"`), then `roslyn_apply_refactoring` with its token: two calls, as a rename. A name that fits nothing is answered with what applies there; `roslyn_list_refactorings` asks that outright.
 		- A fix for a diagnostic: `roslyn_preview_code_fix`, then `roslyn_apply_code_fix`.
 		- A new parameter with callers kept working: `roslyn_change_signature`, then `roslyn_apply_signature_change`.
 		
@@ -120,7 +120,7 @@ internal static partial class AgentSkill
 	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
 	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
 	/// </summary>
-	internal const int Revision = 9;
+	internal const int Revision = 10;
 	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
 	internal static string Text { get; } = Stamp(Unstamped, Revision);

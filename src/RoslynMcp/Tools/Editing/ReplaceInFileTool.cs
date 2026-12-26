@@ -208,7 +208,13 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			
 			return scope.Error(NamingBackup(truncErr, backupToken));
 		
-		return scope.Outcome(plan.Detail, new ReplaceInFileResult(true, plan.MatchCount, plan.ChangedLines) { BackupToken = backupToken, Caution = modeCaution });
+		// A declaration renamed by this edit (#442): noted for the log, and said where other files
+		// can hold uses of it.
+		var renames = tree is null ? [] : HandRefactorings.RenamesIn(tree, newContent);
+		
+		scope.Record(HandRefactorings.LogNote(renames));
+		
+		return scope.Outcome(plan.Detail, new ReplaceInFileResult(true, plan.MatchCount, plan.ChangedLines) { BackupToken = backupToken, Caution = modeCaution, Hint = HandRefactorings.Hint(renames) });
 	}
 	
 	/// <summary>
