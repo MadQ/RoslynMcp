@@ -123,25 +123,34 @@ internal sealed class BuildTool : RoslynMcpTool
 		// The workspace is loaded under the session's configuration, and its compilations say
 		// nothing certain about another: an error under #if DEBUG must not stop a Release build,
 		// and one under #if !DEBUG is the build's to find.
-		var otherConfiguration = configuration is not null && !configuration.Equals(LoadedUnder(), StringComparison.OrdinalIgnoreCase);
+		var otherConfiguration = configuration is not null && !LoadedUnder().All(loaded => configuration.Equals(loaded, StringComparison.OrdinalIgnoreCase));
 		
 		// What the workspace is loaded under: the session's setting, else the server's variable,
-		// else what the project made of it, which its symbols show (a project can default its own
-		// configuration to Release), else MSBuild's default.
-		string LoadedUnder()
+		// else what each project the path stands for made of it, which its symbols show (a project
+		// can default its own configuration to Release, and the one beside it not), else MSBuild's
+		// default. Every one of them must be the call's for the check to speak for the build.
+		string[] LoadedUnder()
 		{
 			if((BuildSettingsOf(projectPath).Configuration ?? InheritedConfiguration()) is { } set)
 				
-				return set;
+				return [set];
 			
-			var symbols = workspace.PeekSolution(projectPath).Projects
-				.Where(project => csprojPath is null || SecurityBoundary.PathComparer.Equals(project.FilePath, csprojPath))
-				.Select(project => project.ParseOptions?.PreprocessorSymbolNames)
-				.OfType<IEnumerable<string>>()
-				.FirstOrDefault()
-			;
-			
-			return symbols is not null && symbols.Contains("RELEASE") && !symbols.Contains("DEBUG") ? "Release" : "Debug";
+			try {
+				
+				string[] inferred = [..workspace.PeekSolution(projectPath).Projects
+					.Where(project => csprojPath is null || SecurityBoundary.PathComparer.Equals(project.FilePath, csprojPath))
+					.Select(project => project.ParseOptions?.PreprocessorSymbolNames)
+					.OfType<IEnumerable<string>>()
+					.Select(symbols => symbols.Contains("RELEASE") && !symbols.Contains("DEBUG") ? "Release" : "Debug")
+					.Distinct()];
+				
+				return inferred.Length > 0 ? inferred : ["Debug"];
+			}
+			catch(Exception ex) when(ex is not OperationCanceledException) {
+				
+				// A workspace that cannot be looked at says nothing: MSBuild's default.
+				return ["Debug"];
+			}
 		}
 		
 		if(otherConfiguration && !forceBuild)
@@ -498,10 +507,24 @@ internal sealed class BuildTool : RoslynMcpTool
 		// target outside the workspace has none, and its files are parsed without. The
 		// snapshot the workspace holds, not a current one: asking for that waits for a reload
 		// the build itself may have caused, and no reload changes how a file is parsed here.
-		// Nor for a build under another configuration than the workspace's: its symbols would
-		// leave an error under #if !DEBUG in text that is switched off, under the wrong declaration.
-		if(boundary is not null && !outsideWorkspace && !otherConfiguration)
+		if(boundary is not null && !outsideWorkspace)
 			loaded = workspace.PeekSolution(projectPath);
+		
+		// A build under another configuration than the workspace's is parsed with that one's
+		// symbols: with the workspace's, an error under #if !DEBUG lies in text that is switched
+		// off, under the wrong declaration. Only the two the SDK sets by the configuration's name
+		// change; the rest (the framework's, the project's own) stay. A fork nobody else sees.
+		if(loaded is not null && otherConfiguration)
+			foreach(var project in loaded.Projects)
+				if(project.ParseOptions is CSharpParseOptions options) {
+					
+					var symbols = options.PreprocessorSymbolNames.Where(symbol => symbol is not ("DEBUG" or "RELEASE"));
+					
+					if(configuration!.ToUpperInvariant() is "DEBUG" or "RELEASE")
+						symbols = symbols.Append(configuration.ToUpperInvariant());
+					
+					loaded = loaded.WithProjectParseOptions(project.Id, options.WithPreprocessorSymbols(symbols));
+				}
 		
 		var diagnostics = await LocateAsync(ParseMSBuildDiagnostics(output, rootPath, buildDirectory), boundary, loaded, rootPath, cancellationToken);
 		
