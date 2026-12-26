@@ -1195,6 +1195,118 @@ internal sealed record BuildResult(
 	public string? ConfigurationSource { get; init; }
 }
 
+/// <summary>
+///     What a test run came to (#662). The counts are absent where neither a result file nor the
+///     run's summary gave them (a run ended at its limit, a runner that wrote in another language):
+///     a zero there would read as "no test failed".
+/// </summary>
+internal sealed record RunTestsResult(
+	[property: JsonPropertyName("succeeded")]   bool   Succeeded,
+	[property: JsonPropertyName("total")]       int?   Total,
+	[property: JsonPropertyName("passed")]      int?   Passed,
+	[property: JsonPropertyName("failed")]      int?   Failed,
+	[property: JsonPropertyName("skipped")]     int?   Skipped,
+	[property: JsonPropertyName("duration_ms")] long   DurationMs,
+	[property: JsonPropertyName("platform")]    string Platform
+) : ToolResult
+{
+	/// <summary>Where the counts and the tests listed come from: <c>trx</c>, a result file, or <c>output</c>, the run's own summary, which names no test.</summary>
+	[JsonPropertyName("results_from")]
+	public string? ResultsFrom { get; init; }
+	
+	/// <summary>The exit code of <c>dotnet test</c>; absent where no test run was started or it was ended at its limit.</summary>
+	[JsonPropertyName("exit_code")]
+	public int? ExitCode { get; init; }
+	
+	[JsonPropertyName("timed_out")]
+	public bool? TimedOut { get; init; }
+	
+	/// <summary>The failed tests, thirty at most; <see cref="FailedNotListed"/> counts the rest.</summary>
+	[JsonPropertyName("failed_tests")]
+	public FailedTest[]? FailedTests { get; init; }
+	
+	[JsonPropertyName("failed_not_listed")]
+	public int? FailedNotListed { get; init; }
+	
+	[JsonPropertyName("skipped_tests")]
+	public SkippedTest[]? SkippedTests { get; init; }
+	
+	[JsonPropertyName("skipped_not_listed")]
+	public int? SkippedNotListed { get; init; }
+	
+	/// <summary>The end of the run's output, where the tests listed do not explain how it ended.</summary>
+	[JsonPropertyName("output")]
+	public string? Output { get; init; }
+	
+	/// <summary>Set where the build before the run failed: no test ran, and the errors follow as the build tool lists them.</summary>
+	[JsonPropertyName("build_failed")]
+	public bool? BuildFailed { get; init; }
+	
+	[JsonPropertyName("error_count")]
+	public int? ErrorCount { get; init; }
+	
+	[JsonPropertyName("files")]
+	public DiagnosticFileGroup[]? Files { get; init; }
+	
+	[JsonPropertyName("general")]
+	public DiagnosticFinding[]? General { get; init; }
+	
+	[JsonPropertyName("error_details")]
+	public string? ErrorDetails { get; init; }
+}
+
+/// <summary>
+///     One failed test: what it said, and the first frame of its stack that is in a source file
+///     the workspace may read, as a search names a place: the file, the line with its text, and
+///     the declaration around it with the lines to read and where its node starts.
+/// </summary>
+internal sealed record FailedTest(
+	[property: JsonPropertyName("name")]    string  Name,
+	[property: JsonPropertyName("message")] string? Message
+)
+{
+	[JsonPropertyName("file")]
+	public string? File { get; init; }
+	
+	[JsonPropertyName("line")]
+	public int? Line { get; init; }
+	
+	[JsonPropertyName("text")]
+	public string? Text { get; init; }
+	
+	[JsonPropertyName("in")]
+	public string? In { get; init; }
+	
+	[JsonPropertyName("lines")]
+	public string? Lines { get; init; }
+	
+	[JsonPropertyName("at")]
+	public string? At { get; init; }
+	
+	/// <summary>The frames of the stack that name a source file, eight at most, with paths from the workspace root.</summary>
+	[JsonPropertyName("stack")]
+	public string[]? Stack { get; init; }
+	
+	/// <summary>What the test wrote to standard output, cut to 2,000 characters.</summary>
+	[JsonPropertyName("output")]
+	public string? Output { get; init; }
+	
+	[JsonPropertyName("duration_ms")]
+	public long? DurationMs { get; init; }
+	
+	/// <summary>The test assembly, where the run had several.</summary>
+	[JsonPropertyName("assembly")]
+	public string? Assembly { get; init; }
+	
+	/// <summary>The target framework the test failed under, where the run had several.</summary>
+	[JsonPropertyName("target_framework")]
+	public string? Framework { get; init; }
+}
+
+internal sealed record SkippedTest(
+	[property: JsonPropertyName("name")]   string  Name,
+	[property: JsonPropertyName("reason")] string? Reason
+);
 internal sealed record ReplaceInCodeResult(
 	[property: JsonPropertyName("applied")]       bool     Applied,
 	[property: JsonPropertyName("change_count")]  int      ChangeCount,

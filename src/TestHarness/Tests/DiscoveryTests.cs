@@ -135,7 +135,7 @@ static class DiscoveryTests
 					var unset = Names(tool => tool?["annotations"]?["openWorldHint"] is null);
 					var open  = Names(tool => tool?["annotations"]?["openWorldHint"]?.GetValue<bool>() == true);
 					
-					return unset.Length == 0 && open.Order(StringComparer.Ordinal).SequenceEqual(["roslyn_build_project", "roslyn_restore_packages"])
+					return unset.Length == 0 && open.Order(StringComparer.Ordinal).SequenceEqual(["roslyn_build_project", "roslyn_restore_packages", "roslyn_run_tests"])
 						? (true, $"{tools.Count} tools")
 						: (false, $"unset: [{string.Join(", ", unset)}]; open-world: [{string.Join(", ", open)}]");
 				}),

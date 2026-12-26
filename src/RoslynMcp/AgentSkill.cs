@@ -36,8 +36,8 @@ internal static partial class AgentSkill
 	internal const string Description =
 		"C# and .NET work with the roslyn_* tools (MadQ.RoslynMcp): reading, searching, editing, renaming or refactoring .cs files; "
 		+ "solutions and projects (.sln, .slnx, .csproj, .props, .targets, Directory.Build.*, NuGet references); "
-		+ "compiler errors and warnings, builds and restores. "
-		+ "Load before the first read, search or edit of such a file, and before running dotnet build, grep or sed on one.";
+		+ "compiler errors and warnings, builds, restores and test runs. "
+		+ "Load before the first read, search or edit of such a file, and before running dotnet build, dotnet test, grep or sed on one.";
 	
 	const string Body = """
 		# C# and .NET work with the roslyn_* tools
@@ -88,7 +88,8 @@ internal static partial class AgentSkill
 		## Checking
 		
 		- After an edit: `roslyn_get_diagnostics`. It says whether the code compiles, without a build. In a project with standing warnings add `changedOnly: true`, which lists warnings only for the files the git working tree changes; errors are always listed.
-		- `roslyn_build_project` only when the binaries are needed, such as before running tests: one call for the solution, never one per project, and not `dotnet build` in the shell. Without `projectPath` that is the session's solution; for code in another solution, or where the session's root holds several, pass that solution's `.sln` or `.slnx`. `roslyn_restore_packages` restores.
+		- `roslyn_build_project` only when the binaries are needed, such as before starting the application: one call for the solution, never one per project, and not `dotnet build` in the shell. Without `projectPath` that is the session's solution; for code in another solution, or where the session's root holds several, pass that solution's `.sln` or `.slnx`. `roslyn_restore_packages` restores.
+		- Tests: `roslyn_run_tests`, not `dotnet test` in the shell. It builds first, so no build call goes before it, and answers each failed test with its message and the place in source its stack leads to. `filter` runs some of the tests, in the runner's own syntax (`FullyQualifiedName~OrderTests` for xunit, NUnit and MSTest; a tree filter such as `/*/*/OrderTests/*` for TUnit); `noBuild: true` runs again what is built.
 		- A project's properties as MSBuild evaluates them, and where each is set: `roslyn_get_project_info`.
 		
 		## Paging
@@ -118,7 +119,7 @@ internal static partial class AgentSkill
 	///     back into a committed file, and the next rerun the newer. Harness group <i>Project Hook
 	///     Setup</i> holds the revision beside the text's hash and fails when one changes alone.
 	/// </summary>
-	internal const int Revision = 7;
+	internal const int Revision = 8;
 	
 	/// <summary>The whole file as <c>setup-project</c> writes it.</summary>
 	internal static string Text { get; } = Stamp(Unstamped, Revision);

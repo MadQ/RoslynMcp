@@ -14,7 +14,7 @@ static partial class HookCommand
 	///     <para>
 	///         Silent when in doubt. A command gets a hint only when its program is one of the
 	///         families below and an argument names a C# file, an MSBuild file or a glob of them;
-	///         <c>dotnet build</c>, <c>restore</c> and <c>clean</c> need none. A <c>grep</c> over a
+	///         <c>dotnet build</c>, <c>restore</c>, <c>clean</c> and <c>test</c> need none. A <c>grep</c> over a
 	///         log, a <c>sed</c> in a build script and <c>git commit -m "… Foo.cs"</c> get nothing.
 	///         The command line is split as the shell splits it, with that shell's quoting, into
 	///         pipelines and their stages. Nothing is run or expanded.
@@ -38,7 +38,7 @@ static partial class HookCommand
 		
 		// Ordered by how much a hint for it is worth, which picks the one hint of a pipeline: a
 		// listing piped into a search is a search, a read piped into an edit is an edit.
-		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean }
+		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean, Test }
 		
 		// What the value of an option is to the hint. Unplain: the option changes what the command
 		// shows in a way no call says (tail's last lines), so the hint goes without one.
@@ -90,6 +90,8 @@ static partial class HookCommand
 			+ "and lists the errors under the declarations they are in; roslyn_get_diagnostics alone is the quick check that the code compiles.";
 		const string RestoreHint = "Instead of dotnet restore, prefer roslyn_restore_packages (projectPath optional): it also reloads the workspace, which does not see the assets file a restore writes.";
 		const string CleanHint   = "Instead of dotnet clean, prefer roslyn_clean_solution (projectPath optional).";
+		const string TestHint    = "Instead of dotnet test, prefer roslyn_run_tests (projectPath optional; filter for some of the tests): it builds first and answers each failed test "
+			+ "with its message and the place in source its stack leads to, so no output needs to be written to a file and searched.";
 		
 		static Dictionary<string, Role> Map(params (string Option, Role Role)[] entries)
 		{
@@ -253,9 +255,9 @@ static partial class HookCommand
 					if(stage is null)
 						continue;
 					
-					if(stage.Family is Family.Build or Family.Restore or Family.Clean) {
+					if(stage.Family is Family.Build or Family.Restore or Family.Clean or Family.Test) {
 						
-						Add(stage.Family switch { Family.Build => BuildHint, Family.Restore => RestoreHint, _ => CleanHint });
+						Add(stage.Family switch { Family.Build => BuildHint, Family.Restore => RestoreHint, Family.Test => TestHint, _ => CleanHint });
 						continue;
 					}
 					
@@ -871,7 +873,7 @@ static partial class HookCommand
 			if(name == "dotnet") {
 				
 				var verb   = at + 1 < tokens.Count ? tokens[at + 1].ToLowerInvariant() : "";
-				var family = verb switch { "build" => Family.Build, "restore" => Family.Restore, "clean" => Family.Clean, _ => Family.None };
+				var family = verb switch { "build" => Family.Build, "restore" => Family.Restore, "clean" => Family.Clean, "test" => Family.Test, _ => Family.None };
 				
 				return family == Family.None ? null : new Stage(Dotnet, name, "dotnet " + verb) { Family = family };
 			}

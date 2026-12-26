@@ -19,7 +19,7 @@ The directories and files outside the root widen what can be read, written and l
 
 Paths are normalized before the check, and a symbolic link or junction inside a trusted root is followed only when it leads to somewhere inside a trusted root.
 
-The boundary keeps an agent away from paths nobody opened; it is **no defence against a hostile repository**. Loading a solution runs its MSBuild evaluation and design-time targets, every compilation runs the source generators its projects reference (and any tool that reads semantics compiles), `roslyn_build_project`, `roslyn_restore_packages` and `roslyn_clean_solution` run `dotnet` on it, and `roslyn_get_diagnostics` with `includeAnalyzers` and the code fix and refactoring tools load the analyzer and provider assemblies the projects reference. All of that executes with your permissions. Only run RoslynMcp with agents you trust, on projects you trust.
+The boundary keeps an agent away from paths nobody opened; it is **no defence against a hostile repository**. Loading a solution runs its MSBuild evaluation and design-time targets, every compilation runs the source generators its projects reference (and any tool that reads semantics compiles), `roslyn_build_project`, `roslyn_restore_packages` and `roslyn_clean_solution` run `dotnet` on it, `roslyn_run_tests` builds it and runs its tests, and `roslyn_get_diagnostics` with `includeAnalyzers` and the code fix and refactoring tools load the analyzer and provider assemblies the projects reference. All of that executes with your permissions. Only run RoslynMcp with agents you trust, on projects you trust.
 
 ## Reporting a Vulnerability
 
