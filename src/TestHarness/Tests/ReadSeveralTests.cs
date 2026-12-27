@@ -32,6 +32,11 @@ static class ReadSeveralTests
 		fx.Write("Beta.cs", "namespace Several;\n\npublic class Beta\n{\n\tpublic int Caller(Alpha alpha) => alpha.One() + alpha.Two();\n\n\tpublic int Again(Alpha alpha) => alpha.Two();\n}\n");
 		fx.Write("Left.cs", "namespace Several;\n\npublic partial class Split\n{\n\tpublic int Left => 1;\n}\n");
 		fx.Write("Right.cs", "namespace Several;\n\npublic partial class Split\n{\n\tpublic int Right => 2;\n}\n");
+		
+		// Local functions (#672): Inner is one of its name, Twin is in two methods, and Shadow is
+		// both a method of the class and a local function in Outer.
+		fx.Write("Locals.cs", "namespace Several;\n\npublic class Locals\n{\n\tpublic int Outer()\n\t{\n\t\treturn Inner() + Twin() + Shadow();\n\n\t\tint Inner() => 7;\n\n\t\tint Twin() => 1;\n\n\t\tint Shadow() => 3;\n\t}\n\n\tpublic int Other()\n\t{\n\t\treturn Twin();\n\n\t\tint Twin() => 2;\n\t}\n\n\tpublic int Shadow() => 4;\n}\n");
+		
 		fx.Write("Big.cs", Filler("Big", 1500));
 		fx.Write("Wide.cs", Filler("Wide", 600));
 		fx.Write("Huge.cs", Filler("Huge", 2100));
@@ -314,6 +319,78 @@ static class ReadSeveralTests
 				var ok = blocks.Length == 2 && head?["symbols"] is null && Text(head, "symbol_kind") == "method" && blocks[1] == "\tpublic int One() => 1;\n";
 				
 				return ok ? (true, "PASS  (one header, one source)") : (false, $"FAIL  ({Show(blocks)})");
+			}),
+			
+			// ── #672: a local function by name ─────────────────────────────────────────────────────
+			// A local function is no member, so the symbol lookup does not know it and the answer was
+			// "not found". Inner is asked the three ways an agent writes it: with its type and method,
+			// with its type alone, and by its name. Each must answer the one line it is, say that it
+			// is a local function, and name the member it is in.
+			new("member body: a local function is found by Type.Method.Local, Type.Local and its name alone", async () =>
+			{
+				foreach(var asked in (string[]) ["Locals.Outer.Inner", "Locals.Inner", "Inner"]) {
+					
+					var blocks = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = asked });
+					var head   = Json(blocks, 0);
+					
+					if(blocks.Length != 2 || Text(head, "symbol_kind") != "local function" || Text(head, "within") != "Locals.Outer"
+						|| Text(head, "file") != "Locals.cs" || Number(head, "start_line") != 9 || blocks[1] != "\t\tint Inner() => 7;\n")
+						
+						return (false, $"FAIL  ({asked}: {Show(blocks)})");
+				}
+				
+				return (true, "PASS  (three spellings, one local function)");
+			}),
+			
+			// Twin is a local function of two methods. Nothing says which is meant, so neither is
+			// answered: both are listed with the name that picks each, and that name then answers.
+			new("member body: local functions of one name are candidates, and a candidate's name picks one", async () =>
+			{
+				var both  = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Twin" });
+				
+				string[] names = Json(both, 0)?["candidates"] is JsonArray listed ? [..listed.Select(candidate => Text(candidate, "qualifiedName")).Order()] : [];
+				
+				var one   = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Locals.Other.Twin" });
+				
+				var ok = both.Length == 1 && names is ["Locals.Other.Twin", "Locals.Outer.Twin"]
+					&& one.Length == 2 && one[1] == "\t\tint Twin() => 2;\n";
+				
+				return ok ? (true, "PASS  (2 candidates, then the one named)") : (false, $"FAIL  ({Show(both)} ⏎⏎ {Show(one)})");
+			}),
+			
+			// The fallback must never take a member's place: Shadow is a method of Locals and a
+			// local function in Outer, and the name with its type is the method. A name that is
+			// neither stays "not found", and says that local functions were looked for.
+			new("member body: a member wins over a local function of its name, and a name that is neither is not found", async () =>
+			{
+				var member  = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Locals.Shadow" });
+				var missing = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Locals.Outer.Nowhere" });
+				
+				var ok = member.Length == 2 && Text(Json(member, 0), "symbol_kind") == "method" && member[1] == "\tpublic int Shadow() => 4;\n"
+					&& missing.Length == 1 && Text(Json(missing, 0), "error").Contains("not found") && Text(Json(missing, 0), "hint").Contains("No local function");
+				
+				return ok ? (true, "PASS  (the method, and a plain not found)") : (false, $"FAIL  ({Show(member)} ⏎⏎ {Show(missing)})");
+			}),
+			
+			// ── #672: no source twice ──────────────────────────────────────────────────────────────
+			// A method asked together with its type was sent twice. In either order the type's source
+			// is sent once and the method has a header that says where its lines are, without source:
+			// four blocks, not five. Asked first, the method's source was already in the answer and
+			// must be taken back when the type follows.
+			new("member body: a member and its type in one list send the member's source once, in either order", async () =>
+			{
+				var after  = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Locals|Locals.Shadow" });
+				var before = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Locals.Shadow|Locals" });
+				
+				bool Counted(string[] blocks) => blocks.Length == 4 && Number(Json(blocks, 0), "symbols") == 2 && Number(Json(blocks, 0), "found") == 1 && Number(Json(blocks, 0), "shown_in_another") == 1;
+				
+				var ok = Counted(after) && Counted(before)
+					&& Text(Json(after, 1), "symbol_kind") == "namedtype" && after[2].Contains("public int Shadow() => 4;")
+					&& Text(Json(after, 3), "symbol_kind") == "method" && Text(Json(after, 3), "shown_in").EndsWith("Locals") && Number(Json(after, 3), "start_line") == 23
+					&& Text(Json(before, 1), "symbol_kind") == "method" && Text(Json(before, 1), "shown_in").EndsWith("Locals")
+					&& Text(Json(before, 2), "symbol_kind") == "namedtype" && before[3].Contains("public int Shadow() => 4;");
+				
+				return ok ? (true, "PASS  (4 blocks each way)") : (false, $"FAIL  ({Show(after)} ⏎⏎ {Show(before)})");
 			}),
 			
 			// The callers of two names and an unknown one. One is called on two lines (in Two and in
