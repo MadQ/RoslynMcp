@@ -3325,6 +3325,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath) => SymbolNotFoundError(symbolName, projectPath, typesOnly: false);
 
 	/// <summary>
+	///     Whether an answer is <see cref="SymbolNotFoundError(string, string)"/>: the one
+	///     failure after which a tool may look for the name by other means (#672), unlike a name that
+	///     several projects declare.
+	/// </summary>
+	protected static bool IsSymbolNotFound(ToolResult answer) => answer is ErrorResult { NoSuchSymbol: true };
+	
+	/// <summary>
 	///     <see cref="SymbolNotFoundError(string, string)"/> for a lookup that may be after a type alone
 	///     (<paramref name="typesOnly"/>): the names it offers are then types, since a member's name
 	///     sends a tool that takes a type nowhere.
@@ -3337,7 +3344,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			$"Symbol '{symbolName}' not found.",
 			WithLoadProblem((near is null ? "" : DidYouMeanHint) + SymbolNotFoundHint, projectPath)) {
 			
-			DidYouMean = near,
+			DidYouMean   = near,
+			NoSuchSymbol = true,
 		};
 	}
 	

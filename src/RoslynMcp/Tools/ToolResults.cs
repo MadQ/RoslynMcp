@@ -423,7 +423,9 @@ internal sealed record MemberBodiesResult(
 	[property: JsonPropertyName("symbols")]  int  Symbols,
 	[property: JsonPropertyName("found")]    int  Found,
 	[property: JsonPropertyName("failed")]   int  Failed,
-	[property: JsonPropertyName("not_read")] int? NotRead
+	[property: JsonPropertyName("not_read")] int? NotRead,
+	// The names whose source is inside another name's of the same answer (#672).
+	[property: JsonPropertyName("shown_in_another")] int? ShownInAnother
 ) : ToolResult;
 
 internal sealed record LineCountResult(
@@ -443,7 +445,30 @@ internal sealed record MemberBodySingleResult(
 	[property: JsonPropertyName("file")]        string File,
 	[property: JsonPropertyName("start_line")]  int    StartLine,
 	[property: JsonPropertyName("end_line")]    int    EndLine
-) : ToolResult;
+) : ToolResult
+{
+	/// <summary>For a local function, the member it is declared in (#672).</summary>
+	[JsonPropertyName("within")]
+	public string? Within { get; init; }
+	
+	/// <summary>
+	///     In an answer to several names, the name whose source holds this declaration (#672): no
+	///     source follows this header, since it would be sent twice.
+	/// </summary>
+	[JsonPropertyName("shown_in")]
+	public string? ShownIn { get; init; }
+}
+
+/// <summary>Several local functions have the name asked for (#672): each with the name that picks it and where it is.</summary>
+internal sealed record LocalFunctionCandidatesError(
+	[property: JsonPropertyName("candidates")] LocalFunctionCandidate[] Candidates
+) : ToolResult, IToolError;
+
+internal sealed record LocalFunctionCandidate(
+	[property: JsonPropertyName("qualifiedName")] string QualifiedName,
+	[property: JsonPropertyName("file")]          string File,
+	[property: JsonPropertyName("lines")]         string Lines
+);
 
 internal sealed record MemberBodyPartialResult(
 	[property: JsonPropertyName("symbol_name")] string SymbolName,
