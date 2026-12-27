@@ -46,10 +46,11 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 			return scope.Error(refError!);
 		
 		var names = SplitSymbolNames(symbolName);
+		var scan  = new LocalScan();
 		
 		if(names.Length <= 1) {
 			
-			var body = await BodyOfAsync(names is [var only] ? only : symbolName, containingType, projectPath, ct);
+			var body = await BodyOfAsync(names is [var only] ? only : symbolName, containingType, projectPath, scan, ct);
 			
 			if(body.Error is not null)
 				
@@ -73,20 +74,15 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		var shownIn = 0;
 		var shown   = new List<Shown>(names.Length);
 		
+		// The headers without source, each with the name it says its lines are in.
+		var pointers = new List<(int Index, MemberBodySingleResult Header, Shown Holder)>();
+		
 		string? caution = null;
 		
 		foreach(var name in names) {
 			
-			// Nothing more fits: the name is not looked up for a body that cannot be answered.
-			if(lines >= ReadFileTool.MaxLines) {
-				
-				notRead++;
-				parts.Add((new PlaceNotRead(null, name, null, null, null, ReadFileTool.NotReadNote(lines)), null));
-				
-				continue;
-			}
-			
-			var body = await BodyOfAsync(name, containingType, projectPath, ct);
+			// Looked up also when nothing more fits: a name inside one already shown costs no lines.
+			var body = await BodyOfAsync(name, containingType, projectPath, scan, ct);
 			
 			if(body.Error is not null) {
 				
@@ -110,6 +106,7 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 				
 				shownIn++;
 				caution ??= inner.Caution;
+				pointers.Add((parts.Count, inner with { Caution = null }, holder));
 				parts.Add((inner with { Caution = null, ShownIn = holder.Name }, null));
 				
 				continue;
@@ -129,24 +126,33 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 				continue;
 			}
 			
-			var shownAs = NameOf(body.Header!);
+			// Said once, on the answer's first line. A single declaration's header is followed by its
+			// source; a partial one's by a header and the source of each part.
+			var header  = body.Header! with { Caution = null };
+			var shownAs = NameOf(header);
+			var now     = new Shown(parts.Count, shownAs, header as MemberBodySingleResult, spans, body.Lines);
 			
 			foreach(var earlier in held) {
 				
-				earlier.Withdrawn    = true;
-				parts[earlier.Index] = (earlier.Single! with { ShownIn = shownAs }, null);
+				earlier.Withdrawn = true;
+				pointers.Add((earlier.Index, earlier.Single!, earlier));
 			}
+			
+			// Every header that named one of those, the name's own included, names this one: a
+			// header must not send the reader to a name that has no source either.
+			for(var at = 0; at < pointers.Count; at++)
+				if(pointers[at] is var (index, pointing, holding) && holding.Withdrawn) {
+					
+					parts[index] = (pointing with { ShownIn = shownAs }, null);
+					pointers[at] = (index, pointing, now);
+				}
 			
 			found   += 1 - held.Length;
 			shownIn += held.Length;
 			lines   += body.Lines - heldLines;
 			caution ??= body.Header!.Caution;
 			
-			// Said once, on the answer's first line. A single declaration's header is followed by its
-			// source; a partial one's by a header and the source of each part.
-			var header = body.Header! with { Caution = null };
-			
-			shown.Add(new(parts.Count, shownAs, header as MemberBodySingleResult, spans, body.Lines));
+			shown.Add(now);
 			
 			if(body.Parts is [(null, var source)])
 				parts.Add((header, source));
@@ -201,6 +207,14 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 	// A miss is usually a misspelled name, and must not cost a parse of every file that mentions a common word.
 	const int LocalScanLimitMs = 2000;
 	
+	/// <summary>What one call may still spend looking for local functions, over all of its names: twenty misspelled names are one limit, not twenty.</summary>
+	sealed class LocalScan
+	{
+		public long LeftMs = LocalScanLimitMs;
+	}
+	
+	const string StoppedNote = "The search for local functions was stopped at the call's limit of two seconds, so others of the name may exist.";
+	
 	const int MaxLocalCandidates = 30;
 	
 	/// <summary>
@@ -215,19 +229,41 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 	///         <paramref name="notFound"/> saying that local functions were looked for too.
 	///     </para>
 	/// </summary>
-	async Task<Body> LocalFunctionAsync(string symbolName, string? containingType, string projectPath, ErrorResult notFound, string? failure, CancellationToken ct)
+	async Task<Body> LocalFunctionAsync(string symbolName, string? containingType, string projectPath, bool wholeSolution, LocalScan scan, ErrorResult notFound, string? failure, CancellationToken ct)
 	{
-		var (local, stopped) = await LocalFunctionOrNoneAsync(symbolName, containingType, projectPath, ct);
+		var (local, stopped) = await LocalFunctionOrNoneAsync(symbolName, containingType, projectPath, wholeSolution, scan, ct);
 		
 		return local ?? Body.Failed(notFound with {
 			Hint = (notFound.Hint is null ? "" : notFound.Hint + " ") + (stopped
-				? "A local function of the name was looked for too, and that search was stopped after two seconds: if the name is one, read the member it is in."
+				? "A local function of the name was looked for too, and that search was stopped at the call's limit of two seconds: if the name is one, read the member it is in."
 				: "No local function has the name either."),
 		}, failure);
 	}
 	
-	/// <summary>The local function of the name, the candidates where several have it, or none; and whether the search was stopped at its limit.</summary>
-	async Task<(Body? Found, bool Stopped)> LocalFunctionOrNoneAsync(string symbolName, string? containingType, string projectPath, CancellationToken ct)
+	/// <summary>
+	///     The local function of the name, the candidates where several have it, or none; and whether
+	///     the search was stopped at its limit. In every project of the solution
+	///     <paramref name="projectPath"/> is in when <paramref name="wholeSolution"/>: the project a
+	///     lookup settled on for a name it did not find in source is whichever came first.
+	/// </summary>
+	async Task<(Body? Found, bool Stopped)> LocalFunctionOrNoneAsync(string symbolName, string? containingType, string projectPath, bool wholeSolution, LocalScan scan, CancellationToken ct)
+	{
+		if(scan.LeftMs <= 0)
+			
+			return (null, true);
+		
+		var clock = Stopwatch.StartNew();
+		
+		try {
+			return await ScanForLocalFunctionAsync(symbolName, containingType, projectPath, wholeSolution, scan.LeftMs, clock, ct);
+		}
+		finally {
+			scan.LeftMs -= clock.ElapsedMilliseconds;
+		}
+	}
+	
+	/// <summary>The search itself, which stops once <paramref name="clock"/> passes <paramref name="limitMs"/>.</summary>
+	async Task<(Body? Found, bool Stopped)> ScanForLocalFunctionAsync(string symbolName, string? containingType, string projectPath, bool wholeSolution, long limitMs, Stopwatch clock, CancellationToken ct)
 	{
 		var asked = EnclosingDeclaration.NameSegments(symbolName);
 		
@@ -242,10 +278,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		var name       = asked[^1];
 		var around     = asked[..^1];
-		var oneProject = solution.Projects.Any(IsAsked);
+		var oneProject = !wholeSolution && solution.Projects.Any(IsAsked);
 		var seen       = new HashSet<string>(SecurityBoundary.PathComparer);
-		var found      = new List<(LocalFunctionStatementSyntax Node, Microsoft.CodeAnalysis.Text.SourceText Text, string File, string? Within)>();
-		var clock      = Stopwatch.StartNew();
+		var found      = new List<(LocalFunctionStatementSyntax Node, string File, string? Within, string Full)>();
 		var stopped    = false;
 		
 		foreach(var project in solution.Projects) {
@@ -262,16 +297,26 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 				if(document.FilePath is not { } path || !seen.Add(path))
 					continue;
 				
-				if(clock.ElapsedMilliseconds > LocalScanLimitMs) {
+				ct.ThrowIfCancellationRequested();
+				
+				if(clock.ElapsedMilliseconds > limitMs) {
 					
 					stopped = true;
 					
 					break;
 				}
 				
-				var text = await document.GetTextAsync(ct);
+				// A tree that is already parsed is walked as it is. Any other is parsed only when its
+				// text holds the name, which costs a copy of the text and saves the parse.
+				if(!document.TryGetSyntaxRoot(out var root)) {
+					
+					if(!(await document.GetTextAsync(ct)).ToString().Contains(name, StringComparison.Ordinal))
+						continue;
+					
+					root = await document.GetSyntaxRootAsync(ct);
+				}
 				
-				if(!text.ToString().Contains(name, StringComparison.Ordinal) || await document.GetSyntaxRootAsync(ct) is not { } root)
+				if(root is null)
 					continue;
 				
 				foreach(var local in root.DescendantNodes().OfType<LocalFunctionStatementSyntax>()) {
@@ -291,7 +336,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 					
 					var within = string.Join(".", chain.Where(outer => !outer.Namespace).Select(outer => outer.Name).Reverse());
 					
-					found.Add((local, text, Path.GetRelativePath(rootPath, path), within.Length > 0 ? within : null));
+					var full   = string.Join(".", chain.Select(outer => outer.Name).Reverse().Append(name));
+					
+					found.Add((local, Path.GetRelativePath(rootPath, path), within.Length > 0 ? within : null, full));
 				}
 			}
 		}
@@ -309,20 +356,31 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		static string Qualified(string? within, string name) => within is null ? name : within + "." + name;
 		
-		if(found.Count > 1)
+		if(found.Count > 1) {
+			
+			// Two that only a namespace tells apart are named with it; asked for so, each is found alone.
+			var once  = new HashSet<string>();
+			var twice = new HashSet<string>();
+			
+			foreach(var one in found)
+				if(!once.Add(Qualified(one.Within, name)))
+					twice.Add(Qualified(one.Within, name));
 			
 			return (Body.Failed(new LocalFunctionCandidatesError([..found.Take(MaxLocalCandidates).Select(one => {
 				
 				var (from, to) = LinesOf(one.Node);
+				var plain      = Qualified(one.Within, name);
 				
-				return new LocalFunctionCandidate(Qualified(one.Within, name), one.File, $"{from + 1}-{to + 1}");
+				return new LocalFunctionCandidate(twice.Contains(plain) ? one.Full : plain, one.File, $"{from + 1}-{to + 1}");
 			})]) {
 				Error = $"'{symbolName}' is no member, and {found.Count} local functions have the name.",
-				Hint  = "Ask for one by its qualifiedName. Where two candidates share it, read the one meant with roslyn_read_file and its lines.",
+				Hint  = "Ask for one by its qualifiedName. Where two candidates share it, read the one meant with roslyn_read_file and its lines." + (stopped ? " " + StoppedNote : ""),
 			}, "several local functions"), stopped);
+		}
 		
-		var (node, source, file, member) = found[0];
-		var (start, end)                 = LinesOf(node);
+		var (node, file, member, _) = found[0];
+		var (start, end)            = LinesOf(node);
+		var source                  = await node.SyntaxTree.GetTextAsync(ct);
 		
 		// Whole lines, so the declaration keeps its indentation.
 		var lines = new string[end - start + 1];
@@ -332,7 +390,12 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		var header = new MemberBodySingleResult(Qualified(member, name), "local function", file, start + 1, end + 1) {
 			Within  = member,
-			Caution = AdhocCaution(projectPath),
+			// One was found before the limit: nothing says it is the only one.
+			Caution = (AdhocCaution(projectPath), stopped) switch {
+				(var adhoc, false)    => adhoc,
+				(null, true)          => StoppedNote,
+				(var adhoc, true)     => adhoc + " " + StoppedNote,
+			},
 		};
 		
 		return (new Body(header, [(null, string.Join("\n", lines))], lines.Length, null, null) {
@@ -343,8 +406,8 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 	
 	/// <summary>
 	///     The named declarations around a node, from the inside out: local functions, members,
-	///     types, and each part of a namespace's name. An operator, a conversion and top-level
-	///     statements have no name to ask by and are passed over.
+	///     types, a field whose initializer the node is in, and each part of a namespace's name. An
+	///     operator, a conversion and top-level statements have no name to ask by and are passed over.
 	/// </summary>
 	static List<(string Name, bool Namespace)> Around(SyntaxNode node)
 	{
@@ -370,21 +433,27 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 				case PropertyDeclarationSyntax property: chain.Add((property.Identifier.ValueText, false)); break;
 				case EventDeclarationSyntax raised:      chain.Add((raised.Identifier.ValueText, false)); break;
 				case IndexerDeclarationSyntax:           chain.Add(("this", false)); break;
+				
+				// A field's declarator, not a local's: the lambda of an initializer can hold a local function.
+				case VariableDeclaratorSyntax { Parent.Parent: BaseFieldDeclarationSyntax } field: chain.Add((field.Identifier.ValueText, false)); break;
 			}
 		
 		return chain;
 	}
 
 	/// <summary>The source of one symbol, for a call that names one and for each name of a list alike.</summary>
-	async Task<Body> BodyOfAsync(string symbolName, string? containingType, string? projectPath, CancellationToken ct)
+	async Task<Body> BodyOfAsync(string symbolName, string? containingType, string? projectPath, LocalScan scan, CancellationToken ct)
 	{
+		// Local functions are looked for in what the call named: one project only when it named one.
+		var wholeSolution = projectPath is null || !projectPath.AsSpan().Trim().EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+		
 		var (resolvedProject, projectError) = await ResolveSymbolProjectArgAsync(projectPath, symbolName, containingType, SymbolSought.Any, null, ct);
 		
 		if(projectError is not null)
 			
 			// Only for a name nothing declares: one that several projects declare is a symbol.
-			return projectError is ErrorResult missing && IsSymbolNotFound(missing, symbolName)
-				? await LocalFunctionAsync(symbolName, containingType, resolvedProject, missing, null, ct)
+			return projectError is ErrorResult missing && IsSymbolNotFound(missing)
+				? await LocalFunctionAsync(symbolName, containingType, resolvedProject, wholeSolution, scan, missing, null, ct)
 				: Body.Failed(projectError);
 		
 		projectPath = resolvedProject;
@@ -401,13 +470,13 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		if(symbol is null)
 			
-			return await LocalFunctionAsync(symbolName, containingType, projectPath, SymbolNotFoundError(symbolName, projectPath), "symbol not found", ct);
+			return await LocalFunctionAsync(symbolName, containingType, projectPath, wholeSolution, scan, SymbolNotFoundError(symbolName, projectPath), "symbol not found", ct);
 		
 		var syntaxRefs = symbol.DeclaringSyntaxReferences;
 		
 		// A name of a referenced assembly has no source to answer with, and a plain name is often
 		// one by chance (an enum member called Inner): a local function of the name is what was asked for.
-		if(syntaxRefs.Length == 0 && (await LocalFunctionOrNoneAsync(symbolName, containingType, projectPath, ct)).Found is { } inSource)
+		if(syntaxRefs.Length == 0 && (await LocalFunctionOrNoneAsync(symbolName, containingType, projectPath, wholeSolution, scan, ct)).Found is { } inSource)
 			
 			return inSource;
 		

@@ -37,6 +37,17 @@ static class ReadSeveralTests
 		// both a method of the class and a local function in Outer.
 		fx.Write("Locals.cs", "namespace Several;\n\npublic class Locals\n{\n\tpublic int Outer()\n\t{\n\t\treturn Inner() + Twin() + Shadow();\n\n\t\tint Inner() => 7;\n\n\t\tint Twin() => 1;\n\n\t\tint Shadow() => 3;\n\t}\n\n\tpublic int Other()\n\t{\n\t\treturn Twin();\n\n\t\tint Twin() => 2;\n\t}\n\n\tpublic int Shadow() => 4;\n}\n");
 		
+		// Two projects in one solution, for a local function that is in the second only (#672).
+		const string Plain = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n";
+		
+		var two = TestFixtures.NewAdhocDir("ReadSeveralTwo");
+		
+		two.Write("Two.slnx", "<Solution>\n  <Project Path=\"First/First.csproj\" />\n  <Project Path=\"Second/Second.csproj\" />\n</Solution>\n");
+		two.Write("First/First.csproj", Plain);
+		two.Write("First/Empty.cs", "namespace First;\n\npublic class Empty { }\n");
+		two.Write("Second/Second.csproj", Plain);
+		two.Write("Second/Uses.cs", "namespace Second;\n\npublic class Uses\n{\n\tpublic int Go()\n\t{\n\t\treturn Relative();\n\n\t\tint Relative() => 5;\n\t}\n}\n");
+		
 		fx.Write("Big.cs", Filler("Big", 1500));
 		fx.Write("Wide.cs", Filler("Wide", 600));
 		fx.Write("Huge.cs", Filler("Huge", 2100));
@@ -326,11 +337,14 @@ static class ReadSeveralTests
 			// "not found". Inner is asked the three ways an agent writes it: with its type and method,
 			// with its type alone, and by its name. Each must answer the one line it is, say that it
 			// is a local function, and name the member it is in.
-			new("member body: a local function is found by Type.Method.Local, Type.Local and its name alone", async () =>
+			new("member body: a local function is found by Type.Method.Local, Method.Local, Type.Local, its name alone and with containingType", async () =>
 			{
-				foreach(var asked in (string[]) ["Locals.Outer.Inner", "Locals.Inner", "Inner"]) {
+				foreach(var asked in (string[]) ["Locals.Outer.Inner", "Outer.Inner", "Locals.Inner", "Inner", "Locals:Inner"]) {
 					
-					var blocks = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = asked });
+					// The last is the name with containingType, which narrows as a type before the name does.
+					var blocks = asked.Split(':') is [var type, var local]
+						? await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = local, containingType = type })
+						: await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = asked });
 					var head   = Json(blocks, 0);
 					
 					if(blocks.Length != 2 || Text(head, "symbol_kind") != "local function" || Text(head, "within") != "Locals.Outer"
@@ -339,7 +353,7 @@ static class ReadSeveralTests
 						return (false, $"FAIL  ({asked}: {Show(blocks)})");
 				}
 				
-				return (true, "PASS  (three spellings, one local function)");
+				return (true, "PASS  (five spellings, one local function)");
 			}),
 			
 			// Twin is a local function of two methods. Nothing says which is meant, so neither is
@@ -393,6 +407,38 @@ static class ReadSeveralTests
 				return ok ? (true, "PASS  (4 blocks each way)") : (false, $"FAIL  ({Show(after)} ⏎⏎ {Show(before)})");
 			}),
 			
+			// Three names nested in each other, innermost first: the local function, its method, their
+			// type. Each later name takes the earlier one's source back, so only the type's is sent.
+			// A header must then name the type, which has the lines, and not the method, whose own
+			// source was taken back too: a reader sent to it would find a header again.
+			new("member body: nested names send one source, and every header names the name that has it", async () =>
+			{
+				var blocks = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Inner|Locals.Outer|Locals" });
+				var head   = Json(blocks, 0);
+				
+				var ok = blocks.Length == 5 && Number(head, "found") == 1 && Number(head, "shown_in_another") == 2
+					&& Text(Json(blocks, 1), "symbol_kind") == "local function" && Text(Json(blocks, 1), "shown_in").EndsWith("Locals")
+					&& Text(Json(blocks, 2), "symbol_kind") == "method" && Text(Json(blocks, 2), "shown_in").EndsWith("Locals")
+					&& Text(Json(blocks, 3), "symbol_kind") == "namedtype" && blocks[4].Contains("int Inner() => 7;");
+				
+				return ok ? (true, "PASS  (two headers, one source)") : (false, $"FAIL  ({Show(blocks)})");
+			}),
+			
+			// Relative is a member of System.UriKind, which every project references, and a local
+			// function in the second project of a solution whose first project has none. The lookup
+			// settles on a project for the framework's member, and it is whichever sees it first: the
+			// search for a local function must cover what the call named, the solution, or the
+			// answer depends on the order of the projects and is \"defined in metadata\".
+			new("member body: a local function named like a framework member is found in any project of the solution", async () =>
+			{
+				var blocks = await Blocks("roslyn_get_member_body", new { projectPath = two.PathOf("Two.slnx"), symbolName = "Relative" });
+				var head   = Json(blocks, 0);
+				
+				var ok = blocks.Length == 2 && Text(head, "symbol_kind") == "local function" && Text(head, "within") == "Uses.Go" && blocks[1] == "\t\tint Relative() => 5;\n";
+				
+				return ok ? (true, "PASS  (found in the second project)") : (false, $"FAIL  ({Show(blocks)})");
+			}),
+			
 			// The callers of two names and an unknown one. One is called on two lines (in Two and in
 			// Caller), Two on two (in Caller and in Again): each name has its own count and its own
 			// lines, where a text search for 'One|Two' gives lines without saying whose they are.
@@ -438,6 +484,7 @@ static class ReadSeveralTests
 		return new TestGroup($"Read Several Places ({tests.Count} tests)", tests, Teardown: () => {
 			
 			fx.Dispose();
+			two.Dispose();
 			
 			return Task.CompletedTask;
 		});

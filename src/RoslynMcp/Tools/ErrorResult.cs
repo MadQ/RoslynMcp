@@ -87,6 +87,14 @@ internal record ErrorResult : ToolResult, IToolError
 	[JsonPropertyOrder(-8)]
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string[]? DidYouMean { get; init; }
+	
+	/// <summary>
+	///     The answer says that no symbol has the name asked for (#672): what lets a tool look for the
+	///     name by other means, where a name several projects declare, or a workspace that did not
+	///     load, must not. Not part of the answer.
+	/// </summary>
+	[JsonIgnore]
+	public bool NoSuchSymbol { get; init; }
 }
 
 /// <summary>

@@ -3325,13 +3325,11 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	protected ErrorResult SymbolNotFoundError(string symbolName, string projectPath) => SymbolNotFoundError(symbolName, projectPath, typesOnly: false);
 
 	/// <summary>
-	///     Whether an answer is <see cref="SymbolNotFoundError(string, string)"/> for that name: the one
+	///     Whether an answer is <see cref="SymbolNotFoundError(string, string)"/>: the one
 	///     failure after which a tool may look for the name by other means (#672), unlike a name that
 	///     several projects declare.
 	/// </summary>
-	protected static bool IsSymbolNotFound(ToolResult answer, string symbolName) => answer is ErrorResult { Error: var message } && message == NotFoundMessage(symbolName);
-	
-	static string NotFoundMessage(string symbolName) => $"Symbol '{symbolName}' not found.";
+	protected static bool IsSymbolNotFound(ToolResult answer) => answer is ErrorResult { NoSuchSymbol: true };
 	
 	/// <summary>
 	///     <see cref="SymbolNotFoundError(string, string)"/> for a lookup that may be after a type alone
@@ -3343,10 +3341,11 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		var near = NearMatchesIn(projectPath, symbolName, typesOnly);
 		
 		return new(
-			NotFoundMessage(symbolName),
+			$"Symbol '{symbolName}' not found.",
 			WithLoadProblem((near is null ? "" : DidYouMeanHint) + SymbolNotFoundHint, projectPath)) {
 			
-			DidYouMean = near,
+			DidYouMean   = near,
+			NoSuchSymbol = true,
 		};
 	}
 	
