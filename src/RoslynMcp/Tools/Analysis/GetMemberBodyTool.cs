@@ -58,7 +58,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 			
 			scope.Record(body.Note);
 			
-			return scope.Outcome($"{body.Lines} line(s)", body.Header!, body.Parts!);
+			var single = body.Stopped ? body.Header! with { Caution = Joined(body.Header!.Caution, StoppedNote) } : body.Header!;
+			
+			return scope.Outcome($"{body.Lines} line(s)", single, body.Parts!);
 		}
 		
 		if(names.Length > ReadFileTool.MaxPlaces)
@@ -73,6 +75,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		var lines   = 0;
 		var shownIn = 0;
 		var shown   = new List<Shown>(names.Length);
+		
+		// The names whose local function was found by a search that was stopped.
+		var stopped = new List<string>();
 		
 		// The headers without source, each with the name it says its lines are in.
 		var pointers = new List<(int Index, MemberBodySingleResult Header, Shown Holder)>();
@@ -96,6 +101,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 			}
 			
 			scope.Record(body.Note);
+			
+			if(body.Stopped)
+				stopped.Add(name);
 			
 			var spans = body.Spans ?? [];
 			
@@ -168,7 +176,7 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		var answer = new MemberBodiesResult(names.Length, found, failed, notRead > 0 ? notRead : null, shownIn > 0 ? shownIn : null) {
 			Hint    = ReadFileTool.NotReadHint(notRead),
-			Caution = caution,
+			Caution = stopped.Count > 0 ? Joined(caution, $"{StoppedNote} That is for: {string.Join(", ", stopped)}.") : caution,
 		};
 		
 		return found > 0
@@ -184,6 +192,13 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		/// <summary>For the log: how the name was found, where that was not the ordinary lookup.</summary>
 		public string? Note { get; init; }
+		
+		/// <summary>
+		///     The local function answered was found before the search was stopped at its limit:
+		///     nothing says it is the only one of its name. Kept apart from the header's caution,
+		///     which a list says once for all names and so would lose it or leave open whose it is.
+		/// </summary>
+		public bool Stopped { get; init; }
 		
 		public static Body Failed(ToolResult error, string? failure = null) => new(null, null, 0, error, failure);
 	}
@@ -212,6 +227,8 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 	{
 		public long LeftMs = LocalScanLimitMs;
 	}
+	
+	static string Joined(string? first, string second) => first is null ? second : first + " " + second;
 	
 	const string StoppedNote = "The search for local functions was stopped at the call's limit of two seconds, so others of the name may exist.";
 	
@@ -254,11 +271,22 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		var clock = Stopwatch.StartNew();
 		
+		// Only a search that found nothing is paid for: the limit is there for misspelled names,
+		// and three local functions asked in one call must not use it up for the third.
+		var charged = true;
+		
 		try {
-			return await ScanForLocalFunctionAsync(symbolName, containingType, projectPath, wholeSolution, scan.LeftMs, clock, ct);
+			
+			var result = await ScanForLocalFunctionAsync(symbolName, containingType, projectPath, wholeSolution, scan.LeftMs, clock, ct);
+			
+			charged = result.Found is null;
+			
+			return result;
 		}
 		finally {
-			scan.LeftMs -= clock.ElapsedMilliseconds;
+			
+			if(charged)
+				scan.LeftMs -= clock.ElapsedMilliseconds;
 		}
 	}
 	
@@ -306,17 +334,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 					break;
 				}
 				
-				// A tree that is already parsed is walked as it is. Any other is parsed only when its
-				// text holds the name, which costs a copy of the text and saves the parse.
-				if(!document.TryGetSyntaxRoot(out var root)) {
-					
-					if(!(await document.GetTextAsync(ct)).ToString().Contains(name, StringComparison.Ordinal))
-						continue;
-					
-					root = await document.GetSyntaxRootAsync(ct);
-				}
-				
-				if(root is null)
+				// The text first, also for a tree that is already parsed: a copy of it costs less
+				// than a walk of every node of a file that does not hold the name.
+				if(!(await document.GetTextAsync(ct)).ToString().Contains(name, StringComparison.Ordinal) || await document.GetSyntaxRootAsync(ct) is not { } root)
 					continue;
 				
 				foreach(var local in root.DescendantNodes().OfType<LocalFunctionStatementSyntax>()) {
@@ -390,17 +410,13 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		var header = new MemberBodySingleResult(Qualified(member, name), "local function", file, start + 1, end + 1) {
 			Within  = member,
-			// One was found before the limit: nothing says it is the only one.
-			Caution = (AdhocCaution(projectPath), stopped) switch {
-				(var adhoc, false)    => adhoc,
-				(null, true)          => StoppedNote,
-				(var adhoc, true)     => adhoc + " " + StoppedNote,
-			},
+			Caution = AdhocCaution(projectPath),
 		};
 		
 		return (new Body(header, [(null, string.Join("\n", lines))], lines.Length, null, null) {
-			Spans = [(file, start + 1, end + 1)],
-			Note  = "local function",
+			Spans   = [(file, start + 1, end + 1)],
+			Note    = "local function",
+			Stopped = stopped,
 		}, stopped);
 	}
 	
@@ -476,9 +492,18 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 		
 		// A name of a referenced assembly has no source to answer with, and a plain name is often
 		// one by chance (an enum member called Inner): a local function of the name is what was asked for.
-		if(syntaxRefs.Length == 0 && (await LocalFunctionOrNoneAsync(symbolName, containingType, projectPath, wholeSolution, scan, ct)).Found is { } inSource)
+		var unsearched = false;
+		
+		if(syntaxRefs.Length == 0) {
 			
-			return inSource;
+			var (inSource, cut) = await LocalFunctionOrNoneAsync(symbolName, containingType, projectPath, wholeSolution, scan, ct);
+			
+			if(inSource is { } local)
+				
+				return local;
+			
+			unsearched = cut;
+		}
 		
 		if(syntaxRefs.Length == 0)
 			
@@ -487,7 +512,9 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 				symbol.Kind.ToString().ToLowerInvariant(),
 				"metadata")
 			{
-				Error = "This symbol is defined in metadata (compiled assembly), not source code."
+				Error = "This symbol is defined in metadata (compiled assembly), not source code.",
+				// Otherwise the answer reads as if no local function had the name.
+				Hint  = unsearched ? "A local function of the name was looked for too, and that search was stopped at the call's limit of two seconds: if the name is one, read the member it is in." : null,
 			});
 		
 		var single     = syntaxRefs.Length == 1;
