@@ -85,10 +85,12 @@ static partial class WatchPlanTests
 			}
 		}
 		
-		// The types not known after fifteen seconds, which is many times the debounce.
+		// The types not known after a minute. An AdhocWorkspace takes new files in one by one, and a list
+		// asked for meanwhile has only the first of them: some hundreds take seconds, far more than the
+		// debounce. A test that passes does not wait longer than it takes.
 		async Task<string[]> MissingAsync(FixtureProject fx, params string[] names)
 		{
-			var deadline = DateTime.UtcNow.AddSeconds(15);
+			var deadline = DateTime.UtcNow.AddSeconds(60);
 			
 			while(true) {
 				
@@ -157,11 +159,11 @@ static partial class WatchPlanTests
 				: (true, "PASS")
 		;
 		
-		// Files are written one right after the other from before the install until after the split, which
-		// is what makes the swap of the watchers visible: it takes a moment (see src/lib/wide), and a file that
-		// falls between the old ones and the new ones is known only if the scan after the swap finds it. Then one file in a directory the plan knew and
-		// one in a new directory, for the new watchers alone. The source file inside node_modules must
-		// not become known, before or after.
+		// Files are written every few milliseconds from before the install until after the split, which is
+		// what makes the swap of the watchers visible: it takes a moment (see src/lib/wide), and a file
+		// that falls between the old ones and the new ones is known only if the scan after the swap finds
+		// it. Then one file in a directory the plan knew and one in a new directory, for the new watchers
+		// alone. The source file inside node_modules must not become known, before or after.
 		Task<(bool pass, string msg)> RunMade() => Checked(async () =>
 		{
 			if(await LoadAsync(made) is { } notLoaded)
@@ -181,7 +183,7 @@ static partial class WatchPlanTests
 					made.Write($"src/app/{name}.cs", $"class {name} {{ }}\n");
 					written.Add(name);
 					
-					await Task.Delay(1);
+					await Task.Delay(5);
 				}
 			});
 			
