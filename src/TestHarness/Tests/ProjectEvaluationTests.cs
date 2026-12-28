@@ -12,17 +12,39 @@ using System.Text.Json.Nodes;
 ///         condition on the configuration), and one set in an imported file from another property,
 ///         whose text therefore says nothing about its value.
 ///     </para>
+///     <para>
+///         Items are evaluated by the same run (#538): the fixture declares an item kind of its own
+///         with metadata, one item of it under a condition on the configuration, one that only a
+///         target adds, and items and a property that read an environment variable of the server,
+///         in metadata, as the whole Include (which MSBuild splits at ';') and under a property that
+///         a file sets only where the variable is empty. A second
+///         fixture pins its packages centrally, where an evaluated reference has no version.
+///     </para>
 /// </summary>
 static class ProjectEvaluationTests
 {
 	internal static async Task<TestGroup> BuildAsync(TestContext ctx, string logDir, string logGlob)
 	{
-		var fx = TestFixtures.NewMsBuildProject("Evaluated", extraProjectXml: """
+		// More items of one kind than an answer lists.
+		var many = string.Join(';', Enumerable.Range(1, 105).Select(number => $"m{number}"));
+		
+		var fx = TestFixtures.NewMsBuildProject("Evaluated", extraProjectXml: $"""
 			<PropertyGroup><Flavor>plain</Flavor></PropertyGroup>
 			<PropertyGroup Condition="'$(Configuration)' == 'Release'"><Flavor>fast</Flavor></PropertyGroup>
 			<Import Project="extra.props" />
 			<Choose><When Condition="'$(Flavor)' != ''"><PropertyGroup><Chosen>yes</Chosen></PropertyGroup></When></Choose>
-			<Target Name="NeverRun"><PropertyGroup><Chosen>in-target</Chosen></PropertyGroup></Target>
+			<Target Name="NeverRun"><PropertyGroup><Chosen>in-target</Chosen></PropertyGroup><ItemGroup><Probe538 Include="from-target" /></ItemGroup></Target>
+			<ItemGroup>
+			  <Probe538 Include="one;two" Kind="plain" />
+			  <Probe538 Include="fast-only" Condition="'$(Configuration)' == 'Release'" />
+			  <Leaky538 Include="leak" Held="x$(PATH)" Open="said" />
+			  <Leaky538 Include="$(PATH)" />
+			  <Many538 Include="{many}" />
+			</ItemGroup>
+			<PropertyGroup>
+			  <PATH Condition="'$(PATH)' == ''">none</PATH>
+			  <Indirect538>y$(PATH)</Indirect538>
+			</PropertyGroup>
 			""");
 		
 		fx.Write("Probe.cs", "class Probe { }\n");
@@ -34,6 +56,45 @@ static class ProjectEvaluationTests
 		
 		broken.Write("Probe.cs", "class Probe { }\n");
 		
+		// Packages pinned centrally: one reference takes the pin, one overrides it. The packages
+		// do not exist and nothing restores them: an evaluation reads the files alone.
+		var central = TestFixtures.NewMsBuildProject("EvaluatedCentral", extraProjectXml: """
+			<ItemGroup>
+			  <PackageReference Include="Fixture538.Pinned" PrivateAssets="all" />
+			  <PackageReference Include="Fixture538.Overridden" VersionOverride="9.9.9" />
+			</ItemGroup>
+			""");
+		
+		central.Write("Probe.cs", "class Probe { }\n");
+		central.Write("Directory.Packages.props", "<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n  <ItemGroup>\n    <PackageVersion Include=\"Fixture538.Pinned\" Version=\"1.2.3\" />\n    <PackageVersion Include=\"Fixture538.Overridden\" Version=\"4.5.6\" />\n  </ItemGroup>\n</Project>\n");
+		
+		// A variable of the server read and then cut by a property function a step away: what
+		// comes of it is not the variable's value, so it cannot be found by that value. The version
+		// is computed from the variable too (its length, so that it stays a version the project
+		// loads with), which a call that asks for nothing else must not give.
+		var computed = TestFixtures.NewMsBuildProject("EvaluatedComputed", extraProjectXml: """
+			<PropertyGroup>
+			  <Step538>$(PATH)</Step538>
+			  <Cut538>$(Step538.Substring(1))</Cut538>
+			  <Plain538>literal</Plain538>
+			  <Version>1.0.$(PATH.Length)</Version>
+			</PropertyGroup>
+			<ItemGroup><Cut538Item Include="x" Value="$(Cut538)" /></ItemGroup>
+			""");
+		
+		computed.Write("Probe.cs", "class Probe { }\n");
+		
+		// The same a character at a time, by an indexer and nothing else that computes: each value
+		// is one character of the variable, which no comparison with its value finds.
+		var indexed = TestFixtures.NewMsBuildProject("EvaluatedIndexed", extraProjectXml: """
+			<PropertyGroup>
+			  <Step538>$(PATH)</Step538>
+			  <First538>$(Step538[0])</First538>
+			</PropertyGroup>
+			""");
+		
+		indexed.Write("Probe.cs", "class Probe { }\n");
+		
 		var adhoc = TestFixtures.NewAdhocDir("EvaluatedAdhoc");
 		
 		File.WriteAllText(Path.Combine(adhoc.Dir, "Loose.cs"), "class Loose { }\n");
@@ -44,6 +105,12 @@ static class ProjectEvaluationTests
 		
 		static JsonNode? Property(JsonNode? answer, string name) =>
 			(answer?["properties"] as JsonArray)?.FirstOrDefault(property => property?["name"]?.GetValue<string>() == name);
+		
+		static JsonNode? Kind(JsonNode? answer, string type) =>
+			(answer?["evaluated_items"] as JsonArray)?.FirstOrDefault(kind => kind?["item_type"]?.GetValue<string>() == type);
+		
+		static JsonNode? Item(JsonNode? kind, string include) =>
+			(kind?["items"] as JsonArray)?.FirstOrDefault(item => item?["include"]?.GetValue<string>() == include);
 		
 		static (bool, string) Verdict(bool pass, JsonNode? answer) => pass ? (true, "PASS") : (false, $"FAIL  ({answer?.ToJsonString() ?? "null"})");
 		
@@ -151,6 +218,183 @@ static class ProjectEvaluationTests
 					&& info?["evaluated_for"]?["target_framework"]?.GetValue<string>() == "net10.0", info);
 			}),
 			
+			// Items as a build starts with them (#538). The fixture's own kind has the two items of one
+			// Include with the metadata written on it, and names the project file as their place; the
+			// item under a Release condition and the one a target adds are not there. Probe.cs is a
+			// Compile item no file declares: the SDK's glob makes it, so its place is a file outside
+			// the workspace, named and not given as a path. The path parts MSBuild derives for every
+			// item (FullPath, Filename) are not metadata of the answer. A kind nobody declares is there
+			// with none, and properties asked in the same call are answered beside the items.
+			new("project evaluation: items come evaluated, with their own metadata and the file that declared them", async () =>
+			{
+				var info    = await Info(new { projectPath = fx.Csproj, properties = new[] { "Flavor" }, evaluatedItems = new[] { "Probe538", "Compile:Probe.*", "NoSuchItem_538" } });
+				var probe   = Kind(info, "Probe538");
+				var compile = Kind(info, "Compile");
+				var none    = Kind(info, "NoSuchItem_538");
+				var one     = Item(probe, "one");
+				var source  = Item(compile, "Probe.cs");
+				
+				return Verdict(probe?["total"]?.GetValue<int>() == 2
+					&& one?["metadata"]?["Kind"]?.GetValue<string>() == "plain"
+					&& one["metadata"] is JsonObject { Count: 1 }
+					&& one["defined_in"]?.GetValue<string>() == Path.GetFileName(fx.Csproj)
+					&& Item(probe, "two") is not null
+					&& compile?["total"]?.GetValue<int>() == 1
+					&& source?["metadata"] is null
+					&& source?["defined_in"]?.GetValue<string>() is { } sdk && sdk.EndsWith("(outside the workspace)", StringComparison.Ordinal) && !Path.IsPathRooted(sdk)
+					&& none?["total"]?.GetValue<int>() == 0 && none["items"] is JsonArray { Count: 0 }
+					&& Property(info, "Flavor")?["value"]?.GetValue<string>() == "plain", info);
+			}),
+			
+			// An item can depend on the configuration as a property can: asked for Release, the
+			// conditional item is there. Two entries of one kind are one kind, with the items of either
+			// pattern. What reaches MSBuild's command line is a name: an item type that is none is
+			// refused before anything runs, and a solution is refused as it is for a property.
+			new("project evaluation: items are evaluated for a configuration, and an item type that is none is refused", async () =>
+			{
+				var release  = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Probe538:fast-*", "probe538:t?o" }, configuration = "Release" });
+				var bad      = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Probe538;Compile" } });
+				var both     = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Probe538" }, items = new[] { "Probe538" } });
+				var probe    = Kind(release, "Probe538");
+				
+				return Verdict(release?["evaluated_items"] is JsonArray { Count: 1 }
+					&& probe?["total"]?.GetValue<int>() == 2
+					&& Item(probe, "fast-only") is not null && Item(probe, "two") is not null
+					&& release["evaluated_for"]?["configuration"]?.GetValue<string>() == "Release"
+					&& bad?["error"]?.GetValue<string>().Contains("not an MSBuild item type", StringComparison.Ordinal) == true
+					&& both?["error"]?.GetValue<string>().Contains("answered alone", StringComparison.Ordinal) == true, new JsonArray(release?.DeepClone(), bad?.DeepClone(), both?.DeepClone()));
+			}),
+			
+			// An item has no name to compare with the environment, so the rule goes by what the files
+			// read: the fixture puts $(PATH) into a metadata value, which no file sets, and that value
+			// is not given, while the metadata beside it is. Nothing of the variable is in the answer.
+			new("project evaluation: an item's value that holds an environment variable the files read is withheld", async () =>
+			{
+				if(Environment.GetEnvironmentVariable("PATH") is not { Length: > 20 } path)
+					
+					return Skip.SetupUnavailable("this process has no PATH to look for in the answer");
+				
+				// The same variable as a whole Include: MSBuild splits a list at ';' into one item a
+				// part, none of which holds the whole value, so each part is looked for as well. The
+				// file's own <PATH> element, set only where the variable is empty, exempts nothing:
+				// the environment's value is what was read. And a property that reads the variable is
+				// the variable under another name.
+				var info   = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538" }, properties = new[] { "Indirect538" } });
+				var leaky  = Kind(info, "Leaky538");
+				var leak   = Item(leaky, "leak");
+				var others = (leaky?["items"] as JsonArray ?? []).Where(item => item?["include"]?.GetValue<string>() != "leak").ToArray();
+				var json   = info?.ToJsonString() ?? "";
+				
+				static string InJson(string text) => System.Text.Json.JsonSerializer.Serialize(text)[1..^1];
+				
+				var said = json.Contains(InJson(path), StringComparison.Ordinal)
+					|| path.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(part => part.Length >= 6 && json.Contains(InJson(part), StringComparison.Ordinal));
+				
+				return Verdict(leak?["metadata"]?["Held"]?.GetValue<string>() == ""
+					&& leak["metadata"]?["Open"]?.GetValue<string>() == "said"
+					&& leak["withheld"]?.GetValue<string>().Contains("environment variable", StringComparison.Ordinal) == true
+					&& others.Length > 0
+					&& others.All(item => item?["include"]?.GetValue<string>() == "" && item["withheld"] is not null)
+					&& Property(info, "Indirect538")?["value"]?.GetValue<string>() == ""
+					&& Property(info, "Indirect538")?["withheld"]?.GetValue<string>().Contains("project files read", StringComparison.Ordinal) == true
+					&& !said, info);
+			}),
+			
+			// Whether a pattern matched an include would say what the include holds, a character a
+			// call: a pattern is not matched against a withheld include at all. Such items are left
+			// out and not counted, whatever the pattern, and the answer says how many.
+			new("project evaluation: a pattern is not matched against a withheld include", async () =>
+			{
+				var every = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538:*" } });
+				var none  = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538:zzz-no-such-*" } });
+				
+				return Verdict(Kind(every, "Leaky538")?["total"]?.GetValue<int>() == 1
+					&& Item(Kind(every, "Leaky538"), "leak") is not null
+					&& every?["_caution"]?.GetValue<string>().Contains("left out and not counted", StringComparison.Ordinal) == true
+					&& Kind(none, "Leaky538")?["total"]?.GetValue<int>() == 0
+					&& none?["_caution"]?.GetValue<string>() == every["_caution"]?.GetValue<string>(), new JsonArray(every?.DeepClone(), none?.DeepClone()));
+			}),
+			
+			// Where the files read a variable and also compute values, which value came of the
+			// variable is not in the text: every value an element computes is withheld, and every
+			// value of an item the project's own files declare, while a property written as a literal
+			// is given. The version is computed from the variable, and is withheld in a call that
+			// asks for nothing else: the files are read for it too.
+			new("project evaluation: a value computed from an environment variable is withheld, and so is such a version", async () =>
+			{
+				if(Environment.GetEnvironmentVariable("PATH") is not { Length: > 20 } path)
+					
+					return Skip.SetupUnavailable("this process has no PATH to look for in the answer");
+				
+				var plain = await Info(new { projectPath = computed.Csproj });
+				var info  = await Info(new { projectPath = computed.Csproj, properties = new[] { "Cut538", "Plain538" }, evaluatedItems = new[] { "Cut538Item" } });
+				
+				if(plain?["error"] is not null)
+					
+					return Skip.SetupUnavailable($"the workspace does not load a project whose version is no version: {plain.ToJsonString()}");
+				
+				var item = (Kind(info, "Cut538Item")?["items"] as JsonArray)?.FirstOrDefault();
+				var cut  = System.Text.Json.JsonSerializer.Serialize(path[1..])[1..^1];
+				
+				return Verdict(plain?["version"] is null
+					&& plain?["_caution"]?.GetValue<string>().Contains("version is absent", StringComparison.Ordinal) == true
+					&& plain.ToJsonString().Contains(cut, StringComparison.Ordinal) == false
+					&& Property(info, "Cut538")?["value"]?.GetValue<string>() == ""
+					&& Property(info, "Cut538")?["withheld"] is not null
+					&& Property(info, "Plain538")?["value"]?.GetValue<string>() == "literal"
+					&& item?["metadata"]?["Value"]?.GetValue<string>() == ""
+					&& item["withheld"] is not null
+					&& info?.ToJsonString().Contains(cut, StringComparison.Ordinal) == false, new JsonArray(plain?.DeepClone(), info?.DeepClone()));
+			}),
+			
+			// An indexer on a property is a function too: $(Step[0]), $(Step[1]), … would read a
+			// variable out a character a property. The fixture computes in no other way, so the
+			// property is withheld only if the indexer counts as computing.
+			new("project evaluation: a character of an environment variable, by an indexer, is withheld", async () =>
+			{
+				if(Environment.GetEnvironmentVariable("PATH") is not { Length: > 20 })
+					
+					return Skip.SetupUnavailable("this process has no PATH for the fixture to read");
+				
+				var info = await Info(new { projectPath = indexed.Csproj, properties = new[] { "First538" } });
+				
+				return Verdict(Property(info, "First538")?["value"]?.GetValue<string>() == ""
+					&& Property(info, "First538")?["withheld"] is not null, info);
+			}),
+			
+			// A kind can have thousands of items (Compile): the first hundred are listed, the total
+			// counts all, and the answer says how to narrow.
+			new("project evaluation: the items of a kind are capped, with the total", async () =>
+			{
+				var info = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Many538" } });
+				var kind = Kind(info, "Many538");
+				
+				return Verdict(kind?["total"]?.GetValue<int>() == 105
+					&& kind["items"] is JsonArray { Count: 100 }
+					&& info?["_caution"]?.GetValue<string>().Contains("the first 100 of 105", StringComparison.Ordinal) == true, info?["_caution"]);
+			}),
+			
+			// Under central package management NuGet gives a reference its version at restore, so the
+			// evaluated item has none: the answer names the pin and the file it is in. A reference that
+			// overrides its pin says so in its own metadata and is given no pin beside it.
+			new("project evaluation: a centrally pinned package reference comes with its pin", async () =>
+			{
+				var info       = await Info(new { projectPath = central.Csproj, evaluatedItems = new[] { "PackageReference:Fixture538.*" } });
+				var packages   = Kind(info, "PackageReference");
+				var pinned     = Item(packages, "Fixture538.Pinned");
+				var overridden = Item(packages, "Fixture538.Overridden");
+				
+				return Verdict(packages?["total"]?.GetValue<int>() == 2
+					&& pinned?["central_version"]?.GetValue<string>() == "1.2.3"
+					&& pinned["central_version_in"]?.GetValue<string>() == "Directory.Packages.props"
+					&& pinned["metadata"]?["PrivateAssets"]?.GetValue<string>() == "all"
+					&& pinned["metadata"]?["Version"] is null
+					&& overridden?["metadata"]?["VersionOverride"]?.GetValue<string>() == "9.9.9"
+					&& overridden["central_version"] is null
+					// Asked for behind the caller's back to tell the pins: not the caller's to be answered.
+					&& info?["properties"] is null && info?["evaluated_items"] is JsonArray { Count: 1 }, info);
+			}),
+			
 			// A second call that asks for nothing is answered from the version kept, with the same
 			// answer; and a project MSBuild cannot evaluate says why, with what the file writes.
 			new("project evaluation: the version is kept between calls, and a failed evaluation says why", async () =>
@@ -203,6 +447,9 @@ static class ProjectEvaluationTests
 			
 			fx.Dispose();
 			broken.Dispose();
+			central.Dispose();
+			computed.Dispose();
+			indexed.Dispose();
 			adhoc.Dispose();
 			
 			return Task.CompletedTask;
