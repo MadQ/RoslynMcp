@@ -1,4 +1,5 @@
 #requires -Version 7.0
+
 <#
 .SYNOPSIS
     Starts the RoslynMcp server for an MCP client working on this repository: the development host when it
@@ -10,7 +11,8 @@
     under running sessions. Anyone else gets the installed tool, madq-roslynmcp, as before.
 
     The host is used when <home>\host holds it and a build has been published (<home>\current is not
-    empty). <home> is %LOCALAPPDATA%\RoslynMcp\dev, or the directory ROSLYNMCP_DEV_HOME names: the same
+    empty). <home> is %LOCALAPPDATA%\RoslynMcp\dev on Windows, ~/.local/share/RoslynMcp/dev on Linux and
+    ~/Library/Application Support/RoslynMcp/dev on macOS, or the directory ROSLYNMCP_DEV_HOME names: the same
     rule the host and Publish-DevServer.ps1 follow. Set ROSLYNMCP_USE_DEVHOST=0 to run the installed tool
     even when the host is there, e.g. to check whether a problem also happens without it.
 
@@ -47,9 +49,9 @@ try {
     $process = [Diagnostics.Process]::Start($start)
 }
 catch {
-    $hint = $useHost
-        ? "Reinstall it with .\scripts\Publish-DevServer.ps1 -InstallHost, or set ROSLYNMCP_USE_DEVHOST=0."
-        : "Install the tool (dotnet tool install --global MadQ.RoslynMcp --prerelease), or install the development host with .\scripts\Publish-DevServer.ps1 -InstallHost."
+    # Not a ternary over several lines: PowerShell ends the statement at the line break and runs ? and : as commands.
+    $hint = if($useHost) { "Reinstall it with 'pwsh scripts/Publish-DevServer.ps1 -InstallHost', or set ROSLYNMCP_USE_DEVHOST=0." }
+            else { "Install the tool (dotnet tool install --global MadQ.RoslynMcp --prerelease), or install the development host with 'pwsh scripts/Publish-DevServer.ps1 -InstallHost'." }
     [Console]::Error.WriteLine("Start-RoslynMcp: $command did not start: $($_.Exception.Message) $hint")
     exit 1
 }

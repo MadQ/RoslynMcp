@@ -183,7 +183,7 @@ Use `roslyn_build_project` to build — not `dotnet build` in a terminal.
 - `Tools/` root — `RoslynMcpTool.cs`, `RoslynMcpTool.ToolScope.cs`, `RoslynMcpTool.Discovery.cs`, `RoslynMcpTool.SymbolProject.cs`, `RoslynMcpTool.AcrossSolutions.cs`, `SourcePlace.cs`, `ToolResults.cs`, `ErrorResult.cs`, `InfoTool.cs`, `ReloadTool.cs`, `IgnoreTool.cs`, `DebugAttachTool.cs` (debug-only)
 
 **File logging:** Every tool invocation, server start/stop, and workspace error is logged to a rolling file.
-- Default path: `%LOCALAPPDATA%\RoslynMcp\logs\roslynmcp.{pid}.log` (PID always injected)
+- Default path: `%LOCALAPPDATA%\RoslynMcp\logs\roslynmcp.{pid}.log` (PID always injected). `%LOCALAPPDATA%` in this file stands for .NET's `LocalApplicationData` folder: `~/.local/share` (or `$XDG_DATA_HOME`) on Linux, `~/Library/Application Support` on macOS
 - Override base path: set `ROSLYNMCP_LOG_PATH` to any path — PID is still injected into the filename
 - Disable: set `ROSLYNMCP_LOG_PATH` to an empty string
 - Rotation: 10 MB cap, 3 rotated backups (`roslynmcp.{pid}.log`, `.log.1`, `.log.2`, `.log.3`)
@@ -790,7 +790,7 @@ Any file under 50 bytes is suspicious. Before reaching for git, check the Roslyn
 
 ```powershell
 $f = "MyFile.cs"
-$dir = "$env:LOCALAPPDATA\RoslynMcp\backups"   # or ROSLYNMCP_BACKUP_PATH when it is set
+$dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RoslynMcp/backups'   # or ROSLYNMCP_BACKUP_PATH when it is set
 Get-ChildItem $dir -Recurse |
     Where-Object { $_.Name -like "${f}_*.bak" -and $_.Length -gt 0 } |
     Sort-Object LastWriteTime -Descending |
