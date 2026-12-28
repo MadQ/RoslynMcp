@@ -194,7 +194,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				RetryToken = token,
 				Message    = result.Message + (passed
 					? $" To write it, call again with retry: '{token}' and no edits; with edits it is a dry run of the changed batch."
-					: $" The batch is kept: call again with retry: '{token}' and only the edits that change, each with edit: <its number> and the fields to change, or for one place of a long text patch: [{{ find, with }}] in place of that text; an entry without edit is added to the batch."
+					: $" The batch is kept: call again with retry: '{token}' and only the edits that change, each with edit: <its number> and the fields to change, or for one place of a long content, text or replacement patch: [{{ find, with }}] in place of it; an entry without edit is added to the batch."
 						+ (dryRun ? " It stays a dry run until it passes." : "")),
 			};
 		}
@@ -882,8 +882,10 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					return Without(change);
 				
 				// An edit anew has no kept text: the patch would be of the text it replaces.
-				refusal = new($"The entry for edit: {number} has patch and another op than the edit, which replaces the edit whole.",
-					"Send the new edit with its fields, or patch the kept one without naming another op. The batch is still kept.");
+				refusal = was is null
+					? new($"Edit {number} of the kept batch is empty, so it has no text to patch.", "Send the edit with its op and its fields in place of a patch. The batch is still kept.")
+					: new($"The entry for edit: {number} has patch and another op than the edit, which replaces the edit whole.",
+						"Send the new edit with its fields, or patch the kept one without naming another op. The batch is still kept.");
 				
 				return null;
 			}
@@ -920,11 +922,15 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				return merged;
 			
-			if(Patched(was, change, patch, number, out refusal) is not { } text)
+			// The op of the edit as the entry leaves it: one that corrects a misspelled op and
+			// patches the text is one correction, not two calls.
+			var op = NormalizeOp(merged.Op);
+			
+			if(Patched(op, was, change, patch, number, out refusal) is not { } text)
 				
 				return null;
 			
-			switch(NormalizeOp(was.Op)) {
+			switch(op) {
 				
 				case "roslyn_write_file":   merged.Content     = text; break;
 				case "roslyn_insert_lines": merged.Text        = text; break;
@@ -942,11 +948,11 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		///     two others. Each <c>find</c> is literal and must be in the text once, as the patches
 		///     before it left it: a correction is one place, and a second place is a second patch.
 		/// </summary>
-		static string? Patched(MultiEditEntry was, MultiEditEntry change, MultiEditPatch[] patch, int number, out ErrorResult? refusal)
+		static string? Patched(string? op, MultiEditEntry was, MultiEditEntry change, MultiEditPatch[] patch, int number, out ErrorResult? refusal)
 		{
 			const string Still = " The batch is still kept.";
 			
-			var (field, text, sent) = NormalizeOp(was.Op) switch {
+			var (field, text, sent) = op switch {
 				"roslyn_write_file"                                  => ("content", was.Content, change.Content),
 				"roslyn_insert_lines"                                => ("text", was.Text, change.Text),
 				"roslyn_replace_in_file" or "roslyn_replace_in_code" => ("replacement", was.Replacement, change.Replacement),
@@ -966,8 +972,22 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				return null;
 			
 			// A patch is typed with the line breaks of the call, the kept text has the ones it was
-			// sent with: a find of two lines must not miss for that.
+			// sent with: a find of two lines must not miss for that. As given first, since a text
+			// of both kinds of line break has places only the find as typed matches.
 			var crlf = text.Contains("\r\n", StringComparison.Ordinal);
+			
+			// Every place the find fits, also one that begins inside another: of two such places
+			// the result depends on which is taken, and none may be.
+			static (int At, int Count) PlacesOf(string text, string find)
+			{
+				var at    = text.IndexOf(find, StringComparison.Ordinal);
+				var count = 0;
+				
+				for(var next = at; next >= 0; next = text.IndexOf(find, next + 1, StringComparison.Ordinal))
+					count++;
+				
+				return (at, count);
+			}
 			
 			string AsKept(string? given)
 			{
@@ -978,21 +998,25 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			for(var index = 0; index < patch.Length; index++) {
 				
-				var find = AsKept(patch[index]?.Find);
+				var find = patch[index]?.Find ?? "";
 				var what = patch.Length == 1 ? $"The patch of edit: {number}" : $"Patch {index + 1} of edit: {number}";
 				
-				if(find.Length == 0) {
+				// No 'with' is not an empty one: a misspelled name binds as none, and read as
+				// empty it removed the text that was found.
+				if(find.Length == 0 || patch[index]!.With is null) {
 					
-					refusal = new($"{what} has no find.", "A patch is { find, with }: the text to find in the kept " + field + ", and what to put in its place." + Still);
+					refusal = new($"{what} has no {(find.Length == 0 ? "find" : "with")}.", "A patch is { find, with }: the text to find in the kept " + field + ", and what to put in its place; with: \"\" removes it." + Still);
 					
 					return null;
 				}
 				
-				var at    = text.IndexOf(find, StringComparison.Ordinal);
-				var count = 0;
+				var (at, count) = PlacesOf(text, find);
 				
-				for(var next = at; next >= 0; next = text.IndexOf(find, next + find.Length, StringComparison.Ordinal))
-					count++;
+				if(count == 0 && AsKept(find) is var converted && converted != find) {
+					
+					find        = converted;
+					(at, count) = PlacesOf(text, find);
+				}
 				
 				if(count != 1) {
 					
@@ -1499,6 +1523,6 @@ internal sealed class MultiEditPatch
 	[Description("The text to find in the kept text: literal, and there exactly once.")]
 	public string Find { get; set; } = "";
 	
-	[Description("What to put in its place; empty removes it.")]
-	public string With { get; set; } = "";
+	[Description("What to put in its place. Required; an empty string removes the text found.")]
+	public string? With { get; set; }
 }

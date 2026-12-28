@@ -26,7 +26,7 @@ static class RetryBatchTests
 		
 		static string CodeOf(string name) => $"class {name}\n{{\n\tint One() => 1;\n\tint Two() => 2;\n}}\n";
 		
-		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many", "Patch", "PatchTwo", "PatchMiss", "PatchDry" })
+		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many", "Patch", "PatchTwo", "PatchMiss", "PatchDry", "PatchEdge", "PatchOp" })
 			fx.Write($"{name}.cs", CodeOf(name));
 		
 		string Read(string name) => File.ReadAllText(Path.Combine(fx.Dir, name)).Replace("\r\n", "\n");
@@ -317,6 +317,58 @@ static class RetryBatchTests
 					&& before == CodeOf("PatchMiss")
 					&& Applied(written) && Read("PatchMiss.cs") == CodeOf("PatchMiss").Replace("=> 2", "=> 3 + 30"),
 					written, $"{Error(absent)} | {Error(twice)} | {Error(second)} | {Error(both)} | {Error(added)} | {Error(other)} | {Error(alone)} | {Read("PatchMiss.cs")}");
+			}),
+			
+			// The ways a patch went wrong without saying so, each of which wrote a text nobody
+			// asked for. A 'with' under another name is dropped by the binder and was read as
+			// empty, which removed the text found: the call must not run at all, and a patch with
+			// no 'with' is refused. A find that fits at two places that share a character ("00"
+			// in "1000") was counted once and the first taken. Refused too: no find, and an edit
+			// that has no text of the kind (a node edit that deletes). What must work: an LF find
+			// against a kept text with CRLF, beside a pattern corrected in the same entry.
+			new("retry batch: a patch without a readable 'with', an overlapping find and an edit without text are refused", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] {
+					Replace("PatchEdge.cs", "=> 3", "=> 1000"),
+					new { op = "roslyn_replace_in_code", filePath = "PatchEdge.cs", nodeKind = "method", textPattern = "One" },
+					new { op = "roslyn_insert_lines", filePath = "PatchEdge.cs", insertAfter = "int Two() => 2;", text = "\tint A() => 7;\r\n\tint B() => 8;" },
+				} });
+				var token   = Token(refused);
+				
+				Task<JsonNode?> Retry(params object[] entries) => Edit(new { retry = token, edits = entries });
+				
+				var misnamed = await Retry(new { edit = 1, patch = new object[] { new { find = "1000", replace = "5" } } });
+				var without  = await Retry(new { edit = 1, patch = new object[] { new { find = "1000" } } });
+				var overlap  = await Retry(new { edit = 1, patch = new[] { new { find = "00", with = "" } } });
+				var nothing  = await Retry(new { edit = 1, patch = new[] { new { find = "", with = "5" } } });
+				var textless = await Retry(new { edit = 2, patch = new[] { new { find = "One", with = "Two" } } });
+				var before   = Read("PatchEdge.cs");
+				var written  = await Retry(
+					new { edit = 1, pattern = "=> 2", patch = new[] { new { find = "1000", with = "5" } } },
+					new { edit = 3, patch = new[] { new { find = "7;\n\tint B() => 8", with = "7;\n\tint B() => 9" } } });
+				var file     = Read("PatchEdge.cs");
+				
+				static string Error(JsonNode? answer) => answer?["error"]?.GetValue<string>() ?? "";
+				static string Hint(JsonNode? answer)  => answer?["hint"]?.GetValue<string>() ?? "";
+				
+				return Verdict(Error(misnamed) == "unknown_argument" && Hint(misnamed).Contains("'replace' is no parameter of an entry of edits[].patch (entry 1)") && Hint(misnamed).Contains("takes: find, with")
+					&& Error(without).Contains("has no with") && Error(overlap).Contains("2 times") && Error(nothing).Contains("has no find")
+					&& Error(textless).Contains("has no replacement to patch")
+					&& before == CodeOf("PatchEdge")
+					&& Applied(written) && file.Contains("int Two() => 5;") && file.Contains("int A() => 7;") && file.Contains("int B() => 9;") && !file.Contains("One"),
+					written, $"{Error(misnamed)}: {Hint(misnamed)} | {Error(without)} | {Error(overlap)} | {Error(nothing)} | {Error(textless)} | {file}");
+			}),
+			
+			// An edit refused for a misspelled op is corrected by the op alone, and a patch of its
+			// text in the same entry is part of that correction: which text is meant is the op's to
+			// say, and the op is the corrected one. Read off the kept op, the entry was refused
+			// for an op it had just put right.
+			new("retry batch: one entry corrects a misspelled op and patches the text", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] { new { op = "roslyn_replace_file", filePath = "PatchOp.cs", pattern = "=> 1", replacement = "=> 100" } } });
+				var written = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, op = "roslyn_replace_in_file", patch = new[] { new { find = "100", with = "10" } } } } });
+				
+				return Verdict(!Applied(refused) && Applied(written) && Read("PatchOp.cs") == CodeOf("PatchOp").Replace("=> 1", "=> 10"), written, Read("PatchOp.cs"));
 			}),
 			
 			// A dry run that passed may be written as it passed and no other way: a patch makes it
