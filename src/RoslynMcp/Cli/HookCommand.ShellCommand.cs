@@ -102,7 +102,7 @@ static partial class HookCommand
 		const string PackageHint     = "Instead of dotnet add package or dotnet remove package, prefer roslyn_edit_project (action: \"set_item\" with itemType: \"PackageReference\", include: the package and metadata: {Version: …}, or action: \"remove_item\"; projectPath optional) when the version is known: "
 			+ "it changes the element where the version is pinned, a props file or Directory.Packages.props included; roslyn_restore_packages then restores.";
 		const string PackageListHint = "Instead of dotnet list package, prefer roslyn_get_project_info (projectPath optional): it lists each project's packages, and with items: [\"PackageReference:*\"] the file and line each is declared at.";
-		const string PropertyHint    = "Instead of dotnet msbuild -getProperty, prefer roslyn_get_project_info with properties: [the names] (projectPath optional): the evaluated value of each and the lines that set it.";
+		const string PropertyHint    = "Instead of dotnet msbuild -getProperty or -getItem, prefer roslyn_get_project_info with properties: [the names] (projectPath optional): the evaluated value of each and the lines that set it; and with evaluatedItems: [the item types] for the evaluated items, each with its own metadata and the file that declared it.";
 		
 		const string LineCountSuggestion = "roslyn_get_line_count (filePaths: the files, comma-separated) for the line count of each, and roslyn_get_file_outline for what a file holds";
 		
@@ -1210,7 +1210,7 @@ static partial class HookCommand
 					"package" when second is "add" or "remove"            => Family.Package,
 					"list" or "package" when (verb == "list" ? Has("package") : second == "list")
 						&& !rest.Any(token => token is "--outdated" or "--vulnerable" or "--deprecated" or "--include-transitive") => Family.PackageList,
-					"msbuild" when rest.Any(token => token.TrimStart('-', '/').StartsWith("getProperty", StringComparison.OrdinalIgnoreCase)) => Family.Property,
+					"msbuild" when rest.Any(token => token.TrimStart('-', '/') is var option && (option.StartsWith("getProperty", StringComparison.OrdinalIgnoreCase) || option.StartsWith("getItem", StringComparison.OrdinalIgnoreCase))) => Family.Property,
 					_ => Family.None,
 				};
 				

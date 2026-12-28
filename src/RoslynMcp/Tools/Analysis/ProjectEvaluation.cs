@@ -27,6 +27,11 @@ namespace RoslynMcp.Tools;
 ///         condition; which of several won is MSBuild's to say, so an element is only marked when
 ///         its text is the evaluated value. The SDK's own files are not searched: nobody edits them.
 ///     </para>
+///     <para>
+///         Items are evaluated by the same run (#538, <c>-getItem</c>): each with its include, the
+///         metadata that is its own and the file that declared it, which MSBuild does say for an
+///         item. What a target would add is not there, since none runs.
+///     </para>
 /// </summary>
 internal static partial class ProjectEvaluation
 {
@@ -44,6 +49,26 @@ internal static partial class ProjectEvaluation
 	// no quote or space.
 	[GeneratedRegex(@"\A[A-Za-z0-9_.+\-]+\z")]
 	private static partial Regex GlobalValue();
+	
+	// An MSBuild item type: no '.', which a property name may hold and an item type may not.
+	[GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_\-]*\z")]
+	private static partial Regex ItemType();
+	
+	/// <summary>Why <paramref name="type"/> cannot be passed to MSBuild as an item type, or null when it can.</summary>
+	public static string? InvalidItemType(string type) => ItemType().IsMatch(type)
+		? null
+		: $"'{(type.Length > 60 ? type[..60] + "…" : type)}' is not an MSBuild item type: letters, digits, '_' and '-', starting with a letter or '_'. Write 'ItemType' or 'ItemType:Include', e.g. 'PackageReference' or 'Compile:*.g.cs'.";
+	
+	// What MSBuild derives for every item from its include and the file that declared it: fifteen
+	// values an item, of which only the declaring file says anything the include does not.
+	static readonly HashSet<string> wellKnownMetadata = new(StringComparer.OrdinalIgnoreCase) {
+		"Identity", "FullPath", "RootDir", "Filename", "Extension", "RelativeDir", "Directory", "RecursiveDir",
+		"ModifiedTime", "CreatedTime", "AccessedTime",
+		"DefiningProjectFullPath", "DefiningProjectDirectory", "DefiningProjectName", "DefiningProjectExtension"
+	};
+	
+	/// <summary>An item as MSBuild evaluated it: its include, the metadata that is its own, and the file that declared it.</summary>
+	public sealed record Item(string Include, Dictionary<string, string> Metadata, string? DefinedIn);
 	
 	// Asked for with every evaluation, so that there are always two properties: MSBuild prints one
 	// property bare and several as JSON. A name no project sets and no caller asks for, since it
@@ -73,15 +98,20 @@ internal static partial class ProjectEvaluation
 	}
 	
 	/// <summary>The values MSBuild evaluated, by property name as asked for, or why there are none.</summary>
-	public sealed record Evaluated(Dictionary<string, string>? Values, string? Failure);
+	public sealed record Evaluated(Dictionary<string, string>? Values, string? Failure)
+	{
+		/// <summary>The items of each type asked for, by type; a type the project has no item of is there with none.</summary>
+		public Dictionary<string, List<Item>> Items { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+	}
 	
 	/// <summary>
 	///     Evaluates <paramref name="projectFile"/> and returns the value of each of
 	///     <paramref name="names"/>: empty for a property that is not set, which MSBuild does not
-	///     tell from one set to nothing. Takes the MSBuild gate, as every <c>dotnet</c> run does.
+	///     tell from one set to nothing; and the items of each of <paramref name="itemTypes"/>, as
+	///     the evaluation alone leaves them. Takes the MSBuild gate, as every <c>dotnet</c> run does.
 	/// </summary>
 	public static async Task<Evaluated> EvaluateAsync(
-		string projectFile, IReadOnlyCollection<string> names, string? configuration, string? targetFramework, BuildSettings settings,
+		string projectFile, IReadOnlyCollection<string> names, IReadOnlyCollection<string> itemTypes, string? configuration, string? targetFramework, BuildSettings settings,
 		Action<string> record, CancellationToken cancellationToken)
 	{
 		// The project's own directory: dotnet picks the SDK by the global.json above where it is
@@ -91,6 +121,7 @@ internal static partial class ProjectEvaluation
 		List<string> args = ["msbuild", projectFile, "-nologo", "-tl:off", $"-getProperty:{Sentinel}"];
 		
 		args.AddRange(names.Select(name => $"-getProperty:{name}"));
+		args.AddRange(itemTypes.Select(type => $"-getItem:{type}"));
 		
 		// The workspace's own configuration and properties (#603), with the configuration this
 		// call names in place of the workspace's where it names one.
@@ -147,7 +178,46 @@ internal static partial class ProjectEvaluation
 				if(!property.NameEquals(Sentinel))
 					values[property.Name] = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() ?? "" : property.Value.GetRawText();
 			
-			return new(values, null);
+			var items = new Dictionary<string, List<Item>>(StringComparer.OrdinalIgnoreCase);
+			
+			if(document.RootElement.TryGetProperty("Items", out var kinds) && kinds.ValueKind == JsonValueKind.Object)
+				foreach(var kind in kinds.EnumerateObject()) {
+					
+					if(kind.Value.ValueKind != JsonValueKind.Array)
+						continue;
+					
+					var ofKind = new List<Item>(kind.Value.GetArrayLength());
+					
+					foreach(var one in kind.Value.EnumerateArray()) {
+						
+						if(one.ValueKind != JsonValueKind.Object)
+							continue;
+						
+						var     include   = "";
+						string? definedIn = null;
+						var     metadata  = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+						
+						foreach(var entry in one.EnumerateObject()) {
+							
+							var value = entry.Value.ValueKind == JsonValueKind.String ? entry.Value.GetString() ?? "" : entry.Value.GetRawText();
+							
+							if(entry.NameEquals("Identity"))
+								include = value;
+							
+							else if(entry.NameEquals("DefiningProjectFullPath"))
+								definedIn = value.Length > 0 ? value : null;
+							
+							else if(!wellKnownMetadata.Contains(entry.Name))
+								metadata[entry.Name] = value;
+						}
+						
+						ofKind.Add(new(include, metadata, definedIn));
+					}
+					
+					items[kind.Name] = ofKind;
+				}
+			
+			return new(values, null) { Items = items };
 		}
 		catch(JsonException ex) {
 			
@@ -208,6 +278,193 @@ internal static partial class ProjectEvaluation
 	
 	[GeneratedRegex("%([0-9A-Fa-f]{2})")]
 	private static partial Regex Escaped();
+	
+	// A property read in a value: $(Name), with the '.' of a property function or the '[' of an
+	// indexer behind the name where one follows ($(Name[0]) is a character of the value).
+	[GeneratedRegex(@"\$\(\s*([A-Za-z_][A-Za-z0-9_\-]*)\s*(\.|\[)?")]
+	private static partial Regex PropertyReference();
+	
+	// MSBuild's own names, which a process can have in its environment (the server's
+	// Configuration is a documented source of the configuration, Windows sets OS) and every
+	// other project file reads in a path: 'Release' is no secret, and is in each OutputPath.
+	static readonly HashSet<string> notSecret = new(StringComparer.OrdinalIgnoreCase) { "Configuration", "Platform", "OS" };
+	
+	// Shorter than this is no secret, and is in every other value: 'true', '1', a drive.
+	const int MinEnvironmentValueLength = 6;
+	
+	/// <summary>
+	///     The values of this process's environment variables that an evaluation may have put into an
+	///     item or a property (#538), and whether a given value holds one.
+	/// </summary>
+	public sealed class EnvironmentValues
+	{
+		readonly List<string>    whole     = [];
+		readonly HashSet<string> fragments = new(StringComparer.Ordinal);
+		
+		/// <summary>
+		///     The files read a variable and also compute values: a property function
+		///     (<c>$(TOKEN.Substring(1))</c>, or a step away, <c>$(P.Substring(1))</c> for a
+		///     <c>P</c> set from the variable), a static function (<c>$([System.String]::Copy(…))</c>)
+		///     or an item transform (<c>@(A->Replace(…))</c>). What comes of one is not the variable's
+		///     value and cannot be known by it, and which function took the variable is a question of
+		///     data flow the text does not answer: so no value that the files of the workspace compute
+		///     can be vouched for.
+		/// </summary>
+		public bool Opaque { get; internal set; }
+		
+		internal void Add(string held)
+		{
+			whole.Add(held);
+			
+			// MSBuild splits an Include at ';' and trims the parts: each is an item of its own, and
+			// none holds the whole value.
+			if(held.Contains(';'))
+				foreach(var fragment in held.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+					fragments.Add(fragment);
+		}
+		
+		/// <summary>Whether <paramref name="value"/> contains a variable's value, is one of the parts a list value splits into, or contains such a part that is long enough to be told.</summary>
+		public bool Holds(string value)
+		{
+			if(value.Length == 0)
+				
+				return false;
+			
+			foreach(var held in whole)
+				if(value.Contains(held, StringComparison.Ordinal))
+					
+					return true;
+			
+			if(fragments.Count == 0)
+				
+				return false;
+			
+			if(fragments.Contains(value.Trim()))
+				
+				return true;
+			
+			foreach(var fragment in fragments)
+				if(fragment.Length >= MinEnvironmentValueLength && value.Contains(fragment, StringComparison.Ordinal))
+					
+					return true;
+			
+			return false;
+		}
+	}
+
+	/// <summary>
+	///     The values of this process's environment variables that <paramref name="files"/> could put
+	///     into an item (#538): those of a variable a file reads as <c>$(Name)</c>. An item has no
+	///     name to compare with the environment, as a property has (<see cref="IsEnvironmentValue"/>),
+	///     so what is looked for is the reference: without one in the files a person edits, no item of
+	///     theirs holds the variable. A condition is not a value: <c>'$(CI)' == 'true'</c> puts nothing
+	///     into an item, and is in every other repository. An element that sets a property of the
+	///     variable's name exempts nothing: under a condition, or before another element reads the
+	///     name, the environment's value is still what is read, and where the file's value does win,
+	///     no evaluated value holds the environment's and nothing is withheld for it. Each value as
+	///     it is and as MSBuild unescapes it. Not found: a property function that reads the
+	///     environment itself (<c>GetEnvironmentVariable</c>), which the property rule does not
+	///     find either.
+	///     <para>
+	///         With <paramref name="everyVariable"/> the files vouch for nothing and every variable
+	///         counts as read: the caller's word that the files read here may not be all that was
+	///         evaluated (an import that could not be followed, a file that could not be read). A
+	///         variable that is a path or a list of paths is then left out unless a file does read
+	///         it, and so is one whose value is a part of such a path (the user's name, the
+	///         machine's): it is no secret, and is in every absolute path an item has.
+	///         <see cref="EnvironmentValues.Opaque"/> goes by the variables a file does read, in
+	///         either mode: with every variable counted, one function anywhere would withhold all.
+	///     </para>
+	/// </summary>
+	public static EnvironmentValues ReferencedEnvironment(List<(string Path, XDocument Document)> files, Func<string, bool> exempt, bool everyVariable)
+	{
+		var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var computes   = false;
+		
+		void Read(string text)
+		{
+			computes |= text.Contains("@(", StringComparison.Ordinal) && text.Contains("->", StringComparison.Ordinal);
+			
+			if(!text.Contains("$(", StringComparison.Ordinal))
+				
+				return;
+			
+			computes |= text.Contains("$([", StringComparison.Ordinal);
+			
+			foreach(Match reference in PropertyReference().Matches(text)) {
+				
+				referenced.Add(reference.Groups[1].Value);
+				
+				computes |= reference.Groups[2].Success;
+			}
+		}
+		
+		foreach(var (_, document) in files)
+			foreach(var element in document.Descendants()) {
+				
+				foreach(var attribute in element.Attributes())
+					if(attribute.Name.LocalName != "Condition")
+						Read(attribute.Value);
+				
+				foreach(var text in element.Nodes().OfType<XText>())
+					Read(text.Value);
+			}
+		
+		var values = new EnvironmentValues();
+		
+		if(referenced.Count == 0 && !everyVariable)
+			
+			return values;
+		
+		var environment = Environment.GetEnvironmentVariables();
+		
+		// The parts of the paths the environment names: a variable that is one of them (USERNAME
+		// in USERPROFILE) names a place too.
+		var pathParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		
+		if(everyVariable)
+			foreach(System.Collections.DictionaryEntry variable in environment)
+				if(variable.Value is string path && IsPathLike(path))
+					foreach(var part in path.Split(['\\', '/', Path.PathSeparator], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+						pathParts.Add(part);
+		
+		foreach(System.Collections.DictionaryEntry variable in environment) {
+			
+			if(variable.Key is not string key || variable.Value is not string { Length: >= MinEnvironmentValueLength } held || exempt(key) || notSecret.Contains(key))
+				continue;
+			
+			var isRead = referenced.Contains(key);
+			
+			if(!isRead && (!everyVariable || IsPathLike(held) || pathParts.Contains(held)))
+				continue;
+			
+			values.Add(held);
+			
+			if(Escaped().Replace(held, match => ((char) Convert.ToInt32(match.Groups[1].Value, 16)).ToString()) is var unescaped && unescaped != held && unescaped.Length >= MinEnvironmentValueLength)
+				values.Add(unescaped);
+			
+			if(isRead && computes)
+				values.Opaque = true;
+		}
+		
+		return values;
+	}
+
+	// A directory or file that is there, a list of rooted paths (PATH), or a place on another
+	// machine: what a variable holds that names a place, not a secret. A network path is taken
+	// at its word: asking whether it is there can take seconds off the network (LOGONSERVER).
+	static bool IsPathLike(string value)
+	{
+		var parts = value.Split(Path.PathSeparator, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+		
+		if(parts.Length == 0 || !parts.All(Path.IsPathRooted))
+			
+			return false;
+		
+		return parts.Length > 1
+			|| value.StartsWith(@"\\", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal)
+			|| Directory.Exists(value) || File.Exists(value);
+	}
 	
 	// The lines of an output that say what went wrong, or all of it when none says so.
 	static string ErrorLines(string output)
@@ -278,7 +535,12 @@ internal static partial class ProjectEvaluation
 	///     XML is left out.
 	/// </summary>
 	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary)
-		=> AuthoredFiles(projectFile, boundary, _ => true, out _, out _)
+		=> AuthoredFiles(projectFile, boundary, _ => true, out _, out _, out _)
+	;
+	
+	/// <summary><see cref="AuthoredFiles(string, SecurityBoundary, Func{XElement, bool}, out HashSet{string}, out bool, out bool)"/> for a reader that does not ask about imports the walk could not follow.</summary>
+	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows, out HashSet<string> followed, out bool whole)
+		=> AuthoredFiles(projectFile, boundary, follows, out followed, out whole, out _)
 	;
 	
 	/// <summary>
@@ -289,10 +551,14 @@ internal static partial class ProjectEvaluation
 	///     wherever it is. One walk for both, since each reads every file. Such a reader must also
 	///     know when the list is short of a file that is there: <paramref name="whole"/> is false
 	///     when one could not be read or was not XML, or when the walk stopped at its limit of files.
+	///     <paramref name="unfollowed"/> is true when a file was named that the walk did not go to: an
+	///     import whose path needs evaluating or holds a wildcard, or a file the boundary refuses
+	///     (#538). What such a file holds is then not in the list, though MSBuild may have read it.
 	/// </summary>
-	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows, out HashSet<string> followed, out bool whole)
+	public static List<(string Path, XDocument Document)> AuthoredFiles(string projectFile, SecurityBoundary boundary, Func<XElement, bool> follows, out HashSet<string> followed, out bool whole, out bool unfollowed)
 	{
-		whole = true;
+		whole      = true;
+		unfollowed = false;
 		
 		// The imports that were not turned down, from the file that has them to the file they name.
 		var taken = new List<(string From, string To)>();
@@ -316,8 +582,14 @@ internal static partial class ProjectEvaluation
 			
 			var path = queue.Dequeue();
 			
-			if(!seen.Add(path) || !boundary.IsPathAllowed(path))
+			if(!seen.Add(path))
 				continue;
+			
+			if(!boundary.IsPathAllowed(path)) {
+				
+				unfollowed = true;
+				continue;
+			}
 			
 			XDocument document;
 			
@@ -346,15 +618,21 @@ internal static partial class ProjectEvaluation
 				;
 				
 				// A path that needs evaluating, or a wildcard: not read off the text.
-				if(project.Contains("$(", StringComparison.Ordinal) || project.Contains('*') || project.Contains('?'))
+				if(project.Contains("$(", StringComparison.Ordinal) || project.Contains('*') || project.Contains('?')) {
+					
+					unfollowed = true;
 					continue;
+				}
 				
 				try {
 					
 					var target = Path.GetFullPath(project.Replace('\\', Path.DirectorySeparatorChar), directory);
 					
 					// The boundary first: a path the text names can be anywhere, a share included.
-					if(boundary.IsPathAllowed(target) && File.Exists(target)) {
+					if(!boundary.IsPathAllowed(target))
+						unfollowed = true;
+					
+					else if(File.Exists(target)) {
 						
 						queue.Enqueue(target);
 						
@@ -362,7 +640,10 @@ internal static partial class ProjectEvaluation
 							taken.Add((path, target));
 					}
 				}
-				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) { }
+				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+					
+					unfollowed = true;
+				}
 			}
 		}
 		

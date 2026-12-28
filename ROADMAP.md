@@ -125,7 +125,7 @@ Capabilities that text search fundamentally cannot provide — the tools that ju
 | ✅ | feature | Code refactorings and Roslyn's own fixers | `roslyn_list_refactorings` → `roslyn_preview_refactoring` → `roslyn_apply_refactoring`; `roslyn_preview_code_fix` offers Roslyn's and the project's fixers — shipped (Unreleased) | #389 |
 | ✅ | enhancement | Places under their declarations | References, callers, diagnostics, search hits and literals are grouped under the declaration they are in, with the line's text; leaner answers; previews send their diff as raw text — shipped (Unreleased) | #460, #487, #490, #491 |
 | ✅ | feature | Editing | `roslyn_multi_edit`; syntax and project-file XML checks on `roslyn_replace_in_file` — shipped (Unreleased) | #475, #476, #245 |
-| ✅ | feature | `roslyn_get_project_info` evaluates | The value of any MSBuild property, and the elements that set it — shipped (Unreleased) | #244 |
+| ✅ | feature | `roslyn_get_project_info` evaluates | The value of any MSBuild property, and the elements that set it; items as evaluated — shipped (Unreleased) | #244, #538 |
 | ✅ | feature | A root of several solutions | Each call lands in the solution above what it names; `allSolutions` searches across them — shipped (Unreleased) | #501, #551, #552, #555 |
 | ✅ | feature | Ignore paths and `roslyn_ignore` | `ignore` takes paths, a one-level wildcard and exceptions; the rules can be listed, explained and changed while a session runs — shipped (Unreleased) | #543, #545 |
 | ✅ | enhancement | `roslyn_reload` replaces `roslyn_respawn` | Unloads every workspace without ending the process — shipped (Unreleased) | #554 |

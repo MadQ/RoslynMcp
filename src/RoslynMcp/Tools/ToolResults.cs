@@ -805,6 +805,10 @@ internal sealed record ProjectInfoResult(
 	[JsonPropertyName("properties")]
 	public EvaluatedPropertyInfo[]? Properties { get; init; }
 	
+	/// <summary>The items of each kind asked for as MSBuild evaluated them (#538), in the order asked.</summary>
+	[JsonPropertyName("evaluated_items")]
+	public EvaluatedItemsInfo[]? EvaluatedItems { get; init; }
+	
 	/// <summary>The configuration and target framework the evaluation was given, when it was given any.</summary>
 	[JsonPropertyName("evaluated_for")]
 	public EvaluatedForInfo? EvaluatedFor { get; init; }
@@ -845,6 +849,42 @@ internal sealed record PropertySourceInfo(
 	[property: JsonPropertyName("text")]      string  Text,
 	[property: JsonPropertyName("is_value")]  bool?   IsValue);
 
+/// <summary>
+///     The items of one kind as MSBuild evaluated them (#538). <c>total</c> counts the items the
+///     entry matched, of which <c>items</c> lists the first; none for a kind the project has no
+///     item of, which MSBuild does not tell from a kind nobody declares.
+/// </summary>
+internal sealed record EvaluatedItemsInfo(
+	[property: JsonPropertyName("item_type")] string              ItemType,
+	[property: JsonPropertyName("total")]     int                 Total,
+	[property: JsonPropertyName("items")]     EvaluatedItemInfo[] Items);
+
+/// <summary>
+///     An evaluated item: its include, the metadata that is its own (not what MSBuild derives for
+///     every item from its path), and the file that declared it, by its name alone where that is
+///     no file of the workspace (the SDK's, a package's).
+/// </summary>
+internal sealed record EvaluatedItemInfo(
+	[property: JsonPropertyName("include")]    string                      Include,
+	[property: JsonPropertyName("metadata")]   Dictionary<string, string>? Metadata,
+	[property: JsonPropertyName("defined_in")] string?                     DefinedIn)
+{
+	/// <summary>
+	///     For a package reference without a version of its own under central package management:
+	///     the version its <c>PackageVersion</c> pin has. NuGet applies the pin at restore, so the
+	///     evaluated item has no <c>Version</c>.
+	/// </summary>
+	[JsonPropertyName("central_version")]
+	public string? CentralVersion { get; init; }
+	
+	/// <summary>The file that declares the pin <c>central_version</c> is from.</summary>
+	[JsonPropertyName("central_version_in")]
+	public string? CentralVersionIn { get; init; }
+	
+	/// <summary>Why a value of the item is empty though it has one: it is not the project's to give.</summary>
+	[JsonPropertyName("withheld")]
+	public string? Withheld { get; init; }
+}
 internal sealed record EvaluatedForInfo(
 	[property: JsonPropertyName("configuration")]    string? Configuration,
 	[property: JsonPropertyName("target_framework")] string? TargetFramework);
