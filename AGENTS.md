@@ -701,7 +701,7 @@ I trust you and I have git.
 
 **The usual shape.** Steps in parentheses are the user's:
 
-> plan → (approval) → branch off `dev` → implement → commit → push → (local review loop) → create the PR → (full review loop) → (merge)
+> status to _In progress_ → plan → (approval) → branch off `dev` → implement → commit → push → (local review loop) → create the PR → (full review loop) → (merge)
 
 **It is a default, not a contract.** Scale it to the change and use judgement, in the spirit of the Agile values: working software over ceremony, talking to the user over following the process, responding to what the work turns up over sticking to the plan. A change to the workspace boundary needs every step. A one-line fix in a `.md` file needs none of them — see the trivial-change exception below.
 
@@ -709,16 +709,35 @@ I trust you and I have git.
 
 The steps in full:
 
-1. **Create a plan** — read the issue and outline the approach before writing code. For anything non-trivial (more than a small, local change; anything touching security, the workspace boundary, concurrency or persistence), **stop and wait for approval** before implementing
-2. `git checkout dev && git checkout -b feat/issue-NNN-short-description`
-3. Implement
-4. `roslyn_get_diagnostics(severity: "errors")` — must be zero before continuing
-5. **First critic pass** — apply "Right Code" filter (see below); fix real bugs inline, discard noise; re-check diagnostics if anything was changed
-6. **Second critic pass** — same filter; anything remaining goes to **todos** (not implemented inline), unless it's a real correctness bug — those always get fixed regardless of pass number
-7. Commit with descriptive message + `Co-authored-by` trailer
-8. Push the feature branch and report: what changed, the verify results, any deviation from this loop. This is where the user may start a local review loop (see *Review loops*)
-9. **Submit a PR** targeting `dev` (`gh pr create`) — do not merge locally. The user may then start a full review loop on the PR, and the user merges
-10. Reference the issue in the PR description (e.g. `Fixes #NNN`) so merging closes it automatically; open follow-up issues for deferred todos and link them back to the original
+1. **Set the issue's status to _In progress_** — read it first: if it already is, another session has the issue, so ask before starting (see *Issue status*)
+2. **Create a plan** — read the issue and outline the approach before writing code. For anything non-trivial (more than a small, local change; anything touching security, the workspace boundary, concurrency or persistence), **stop and wait for approval** before implementing
+3. `git checkout dev && git pull --ff-only && git checkout -b feat/issue-NNN-short-description`
+4. Implement
+5. `roslyn_get_diagnostics(severity: "errors")` — must be zero before continuing
+6. **First critic pass** — apply "Right Code" filter (see below); fix real bugs inline, discard noise; re-check diagnostics if anything was changed
+7. **Second critic pass** — same filter; anything remaining goes to **todos** (not implemented inline), unless it's a real correctness bug — those always get fixed regardless of pass number
+8. Commit with descriptive message + `Co-authored-by` trailer
+9. Push the feature branch and report: what changed, the verify results, any deviation from this loop. This is where the user may start a local review loop (see *Review loops*)
+10. **Submit a PR** targeting `dev` (`gh pr create`) — do not merge locally. The user may then start a full review loop on the PR, and the user merges
+11. Reference the issue in the PR description (e.g. `Fixes #NNN`) so merging closes it automatically; open follow-up issues for deferred todos and link them back to the original
+
+### Issue status
+
+Several sessions, on several machines, may work on this repository at once. An issue's status says which ones are taken. It is GitHub's built-in issue status (in public preview), a field of the issue itself and not a Projects board. `gh issue` does not know it in every version, so read and set it through GraphQL.
+
+Read the status, the issue's id and the ids of the statuses there are:
+```
+gh api graphql -f query='{repository(owner:"MadQ",name:"RoslynMcp"){planningStatuses(first:20){nodes{id name}} issue(number:NNN){id status{name}}}}'
+```
+Set it, with the id of the issue and the id of _In progress_ from that answer, then read it again to see that it took:
+```
+gh api graphql -f query='mutation($i:ID!,$s:ID!){setIssueStatus(input:{issueId:$i,statusId:$s}){clientMutationId}}' -f i=ISSUE_ID -f s=STATUS_ID
+```
+
+- _Backlog_, _Todo_ or no status at all: the issue is free. _In progress_ or _In review_, and not set by this session: somebody has it. Stop and ask.
+- It is a sign, not a lock: two sessions that start one issue in the same moment both get it.
+- Work that is given up goes back to _Backlog_. A status such as _Done_ or _Not planned_ closes the issue, so leave those to the merge and the user.
+- When the status cannot be read or set (no permission, a changed preview), say so in the report and go on. Do not skip it silently.
 
 ### Critic Integration
 
