@@ -1208,7 +1208,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	// A solution that a file-anchored call kept because no project has its file: that missing file is
 	// the answer, not the solution (see ToolScope.FileInNoProject).
 	private static ToolResult ProjectNotInWorkspaceError(ProjectNotInWorkspaceException ex)
-		=> ex.IsSolution && activeScope.Value?.FileInNoProject is { } file
+		=> ex.IsSolution && activeScope.Value?.FileOutside is { } outside ? outside
+			: ex.IsSolution && activeScope.Value?.FileInNoProject is { } file
 			? new ErrorResult(
 				$"File '{file}' not found in any project of the solution.",
 				// With the root (#617), which for a solution is its directory: "the workspace root"
@@ -1271,10 +1272,29 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		=> new($"'{filePath}' is outside the workspace.", ProvidedPath: filePath)
 		{
 			Error = OutsideWorkspace,
-			Hint  = !boundary.IsUnderARoot(fullPath) && WorkspaceAbove(fullPath) is { } reachedBy
+			Hint  = boundary.IsUnderARoot(fullPath) ? LinkLeadsOut
+				: WorkspaceAbove(fullPath) is { } reachedBy
 				? $"It is reached through another workspace: pass projectPath: '{reachedBy}', and filePath as an absolute path or relative to that file's directory."
-				: "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed."
+				: LooseDirectoryOf(fullPath) is { } directory
+				? $"No solution or project file was found above it. Its directory can be opened as loose source files: pass projectPath: '{directory}', and filePath as an absolute path or relative to that directory. Every C# file below the directory is then loaded, without a project's references."
+				: LinkLeadsOut
 		};
+
+	const string LinkLeadsOut = "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed.";
+
+	// The directory of a refused path that no solution or project is above, where a workspace may be
+	// opened on it (#676): named as the projectPath that reaches the file, since "by its path from
+	// the workspace root" names nothing to try for a file that is not under that root. Null for a
+	// directory that is not there or that no workspace is opened on (a drive root, a home directory).
+	static string? LooseDirectoryOf(string fullPath)
+	{
+		try {
+			return Path.GetDirectoryName(fullPath) is { Length: > 0 } directory && Directory.Exists(directory) && SecurityBoundary.MayBeTrusted(directory) ? directory : null;
+		}
+		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) {
+			return null;
+		}
+	}
 
 	// How far above a refused path a solution or project is looked for.
 	const int MaxWorkspaceAncestors = 8;
@@ -1354,10 +1374,13 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// <summary>
 	///     The answer of a tool that reads a C# file from the compilation, for a path no document has;
 	///     with the root a relative path was looked for in, as <see cref="FileNotFoundError"/> says it
-	///     (#617). The root is the caller's own, the one its lookup of the file used.
+	///     (#617). The root is the caller's own, the one its lookup of the file used. A rooted path
+	///     the boundary refuses is no document because it is outside, and is answered as that (#676):
+	///     a solution with one project has a compilation to ask, which then held no such file.
 	/// </summary>
-	protected static ErrorResult NotInCompilationError(string? filePath, string rootPath)
-		=> new($"File '{filePath}' not found in the compilation.") { Hint = TakenFrom(filePath, rootPath) };
+	protected static ToolResult NotInCompilationError(string? filePath, string rootPath)
+		=> activeScope.Value?.FileOutside is { } outside ? outside
+			: new ErrorResult($"File '{filePath}' not found in the compilation.") { Hint = TakenFrom(filePath, rootPath) };
 	
 	/// <summary>
 	///     What a file path is resolved for (#575). A read takes a file that only shares the path's
@@ -1572,7 +1595,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		// Per file: a tool that resolves several files in one call must not carry one file's answer
 		// over to the next.
 		if(activeScope.Value is { } current)
-			current.FileInNoProject = null;
+			(current.FileInNoProject, current.FileOutside) = (null, null);
 		
 		CallLanding.Current?.Clear();
 		
@@ -1675,8 +1698,15 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			// No project has the file: a new file, a non-source file, or a wrong name. The solution
 			// stays (see ToolScope.FileInNoProject).
-			else if(activeScope.Value is { } scope && ResolvedSolutionPath(defaultPath) is not null)
+			else if(activeScope.Value is { } scope && ResolvedSolutionPath(defaultPath) is not null) {
+				
 				scope.FileInNoProject = asGiven;
+				
+				// A rooted path the boundary refuses is in no project because it is outside, and is
+				// answered as that by whichever guard fails for the solution (#676).
+				if(Path.IsPathRooted(filePath) && Path.GetFullPath(filePath) is var full && workspace.GetSecurityBoundary(defaultPath) is var boundary && !boundary.IsPathAllowed(full))
+					scope.FileOutside = OutsideWorkspaceError(asGiven ?? filePath, full, boundary);
+			}
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {
 			

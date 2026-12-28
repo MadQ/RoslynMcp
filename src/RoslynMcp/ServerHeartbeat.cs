@@ -216,6 +216,49 @@ internal static class ServerHeartbeat
         }
     }
 
+    /// <summary>
+    ///     The roots of the servers that serve a session's directory (#676), as their heartbeats
+    ///     name them: with the directory itself, where the session's own files are. Empty when
+    ///     none is found or nothing can be read; a heartbeat without a root names none.
+    /// </summary>
+    internal static string[] RootsFor(string? workingDirectory)
+    {
+        var roots = new List<string>();
+
+        try {
+
+            if(!Directory.Exists(HeartbeatDir))
+                return [];
+
+            var cutoff  = DateTime.UtcNow.AddSeconds(-StaleSeconds);
+            var session = workingDirectory is { Length: > 0 } ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory)) : null;
+
+            foreach(var file in Directory.EnumerateFiles(HeartbeatDir, "heartbeat.*")) {
+
+                try {
+
+                    if(File.GetLastWriteTimeUtc(file) < cutoff || !Serves(file, session))
+                        continue;
+
+                    using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+
+                    reader.ReadLine();
+
+                    if(reader.ReadLine() is { Length: > 0 } root)
+                        roots.Add(Path.TrimEndingDirectorySeparator(root));
+                }
+                catch { }
+
+                if(roots.Count == 4)
+                    break;
+            }
+        }
+        catch { }
+
+        return [.. roots];
+    }
+
     // Whether the server of one heartbeat file serves the session's directory.
     static bool Serves(string heartbeatFile, string? session)
     {

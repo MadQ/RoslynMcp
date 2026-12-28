@@ -74,7 +74,7 @@ internal static partial class HookCommand
 	///     The hint for an intercepted built-in tool, or <see langword="null"/> when the tool is not
 	///     one the hook redirects or its target is neither a C# file nor a project or props file.
 	/// </summary>
-	static Hint? HintForTool(string toolName, JsonObject? toolArgs)
+	static Hint? HintForTool(string toolName, JsonObject? toolArgs, Lazy<string[]?>? homes)
 	{
 		var (category, suggestion, shortForm) = readTools.Contains(toolName) ? ("read", ReadSuggestion, ShortRead)
 			: searchTools.Contains(toolName) ? ("search", SearchSuggestion, ShortSearch)
@@ -85,6 +85,27 @@ internal static partial class HookCommand
 		if(category is null)
 
 			return null;
+
+		// A file or a directory given in full that is scratch outside the session (#676): the tools
+		// the hint names do not reach it without a projectPath.
+		if(toolArgs is not null) {
+
+			var given   = 0;
+			var scratch = 0;
+
+			foreach(var field in fileFields)
+				if(toolArgs[field] is JsonValue value && value.GetValueKind() == JsonValueKind.String) {
+
+					given++;
+
+					if(ShellCommand.ScratchOutside(value.GetValue<string>(), homes))
+						scratch++;
+				}
+
+			if(given > 0 && scratch == given)
+
+				return null;
+		}
 
 		var kinds = TargetKinds(toolName, toolArgs);
 
@@ -196,6 +217,21 @@ internal static partial class HookCommand
 		}
 	}
 
+	// Where the session's own files are: its directory and the roots of the servers that serve it.
+	// Null when the event named no directory, and then no path is taken for scratch outside it.
+	static string[]? HomesOf(string? workingDirectory)
+	{
+		if(workingDirectory is not { Length: > 0 })
+
+			return null;
+
+		try {
+			return [Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory)), .. ServerHeartbeat.RootsFor(workingDirectory)];
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException) {
+			return null;
+		}
+	}
 	public static int Run(string[] args)
 	{
 		// Opt-in hook logging. Voluminous in normal operation (every file op in an agent
@@ -277,6 +313,11 @@ internal static partial class HookCommand
 			// Claude Code's session; Copilot CLI's events carry none, and get every hint in full.
 			sessionId = node["session_id"] is JsonValue session && session.GetValueKind() == JsonValueKind.String ? session.GetValue<string>() : null;
 
+			// The session's directory and the roots of the servers that serve it, read only when a
+			// path that looks like scratch is to be placed.
+			var cwdForHomes = workingDirectory;
+			var homes       = new Lazy<string[]?>(() => HomesOf(cwdForHomes));
+
 			Hint? candidate = null;
 			
 			if(toolName is not null && shellTools.Contains(toolName)) {
@@ -284,11 +325,11 @@ internal static partial class HookCommand
 				// A shell hint carries the call for the command at hand, so it has no short form; the
 				// kind only decides whether the line that loads the tools comes with it.
 				if(toolArgs?["command"] is JsonValue command && command.GetValueKind() == JsonValueKind.String
-				   && ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase), trace) is { } shellHint)
+				   && ShellCommand.HintFor(command.GetValue<string>(), powerShell: toolName.Equals("powershell", StringComparison.OrdinalIgnoreCase), trace, homes) is { } shellHint)
 					candidate = new Hint("shell", shellHint, shellHint);
 			}
 			else if(toolName is not null)
-				candidate = HintForTool(toolName, toolArgs);
+				candidate = HintForTool(toolName, toolArgs, homes);
 
 			if(candidate is null) {
 

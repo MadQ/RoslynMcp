@@ -252,7 +252,7 @@ static partial class HookCommand
 		///     <paramref name="powerShell"/>, by PowerShell; <see langword="null"/> for a command
 		///     that gets none. One hint per pipeline, three at most.
 		/// </summary>
-		internal static string? HintFor(string command, bool powerShell) => HintFor(command, powerShell, null);
+		internal static string? HintFor(string command, bool powerShell) => HintFor(command, powerShell, null, null);
 		
 		/// <summary>
 		///     What a command was to the hook, for its log entry (#668): the kinds of the hints it got,
@@ -322,6 +322,66 @@ static partial class HookCommand
 			})
 		;
 		
+		/// <summary>
+		///     Whether a path names a scratch file outside the session (#676): one through a temporary
+		///     directory (<see cref="Elsewhere"/>) that is given in full and lies under none of
+		///     <paramref name="homes"/>, the session's directory and the roots of the servers that
+		///     serve it. The hint for such a file named a call that does not work there without a
+		///     <c>projectPath</c>: decompiled source and throwaway scripts in a scratch directory got
+		///     the advice, and the tool then refused the path. A relative path is the session's own,
+		///     and so is everything while the session's directory is not known; a workspace that
+		///     itself lies in a temporary directory keeps its hints, being a home.
+		/// </summary>
+		internal static bool ScratchOutside(string path, Lazy<string[]?>? homes)
+		{
+			if(homes is null || path.Length == 0 || !Elsewhere(path))
+				
+				return false;
+			
+			// A variable's directory ($TMPDIR/x.cs, %TEMP%\x.cs) cannot be compared, and is scratch by its name.
+			if(path[0] is '$' or '%')
+				
+				return homes.Value is not null;
+			
+			string full;
+			
+			// Git Bash's spelling of a drive: /d/Temp/x.cs.
+			if(OperatingSystem.IsWindows() && path.Length >= 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == '/')
+				full = $"{path[1]}:{path[2..]}";
+			
+			else if(Path.IsPathFullyQualified(path))
+				full = path;
+			
+			// /tmp/x.cs on Windows is the shell's own temporary directory, which is no drive's.
+			else if(path[0] == '/')
+				
+				return OperatingSystem.IsWindows() && homes.Value is not null;
+			
+			else
+				return false;
+			
+			if(homes.Value is not { } known)
+				
+				return false;
+			
+			try {
+				
+				full = Path.GetFullPath(full);
+				
+				foreach(var home in known)
+					if(SecurityBoundary.PathComparer.Equals(full, home) || SecurityBoundary.IsUnderDirectory(full, home))
+						
+						return false;
+				
+				return true;
+			}
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException) {
+				
+				// A path that cannot be read as one says nothing: the hint stays.
+				return false;
+			}
+		}
+		
 		static void Note(Trace trace, List<string> tokens, Stage? stage, bool loose)
 		{
 			var at = ProgramAt(tokens, 0, out _);
@@ -371,7 +431,7 @@ static partial class HookCommand
 			return !fed && at < tokens.Count && ProgramName(tokens[at]).ToLowerInvariant() == "cut" && trimArguments.IsMatch(string.Join(' ', tokens.Skip(at + 1)));
 		}
 		
-		internal static string? HintFor(string command, bool powerShell, Trace? trace)
+		internal static string? HintFor(string command, bool powerShell, Trace? trace, Lazy<string[]?>? homes)
 		{
 			var hints  = new List<string>();
 			var csharp = false;
@@ -389,6 +449,12 @@ static partial class HookCommand
 			foreach(var pipeline in Split(command, powerShell, loose)) {
 				
 				Stage? best = null;
+				
+				// The files the pipeline's stages name, and whether a stage works on files it did not
+				// name (an extension, a directory): a pipeline whose files are all scratch files
+				// outside the session gets no hint (see ScratchOutside).
+				var named    = new List<string>();
+				var unscoped = false;
 				
 				// The stages at the pipeline's end that only trim lines: the one before them is its last.
 				var last = pipeline.Count - 1;
@@ -452,6 +518,9 @@ static partial class HookCommand
 						if(s.Kinds == Kinds.None)
 							continue;
 						
+						named.AddRange(s.Targets);
+						unscoped |= !s.Inherited && s.Targets.Count == 0;
+						
 						if(s.Family == Family.Read)
 							readKinds |= s.Kinds;
 						
@@ -463,7 +532,7 @@ static partial class HookCommand
 					}
 				}
 				
-				if(best is not null) {
+				if(best is not null && (unscoped || named.Count == 0 || !named.TrueForAll(target => ScratchOutside(target, homes)))) {
 					
 					var hint = FileHint(best, withCall: !moved);
 					

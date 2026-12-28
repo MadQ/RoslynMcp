@@ -90,6 +90,9 @@ static class RepositoryRootTests
 		// What a link inside the repository must not reach.
 		var secret = fx.Write("outside/secret.txt", "outside the repository\n");
 		
+		// A C# file outside every root with no project above it in the fixture (#676).
+		var outsideSource = fx.Write("outside/Loose.cs", "public class OutsideLoose { }\n");
+		
 		var otherProject = fx.PathOf("other/Other.csproj");
 		var otherNotes   = fx.Write("other/notes.txt", "other notes\n");
 		
@@ -165,6 +168,36 @@ static class RepositoryRootTests
 				return ErrorOf(written) is { } writeError || !File.Exists(created)
 					? (false, $"FAIL  (the new file was not created: {written?.ToJsonString()})")
 					: (true, "PASS  (read, and created)");
+			}),
+			
+			// A C# file outside the workspace, asked of the solution (#676). The compilation was asked
+			// for a document at the path before the boundary's refusal was returned, a solution has
+			// none, and "not found in any project of the solution" was the answer for a file that is
+			// there. The hint must name what reaches it: the project above the one file, the directory
+			// of the other, which is then read through it. (A project file left in the machine's own
+			// temporary directory would be named for the loose file instead; either is a projectPath.)
+			new("repository root: a C# file outside the workspace is said to be outside, with the projectPath that reaches it", async () =>
+			{
+				var read    = await Read(outsideSource, solution);
+				var outline = await ctx.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = outsideSource, projectPath = solution });
+				var beside  = await Read(fx.PathOf("other/Other.cs"), solution);
+				
+				var hint       = read?["hint"]?.GetValue<string>() ?? "";
+				var besideHint = beside?["hint"]?.GetValue<string>() ?? "";
+				
+				if(!Refused(read) || !Refused(outline) || !Refused(beside))
+					
+					return (false, $"FAIL  (read: {read?.ToJsonString()}; outline: {outline?.ToJsonString()}; beside a project: {beside?.ToJsonString()})");
+				
+				if(!besideHint.Contains("Other.csproj") || !(hint.Contains(fx.PathOf("outside")) && hint.Contains("loose source files") || hint.Contains("another workspace")))
+					
+					return (false, $"FAIL  (hints: '{hint}'; beside a project: '{besideHint}')");
+				
+				var followed = await Read(outsideSource, fx.PathOf("outside"));
+				
+				return ErrorOf(followed) is { } followedError
+					? (false, $"FAIL  (the read with the directory as projectPath failed: {followedError})")
+					: (true, "PASS  (refused as outside by the read and the outline, and read through its directory)");
 			}),
 			
 			// Where the trust ends. Without this the tests above pass for a boundary that trusts

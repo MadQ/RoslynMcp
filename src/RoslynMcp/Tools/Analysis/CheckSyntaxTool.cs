@@ -92,7 +92,7 @@ internal sealed partial class CheckSyntaxTool : RoslynMcpTool
 				
 				if(file is null)
 					
-					return scope.Error(NotInCompilationError(filePath, rootPath));
+					return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 				
 				if(Placement.Place(compilation, file, code, wrapInClass, containingType, out var candidates, out var unmatched, cancellationToken) is not { } placed)
 					

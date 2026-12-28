@@ -719,6 +719,52 @@ static class HookHintTests
 			}),
 		};
 		
+		// A scratch file outside the session (#676): decompiled source in a temporary directory got
+		// the read hint, and the call it named was refused, since the file is outside the workspace.
+		// The directory is named tmp by the test itself: the system's temporary directory has no
+		// such part on macOS. What must keep its hint is the other half: a session that itself
+		// works in a temporary directory, as every fixture of this harness does, and a command
+		// that names a file of the session beside the scratch one.
+		tests.Add(new("hook: a scratch file outside the session gets no hint, a session in a temporary directory keeps its hints", async () => {
+			
+			var root       = Path.Combine(TestFixtures.TempRoot, $"hook-scratch.{Guid.NewGuid():N}");
+			var heartbeats = Path.Combine(root, "heartbeats");
+			var session    = Path.Combine(root, "repo");
+			var inTemp     = Path.Combine(root, "tmp", "repo");
+			var scratch    = Path.Combine(root, "tmp", "Decompiled.cs").Replace('\\', '/');
+			var own        = Path.Combine(inTemp, "src", "Foo.cs").Replace('\\', '/');
+			
+			Directory.CreateDirectory(heartbeats);
+			
+			try {
+				
+				async Task<bool> Hinted(string cwd, string toolName, object input)
+				{
+					File.WriteAllText(Path.Combine(heartbeats, "heartbeat.4194304"), $"4194304\n{cwd}");
+					
+					var output = await RunHookAsync(ctx,
+						new { hook_event_name = "PreToolUse", cwd, session_id = Guid.NewGuid().ToString(), tool_name = toolName, tool_input = input },
+						heartbeats);
+					
+					return output?["hookSpecificOutput"]?["additionalContext"] is not null;
+				}
+				
+				var read    = await Hinted(session, "Read", new { file_path = scratch });
+				var shell   = await Hinted(session, "Bash", new { command = $"cat {scratch} | head -40" });
+				var search  = await Hinted(session, "Bash", new { command = $"grep -n Foo {scratch}" });
+				var mixed   = await Hinted(session, "Bash", new { command = $"cat {scratch} src/Foo.cs" });
+				var ownRead = await Hinted(inTemp, "Read", new { file_path = own });
+				var ownCat  = await Hinted(inTemp, "Bash", new { command = $"cat {own}" });
+				
+				return !read && !shell && !search && mixed && ownRead && ownCat
+					? (true, "PASS")
+					: (false, $"FAIL  (hinted: scratch Read {read}, cat {shell}, grep {search} (all expected false); scratch beside a session file {mixed}, Read in a session under tmp {ownRead}, cat there {ownCat} (all expected true))");
+			}
+			finally {
+				Directory.Delete(root, recursive: true);
+			}
+		}));
+		
 		return new TestGroup($"Hook Hint ({tests.Count} tests)", tests);
 	}
 	

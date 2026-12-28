@@ -181,6 +181,15 @@ internal abstract partial class RoslynMcpTool
 		internal string? FileInNoProject { get; set; }
 		
 		/// <summary>
+		///     The boundary's refusal of that <c>filePath</c>, where it is a rooted path outside the
+		///     workspace (#676). A file in no project is "not found" only when it could have been in
+		///     one: a C# file in a scratch directory was answered "not found in any project of the
+		///     solution", while the same path without the extension was told that it is outside and
+		///     how it is reached.
+		/// </summary>
+		internal PathErrorResult? FileOutside { get; set; }
+		
+		/// <summary>
 		///     Records that the answer is a page computed by its query, with the rest of the result kept for the next
 		///     (#498): <c>STORED</c> in the log, unless the call already missed a token's entry, which
 		///     says more. An answer that fits one page keeps nothing and is not tagged at all: the tag
