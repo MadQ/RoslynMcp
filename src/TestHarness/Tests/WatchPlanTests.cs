@@ -22,7 +22,7 @@ using System.Text.Json.Nodes;
 ///         and a test would hold the gap in place.
 ///     </para>
 /// </summary>
-static class WatchPlanTests
+static partial class WatchPlanTests
 {
 	// One more than WatchPlanner.MaxRoots: each such directory is a watcher of its own in a split.
 	const int Packages = 33;
@@ -97,29 +97,7 @@ static class WatchPlanTests
 		
 		// The messages of the log's watch lines for one fixture, found by its directory's name: a
 		// path in a log line is JSON, its separators escaped.
-		string[] WatchLines(FixtureProject fx)
-		{
-			if(!ServerLog.TryRead(serverLogDir, serverLogGlob, 1, out var lines, out _))
-				
-				return [];
-			
-			var name = Path.GetFileName(fx.Dir);
-			
-			return [..
-				lines.Where(line => line.Contains(name, StringComparison.Ordinal) && line.Contains("\"message\":\"Watch — ", StringComparison.Ordinal))
-					.Select(line => {
-						
-						try {
-							
-							return JsonNode.Parse(line)?["message"]?.GetValue<string>() ?? line;
-						}
-						catch(System.Text.Json.JsonException) {
-							
-							return line;
-						}
-					})
-			];
-		}
+		string[] WatchLines(FixtureProject fx) => WatchLinesOf(serverLogDir, serverLogGlob, fx);
 		
 		// The start line is written once the background start is over, which is after the load
 		// answered: polled for, rather than read once.
@@ -191,6 +169,34 @@ static class WatchPlanTests
 			
 			new("watch plans: a project too big to split is watched by one recursive watcher", () => ShapeIsAsync(fallback, "fallback")),
 			
+			// A skipped directory that appears asks for a new split (#312), and here there is none
+			// to be had: the planner answers with the one recursive watcher again. Taken for a
+			// change, every directory an install makes would walk the whole tree once more. So the
+			// server looks once and then not again before the next reload: one line in the log
+			// after two directories that came further apart than the second it collects them for.
+			new("watch plans: fallback shape: a node_modules that appears is looked at once and changes nothing", async () =>
+			{
+				if(!await SettleAsync(fallback.Csproj!))
+					
+					return (false, "FAIL  (precondition: reload_pending never cleared)");
+				
+				int Looked() => WatchLines(fallback).Count(line => line.Contains("the watchers stay as they are", StringComparison.Ordinal));
+				
+				Directory.CreateDirectory(fallback.PathOf("late/one/node_modules/pkg"));
+				
+				var deadline = DateTime.UtcNow.AddSeconds(15);
+				
+				while(Looked() == 0 && DateTime.UtcNow < deadline)
+					await Task.Delay(200);
+				
+				Directory.CreateDirectory(fallback.PathOf("late/two/node_modules/pkg"));
+				await Task.Delay(2500);
+				
+				return Looked() == 1
+					? (true, "PASS")
+					: (false, $"FAIL  (looked {Looked()} time(s), expected 1; watch lines: {string.Join(" | ", WatchLines(fallback))})");
+			}),
+			
 			new("watch plans: fallback shape: a new .cs flags a reload", async () =>
 			{
 				if(!await SettleAsync(fallback.Csproj!))
@@ -230,8 +236,14 @@ static class WatchPlanTests
 			}),
 		};
 		
+		var late = await BuildLateAsync(ctx);
+		
+		tests.AddRange(late.Tests);
+		
 		return new TestGroup($"Watch Plans ({tests.Count} tests)", tests, Teardown: async () =>
 		{
+			await late.TeardownAsync();
+			
 			await SettleAsync(solution);
 			await SettleAsync(fallback.Csproj!);
 			

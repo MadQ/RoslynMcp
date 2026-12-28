@@ -688,6 +688,15 @@ every `TryApplyChanges`, which then toggled `EnableRaisingEvents` (it no longer 
 - **Non-recursive roots adopt new directories.** A directory created or moved under one gets a
   recursive watcher, and the files already in it are reported — `mkdir` and the first write into it
   are milliseconds apart.
+- **A never-input directory that appears later splits the watchers (#312).** `npm install`,
+  `git init` or a restore into `packages` makes one below a recursive root, where on Linux every
+  directory in it would get a watch, for events that are dropped. A second after the first sign
+  of one (`SplitSoon`; an install raises thousands of events, and the plan never enters the
+  directory, so there is no need to wait for its end) the watchers are planned again, and
+  `ReconcileMissedChanges` covers the moment in which the old ones are gone and the new ones not
+  yet live, with the limits listed above. The split saves watches and must not cost coverage: it
+  is not made when the planner would change to another shape (then not tried again before the
+  next reload), and it is taken back when one of its watchers cannot start.
 - **A directory that moves is one event.** Nothing is raised for the files in it, so recursive
   roots ask for directory events too. One that arrives has its files reported, as above. One
   that leaves is reported as a delete of its own path, and the flush adds the tracked files below
