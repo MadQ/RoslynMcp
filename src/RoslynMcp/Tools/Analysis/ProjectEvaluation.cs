@@ -27,6 +27,11 @@ namespace RoslynMcp.Tools;
 ///         condition; which of several won is MSBuild's to say, so an element is only marked when
 ///         its text is the evaluated value. The SDK's own files are not searched: nobody edits them.
 ///     </para>
+///     <para>
+///         Items are evaluated by the same run (#538, <c>-getItem</c>): each with its include, the
+///         metadata that is its own and the file that declared it, which MSBuild does say for an
+///         item. What a target would add is not there, since none runs.
+///     </para>
 /// </summary>
 internal static partial class ProjectEvaluation
 {
@@ -44,6 +49,26 @@ internal static partial class ProjectEvaluation
 	// no quote or space.
 	[GeneratedRegex(@"\A[A-Za-z0-9_.+\-]+\z")]
 	private static partial Regex GlobalValue();
+	
+	// An MSBuild item type: no '.', which a property name may hold and an item type may not.
+	[GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_\-]*\z")]
+	private static partial Regex ItemType();
+	
+	/// <summary>Why <paramref name="type"/> cannot be passed to MSBuild as an item type, or null when it can.</summary>
+	public static string? InvalidItemType(string type) => ItemType().IsMatch(type)
+		? null
+		: $"'{(type.Length > 60 ? type[..60] + "…" : type)}' is not an MSBuild item type: letters, digits, '_' and '-', starting with a letter or '_'. Write 'ItemType' or 'ItemType:Include', e.g. 'PackageReference' or 'Compile:*.g.cs'.";
+	
+	// What MSBuild derives for every item from its include and the file that declared it: fifteen
+	// values an item, of which only the declaring file says anything the include does not.
+	static readonly HashSet<string> wellKnownMetadata = new(StringComparer.OrdinalIgnoreCase) {
+		"Identity", "FullPath", "RootDir", "Filename", "Extension", "RelativeDir", "Directory", "RecursiveDir",
+		"ModifiedTime", "CreatedTime", "AccessedTime",
+		"DefiningProjectFullPath", "DefiningProjectDirectory", "DefiningProjectName", "DefiningProjectExtension"
+	};
+	
+	/// <summary>An item as MSBuild evaluated it: its include, the metadata that is its own, and the file that declared it.</summary>
+	public sealed record Item(string Include, Dictionary<string, string> Metadata, string? DefinedIn);
 	
 	// Asked for with every evaluation, so that there are always two properties: MSBuild prints one
 	// property bare and several as JSON. A name no project sets and no caller asks for, since it
@@ -73,15 +98,20 @@ internal static partial class ProjectEvaluation
 	}
 	
 	/// <summary>The values MSBuild evaluated, by property name as asked for, or why there are none.</summary>
-	public sealed record Evaluated(Dictionary<string, string>? Values, string? Failure);
+	public sealed record Evaluated(Dictionary<string, string>? Values, string? Failure)
+	{
+		/// <summary>The items of each type asked for, by type; a type the project has no item of is there with none.</summary>
+		public Dictionary<string, List<Item>> Items { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+	}
 	
 	/// <summary>
 	///     Evaluates <paramref name="projectFile"/> and returns the value of each of
 	///     <paramref name="names"/>: empty for a property that is not set, which MSBuild does not
-	///     tell from one set to nothing. Takes the MSBuild gate, as every <c>dotnet</c> run does.
+	///     tell from one set to nothing; and the items of each of <paramref name="itemTypes"/>, as
+	///     the evaluation alone leaves them. Takes the MSBuild gate, as every <c>dotnet</c> run does.
 	/// </summary>
 	public static async Task<Evaluated> EvaluateAsync(
-		string projectFile, IReadOnlyCollection<string> names, string? configuration, string? targetFramework, BuildSettings settings,
+		string projectFile, IReadOnlyCollection<string> names, IReadOnlyCollection<string> itemTypes, string? configuration, string? targetFramework, BuildSettings settings,
 		Action<string> record, CancellationToken cancellationToken)
 	{
 		// The project's own directory: dotnet picks the SDK by the global.json above where it is
@@ -91,6 +121,7 @@ internal static partial class ProjectEvaluation
 		List<string> args = ["msbuild", projectFile, "-nologo", "-tl:off", $"-getProperty:{Sentinel}"];
 		
 		args.AddRange(names.Select(name => $"-getProperty:{name}"));
+		args.AddRange(itemTypes.Select(type => $"-getItem:{type}"));
 		
 		// The workspace's own configuration and properties (#603), with the configuration this
 		// call names in place of the workspace's where it names one.
@@ -147,7 +178,46 @@ internal static partial class ProjectEvaluation
 				if(!property.NameEquals(Sentinel))
 					values[property.Name] = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() ?? "" : property.Value.GetRawText();
 			
-			return new(values, null);
+			var items = new Dictionary<string, List<Item>>(StringComparer.OrdinalIgnoreCase);
+			
+			if(document.RootElement.TryGetProperty("Items", out var kinds) && kinds.ValueKind == JsonValueKind.Object)
+				foreach(var kind in kinds.EnumerateObject()) {
+					
+					if(kind.Value.ValueKind != JsonValueKind.Array)
+						continue;
+					
+					var ofKind = new List<Item>(kind.Value.GetArrayLength());
+					
+					foreach(var one in kind.Value.EnumerateArray()) {
+						
+						if(one.ValueKind != JsonValueKind.Object)
+							continue;
+						
+						var     include   = "";
+						string? definedIn = null;
+						var     metadata  = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+						
+						foreach(var entry in one.EnumerateObject()) {
+							
+							var value = entry.Value.ValueKind == JsonValueKind.String ? entry.Value.GetString() ?? "" : entry.Value.GetRawText();
+							
+							if(entry.NameEquals("Identity"))
+								include = value;
+							
+							else if(entry.NameEquals("DefiningProjectFullPath"))
+								definedIn = value.Length > 0 ? value : null;
+							
+							else if(!wellKnownMetadata.Contains(entry.Name))
+								metadata[entry.Name] = value;
+						}
+						
+						ofKind.Add(new(include, metadata, definedIn));
+					}
+					
+					items[kind.Name] = ofKind;
+				}
+			
+			return new(values, null) { Items = items };
 		}
 		catch(JsonException ex) {
 			
@@ -208,6 +278,73 @@ internal static partial class ProjectEvaluation
 	
 	[GeneratedRegex("%([0-9A-Fa-f]{2})")]
 	private static partial Regex Escaped();
+	
+	// A property read in a value: $(Name), also where a property function follows the name.
+	[GeneratedRegex(@"\$\(\s*([A-Za-z_][A-Za-z0-9_\-]*)")]
+	private static partial Regex PropertyReference();
+	
+	// Shorter than this is no secret, and is in every other value: 'true', '1', a drive.
+	const int MinEnvironmentValueLength = 6;
+	
+	/// <summary>
+	///     The values of this process's environment variables that <paramref name="files"/> could put
+	///     into an item (#538): a variable a file reads as <c>$(Name)</c> and no file sets. An item
+	///     has no name to compare with the environment, as a property has
+	///     (<see cref="IsEnvironmentValue"/>), so what is looked for is the reference: without one
+	///     in the files a person edits, no item of theirs holds the variable. A condition is not a
+	///     value: <c>'$(CI)' == 'true'</c> puts nothing into an item, and is in every other
+	///     repository. Each value as it is and as MSBuild unescapes it. Not found: a property
+	///     function that reads the environment itself, which the property rule does not find either.
+	///     With <paramref name="everyVariable"/> the files vouch for nothing and every variable counts
+	///     as read: the caller's word that the files read here may not be the ones evaluated.
+	/// </summary>
+	public static List<string> ReferencedEnvironmentValues(List<(string Path, XDocument Document)> files, Func<string, bool> exempt, bool everyVariable)
+	{
+		var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		
+		void Read(string text)
+		{
+			if(text.Contains("$(", StringComparison.Ordinal))
+				foreach(Match reference in PropertyReference().Matches(text))
+					referenced.Add(reference.Groups[1].Value);
+		}
+		
+		foreach(var (_, document) in files)
+			foreach(var element in document.Descendants()) {
+				
+				foreach(var attribute in element.Attributes())
+					if(attribute.Name.LocalName != "Condition")
+						Read(attribute.Value);
+				
+				foreach(var text in element.Nodes().OfType<XText>())
+					Read(text.Value);
+			}
+		
+		var values = new List<string>();
+		
+		if(referenced.Count == 0 && !everyVariable)
+			
+			return values;
+		
+		foreach(System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables()) {
+			
+			if(variable.Key is not string key || variable.Value is not string { Length: >= MinEnvironmentValueLength } held || exempt(key))
+				continue;
+			
+			// A property a file sets is the file's, whatever the environment has under its name.
+			if(!everyVariable && (!referenced.Contains(key) || files.Any(file => file.Document.Descendants().Any(element =>
+				element.Name.LocalName.Equals(key, StringComparison.OrdinalIgnoreCase)
+				&& element.Parent is { Name.LocalName: "PropertyGroup" } group && !group.Ancestors().Any(ancestor => ancestor.Name.LocalName == "Target")))))
+				continue;
+			
+			values.Add(held);
+			
+			if(Escaped().Replace(held, match => ((char) Convert.ToInt32(match.Groups[1].Value, 16)).ToString()) is var unescaped && unescaped != held && unescaped.Length >= MinEnvironmentValueLength)
+				values.Add(unescaped);
+		}
+		
+		return values;
+	}
 	
 	// The lines of an output that say what went wrong, or all of it when none says so.
 	static string ErrorLines(string output)

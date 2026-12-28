@@ -374,6 +374,11 @@ static class HookHintTests
 				expected: ["roslyn_get_project_info with properties"],
 				absent:   ["roslyn_edit_project"]),
 			
+			Shell(ctx, "dotnet msbuild -getItem gets the project info hint", "Bash",
+				"dotnet msbuild src/App/App.csproj -getItem:PackageReference",
+				expected: ["roslyn_get_project_info with properties", "evaluatedItems"],
+				absent:   ["roslyn_edit_project"]),
+			
 			// What is outdated is asked of the feeds, which no tool here does.
 			PassThrough(ctx, "dotnet list package --outdated passes through",
 				new { hook_event_name = "PreToolUse", tool_name = "Bash", tool_input = new { command = "dotnet list package --outdated" } }),

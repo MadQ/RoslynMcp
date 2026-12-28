@@ -19,7 +19,15 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 	private static readonly Regex NuGetPattern = new(@"[/\\]packages[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]", RegexOptions.Compiled | RegexOptions.IgnoreCase)
 	;
 	
-	const int MaxDeclaredItems = 200;
+	const int MaxDeclaredItems  = 200;
+	const int MaxEvaluatedItems = 100;
+	const int MaxItemKinds      = 10;
+	
+	// The Include part of an 'ItemType:Include' entry, with * and ? as wildcards over the whole
+	// include and either slash as the other.
+	static Regex ItemGlob(string pattern) => new(
+		"^" + Regex.Escape(pattern.Trim().Replace('\\', '/')).Replace("\\*", ".*").Replace("\\?", ".") + "$",
+		RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 	
 	/// <summary>
 	///     Where the items a call asks about are declared (#527): each element of an asked kind
@@ -32,15 +40,11 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 	{
 		if(evaluating)
 			
-			return (new ErrorResult("items is answered alone: properties, configuration and targetFramework belong to a call without it."), "", null);
+			return (new ErrorResult("items is answered alone: properties, evaluatedItems, configuration and targetFramework belong to a call without it.", "items answers where items are declared, from the text of the project files; evaluatedItems answers the items MSBuild evaluates for one project."), "", null);
 		
 		if(!isMSBuild)
 			
 			return (new ErrorResult("There is no project file to read items from: the workspace was built from the source files of a directory (AdhocWorkspace)."), "", null);
-		
-		static System.Text.RegularExpressions.Regex Glob(string pattern) => new(
-			"^" + System.Text.RegularExpressions.Regex.Escape(pattern.Trim().Replace('\\', '/')).Replace("\\*", ".*").Replace("\\?", ".") + "$",
-			System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 		
 		var asked = new List<(System.Text.RegularExpressions.Regex Type, System.Text.RegularExpressions.Regex? Include)>();
 		
@@ -53,7 +57,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 				
 				return (new ErrorResult($"'{(item.Length > 60 ? item[..60] + "…" : item)}' names no kind of item. Write 'ItemType' or 'ItemType:Include', e.g. 'PackageReference:Newtonsoft.*'."), "", null);
 			
-			asked.Add((Glob(type), colon < 0 || item[(colon + 1)..].Trim() is not { Length: > 0 } include ? null : Glob(include)));
+			asked.Add((ItemGlob(type), colon < 0 || item[(colon + 1)..].Trim() is not { Length: > 0 } include ? null : ItemGlob(include)));
 		}
 		
 		if(!TryResolveFileContext(projectPath, out _, out var boundary, out var contextError))
@@ -171,6 +175,10 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			"For one project (not a solution), version is the evaluated Version, and properties: ['RuntimeIdentifiers', 'OutputPath', ...] " +
 			"returns the evaluated value of each property named, as a build would see it: MSBuild evaluates the project (dotnet msbuild, no target runs, about a second). " +
 			"configuration and targetFramework say what to evaluate for, since a value can depend on both; without them the evaluation is made as the workspace is loaded (loaded_under names a configuration or properties the session set; else the project's defaults). " +
+			"evaluatedItems: ['PackageReference', 'Compile:*.g.cs'] returns, by the same evaluation, the items of each kind as a build starts with them, a glob's and the SDK's included: " +
+			"evaluated_items: [{ item_type, total, items: [{ include, metadata, defined_in }] }], with the metadata that is the item's own (Version, PrivateAssets, Link; not the path parts MSBuild derives for every item), " +
+			"the file that declared it (by name alone for a file of the SDK or a package), and the first 100 of a kind (total counts all; narrow with 'ItemType:Include', * and ? as wildcards). " +
+			"No target runs, so an item a target adds is not there. Under central package management a PackageReference has no Version until restore: central_version and central_version_in give its PackageVersion pin. " +
 			"A property that is not set has an empty value. A value that is an environment variable of the server process and that no project file sets is not given: the property says withheld. Each property comes with set_in: the elements that set it in the project file, in the " +
 			"Directory.Build.props / Directory.Build.targets / Directory.Packages.props above it and in the files those import, with file, line, " +
 			"condition and text, so the place to read or edit is known; is_value marks the element whose text is the evaluated value, and is absent " +
@@ -187,10 +195,10 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			"never restored needs roslyn_restore_packages. " +
 			"For a solution (projectPath omitted with a solution as default workspace, or a .sln/.slnx given) the answer is " +
 			"{ solution, projects: [...] } with every project in that same shape and version as the .csproj XML has it; " +
-			"properties, configuration and targetFramework need one project, named by projectPath. " +
+			"properties, evaluatedItems, configuration and targetFramework need one project, named by projectPath. " +
 			"items: ['PackageReference:Newtonsoft.*', 'InternalsVisibleTo'] answers instead where items are declared: every element of that kind (and, behind ':', with that Include, Update or Remove; * and ? are wildcards) " +
 			"in the project files and the props and targets files above them, for one project or every project of a solution, as { items: [{ file, line, item_type, condition, text }], total, files_searched }. " +
-			"Read off the text, without MSBuild: an item that comes from a glob or the SDK is in no file and is not listed. roslyn_edit_project changes such an item by its name. " +
+			"Read off the text, without MSBuild: an item that comes from a glob or the SDK is in no file and is not listed (evaluatedItems lists those, for one project). roslyn_edit_project changes such an item by its name. " +
 			"For build errors or NuGet restore issues, use roslyn_build_project instead.")
 	]
 	public async Task<object> GetProjectInfo(
@@ -200,9 +208,10 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		[Description("MSBuild property names to evaluate, e.g. ['Version', 'RuntimeIdentifiers', 'OutputPath']. Needs one project: name it with projectPath when the default workspace is a solution. Default: none.")] string[]? properties = null,
 		[Description("The configuration to evaluate properties for, e.g. 'Release'. Default: the project's own default.")] string? configuration = null,
 		[Description("The target framework to evaluate properties for, e.g. 'net10.0': a multi-targeted project sets some properties per framework. Default: none, the evaluation every framework shares.")] string? targetFramework = null,
-		[Description("Item kinds to find the declarations of, each 'ItemType' or 'ItemType:Include', e.g. ['PackageReference:Newtonsoft.*', 'ProjectReference']; * and ? are wildcards in both parts. The answer is then where those items are declared, and nothing else. Default: none.")] string[]? items = null)
+		[Description("Item kinds to find the declarations of, each 'ItemType' or 'ItemType:Include', e.g. ['PackageReference:Newtonsoft.*', 'ProjectReference']; * and ? are wildcards in both parts. The answer is then where those items are declared, and nothing else. Default: none.")] string[]? items = null,
+		[Description("Item kinds to evaluate, each 'ItemType' or 'ItemType:Include', e.g. ['PackageReference', 'ProjectReference', 'Compile:Generated/*']: the item type is a name, and * and ? are wildcards in the Include part. Evaluated by MSBuild for configuration and targetFramework, as properties are. Needs one project: name it with projectPath when the default workspace is a solution. Default: none.")] string[]? evaluatedItems = null)
 	{
-		using var scope = BeginTool("roslyn_get_project_info", null, new { directOnly, projectPath, properties, configuration, targetFramework, items });
+		using var scope = BeginTool("roslyn_get_project_info", null, new { directOnly, projectPath, properties, configuration, targetFramework, items, evaluatedItems });
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -214,7 +223,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		
 		if(items is { Length: > 0 }) {
 			
-			var (itemsError, itemsDetail, declared) = DeclaredItems(projectPath, rootPath, isMSBuild, csprojPath, items, properties is { Length: > 0 } || configuration is not null || targetFramework is not null, cancellationToken);
+			var (itemsError, itemsDetail, declared) = DeclaredItems(projectPath, rootPath, isMSBuild, csprojPath, items, properties is { Length: > 0 } || evaluatedItems is { Length: > 0 } || configuration is not null || targetFramework is not null, cancellationToken);
 			
 			return itemsError is not null ? scope.Error(itemsError) : scope.Outcome(itemsDetail, declared!);
 		}
@@ -228,7 +237,40 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			
 			return scope.Error(new ErrorResult(invalid));
 		
-		var evaluating = asked.Length > 0 || configuration is not null || targetFramework is not null;
+		// The kinds of item to evaluate, each with the includes asked for or none for all of them:
+		// two entries of one kind are one kind, since MSBuild is asked for it once.
+		var itemKinds = new List<(string Type, List<Regex>? Includes)>();
+		
+		foreach(var entry in evaluatedItems ?? []) {
+			
+			if(string.IsNullOrWhiteSpace(entry))
+				continue;
+			
+			var colon = entry.IndexOf(':');
+			var type  = (colon < 0 ? entry : entry[..colon]).Trim();
+			
+			if(entry.Length > 400 || ProjectEvaluation.InvalidItemType(type) is not null)
+				
+				return scope.Error(new ErrorResult(ProjectEvaluation.InvalidItemType(type) ?? "An entry of evaluatedItems is longer than 400 characters."));
+			
+			var include = colon >= 0 && entry[(colon + 1)..].Trim() is { Length: > 0 } given ? ItemGlob(given) : null;
+			var known   = itemKinds.FindIndex(kind => kind.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
+			
+			if(known < 0)
+				itemKinds.Add((type, include is null ? null : [include]));
+			
+			else if(include is null || itemKinds[known].Includes is null)
+				itemKinds[known] = (itemKinds[known].Type, null);
+			
+			else
+				itemKinds[known].Includes!.Add(include);
+		}
+		
+		if(itemKinds.Count > MaxItemKinds)
+			
+			return scope.Error(new ErrorResult($"At most {MaxItemKinds} kinds of item can be evaluated in one call."));
+		
+		var evaluating = asked.Length > 0 || itemKinds.Count > 0 || configuration is not null || targetFramework is not null;
 		
 		// How the load went, asked once the solution or project is at hand: getting those runs a
 		// pending reload, and warnings read before it would be the load before's, beside the
@@ -256,7 +298,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			if(evaluating)
 				
 				return scope.Error(new ErrorResult(
-					"properties, configuration and targetFramework are evaluated for one project, and the path given stands for a solution.",
+					"properties, evaluatedItems, configuration and targetFramework are evaluated for one project, and the path given stands for a solution.",
 					$"Pass projectPath with one of: {string.Join(", ", projectFiles.Take(20).Select(candidate => Path.GetRelativePath(rootPath, candidate.FilePath!)))}"));
 			
 			var failedInSolution = LoadFailed();
@@ -311,9 +353,19 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		
 		ProjectEvaluation.Evaluated evaluated;
 		
+		// Under central package management a reference has no version until NuGet applies its pin
+		// at restore: the switch and the pins are asked for with the references, to say the pin.
+		const string CentralSwitch = "ManagePackageVersionsCentrally";
+		
+		var packagesAsked = itemKinds.Any(kind => kind.Type.Equals("PackageReference", StringComparison.OrdinalIgnoreCase));
+		
 		try {
 			// Version with whatever was asked for: the one fixed field the loaded project does not have.
-			evaluated = await ProjectEvaluation.EvaluateAsync(projectFile, [..asked.Append("Version").Distinct(StringComparer.OrdinalIgnoreCase)], configuration, targetFramework, settings, scope.Record, cancellationToken);
+			evaluated = await ProjectEvaluation.EvaluateAsync(
+				projectFile,
+				[..asked.Append("Version").Concat(packagesAsked ? [CentralSwitch] : []).Distinct(StringComparer.OrdinalIgnoreCase)],
+				[..itemKinds.Select(kind => kind.Type).Concat(packagesAsked ? ["PackageVersion"] : []).Distinct(StringComparer.OrdinalIgnoreCase)],
+				configuration, targetFramework, settings, scope.Record, cancellationToken);
 		}
 		catch(OperationCanceledException) {
 			// Logged as a cancellation rather than an unhandled exception; the SDK answers the client.
@@ -334,7 +386,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		
 		// The files are read for the properties asked for, and for a version that looks like the
 		// server's own environment: whether a file sets it decides whether it is given.
-		var files = asked.Length > 0 || ProjectEvaluation.IsEnvironmentValue("Version", evaluatedVersion) ? ProjectEvaluation.AuthoredFiles(projectFile, boundary) : [];
+		var files = asked.Length > 0 || itemKinds.Count > 0 || ProjectEvaluation.IsEnvironmentValue("Version", evaluatedVersion) ? ProjectEvaluation.AuthoredFiles(projectFile, boundary) : [];
 		
 		// What is withheld from a property asked for (below) is withheld from the version too.
 		var versionWithheld = Withheld("Version", evaluatedVersion, ProjectEvaluation.Sources(files, "Version", evaluatedVersion, rootPath));
@@ -356,13 +408,79 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		bool Withheld(string name, string value, PropertySourceInfo[] sources) =>
 			ProjectEvaluation.IsEnvironmentValue(name, value)
 			&& (settings.ChangesImports || !sources.Any(source => source.IsValue != false))
-			&& !((configuration ?? settings.Configuration) is not null && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase))
-			&& !settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
-			&& !(targetFramework is not null && name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase));
+			&& !CallersOwn(name);
+		
+		bool CallersOwn(string name) =>
+			(configuration ?? settings.Configuration) is not null && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase)
+			|| settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
+			|| targetFramework is not null && name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase);
 		
 		const string WithheldReason = "The value is an environment variable of the server process, which no project file sets: it is not given.";
 		
-		return scope.Outcome($"{project.Name}; {asked.Length} propert{(asked.Length == 1 ? "y" : "ies")} evaluated", described with {
+		EvaluatedItemsInfo[]? itemsEvaluated = null;
+		string?               itemsCaution   = null;
+		
+		if(itemKinds.Count > 0) {
+			
+			// An item has no name to compare with the environment as a property has: what is
+			// withheld is a value that holds a variable the files read and do not set (#538).
+			// Where a property of the session decides which files are imported, the files read
+			// here are not the ones evaluated and vouch for nothing, as for a property.
+			var notGiven = ProjectEvaluation.ReferencedEnvironmentValues(files, CallersOwn, settings.ChangesImports);
+			var central  = values.GetValueOrDefault(CentralSwitch, "").Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+			var pins     = central ? evaluated.Items.GetValueOrDefault("PackageVersion") ?? [] : [];
+			
+			// A file of the workspace by its path there, any other (the SDK's, a package's) by name.
+			string? Place(string? path) =>
+				path is null ? null : boundary.IsPathAllowed(path) ? Path.GetRelativePath(rootPath, path) : $"{Path.GetFileName(path)} (outside the workspace)";
+			
+			EvaluatedItemInfo Shown(ProjectEvaluation.Item item, bool isPackage)
+			{
+				var withheld = false;
+				
+				string Given(string value)
+				{
+					if(!notGiven.Any(held => value.Contains(held, StringComparison.Ordinal)))
+						
+						return value;
+					
+					withheld = true;
+					
+					return "";
+				}
+				
+				var include  = Given(item.Include);
+				var metadata = item.Metadata.Count > 0 ? item.Metadata.ToDictionary(pair => pair.Key, pair => Given(pair.Value)) : null;
+				
+				var pin = isPackage && !item.Metadata.ContainsKey("Version") && !item.Metadata.ContainsKey("VersionOverride")
+					? pins.FirstOrDefault(one => one.Include.Equals(item.Include, StringComparison.OrdinalIgnoreCase))
+					: null;
+				
+				var pinned = pin?.Metadata.GetValueOrDefault("Version") is { Length: > 0 } version ? Given(version) : null;
+				
+				return new(include, metadata, Place(item.DefinedIn)) {
+					CentralVersion   = pinned,
+					CentralVersionIn = pinned is null ? null : Place(pin!.DefinedIn),
+					Withheld         = withheld ? "A value of this item holds an environment variable of the server process that the project files read and do not set: it is not given." : null
+				};
+			}
+			
+			itemsEvaluated = [..itemKinds.Select(kind => {
+				
+				var isPackage = kind.Type.Equals("PackageReference", StringComparison.OrdinalIgnoreCase);
+				
+				ProjectEvaluation.Item[] matched = [..(evaluated.Items.GetValueOrDefault(kind.Type) ?? [])
+					.Where(item => kind.Includes is null || kind.Includes.Any(include => include.IsMatch(item.Include.Replace('\\', '/'))))];
+				
+				if(matched.Length > MaxEvaluatedItems)
+					itemsCaution = JoinCautions(itemsCaution, $"{kind.Type}: the first {MaxEvaluatedItems} of {matched.Length} are listed; narrow it with '{kind.Type}:<pattern>'.");
+				
+				return new EvaluatedItemsInfo(kind.Type, matched.Length, [..matched.Take(MaxEvaluatedItems).Select(item => Shown(item, isPackage))]);
+			})];
+		}
+		
+		return scope.Outcome($"{project.Name}; {asked.Length} propert{(asked.Length == 1 ? "y" : "ies")} evaluated{(itemsEvaluated is null ? "" : $", {itemsEvaluated.Sum(kind => kind.Total)} item(s) of {itemsEvaluated.Length} kind(s)")}", described with {
+			EvaluatedItems = itemsEvaluated,
 			Version      = evaluatedVersion.Length > 0 ? evaluatedVersion : null,
 			Properties   = asked.Length > 0
 				? [..asked.Select(name => {
@@ -376,9 +494,9 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 				})]
 				: null,
 			EvaluatedFor = configuration is not null || targetFramework is not null ? new(configuration, targetFramework) : null,
-			Caution      = versionWithheld
+			Caution      = JoinCautions(versionWithheld
 				? described.Caution is null ? $"version is absent: {WithheldReason}" : $"{described.Caution} version is absent: {WithheldReason}"
-				: described.Caution
+				: described.Caution, itemsCaution)
 		});
 	}
 	
