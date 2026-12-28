@@ -113,6 +113,7 @@ static class HarnessGroups
 		Group("Dotnet Runner",                             g => DotnetRunnerTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Reload",                                    g => ReloadTests.Build(g.Ctx)),
 		Group("Dev Host",                                  g => DevHostTests.Build(g.Ctx)),
+		Group("Log Viewer",                                g => LogViewerTests.Build(g.Ctx)),
 		
 		// Last on purpose: it reads the server log written by everything above.
 		new("Workspace Hygiene", g => Task.FromResult(WorkspaceHygieneTests.Build(g.Ctx, g.LogDir, g.LogGlob, g.FullRun)), FullRunOnly: true),
