@@ -14,13 +14,31 @@ With the host, a change is live in the running sessions a few seconds after one 
 
 ## Setting it up
 
-Once per machine, and again only when the host itself changes:
+The host runs on Windows, Linux and macOS. The scripts need PowerShell 7 (`pwsh`) on `PATH` on all three; the commands here are written so that they work from any shell, at the repository's root. Where `pwsh` is missing, [install PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), or install it as a dotnet tool, which needs no administrator rights:
 
-```powershell
-.\scripts\Publish-DevServer.ps1 -InstallHost
+```
+dotnet tool install --global PowerShell
 ```
 
-This installs the host into `%LOCALAPPDATA%\RoslynMcp\dev\host`, publishes a first server build and prints the host's path. The host is installed outside the repository, so a solution build never finds its own output in use. Installing it again needs the sessions that run it to end, since its files are then in use.
+If that fails with `DotnetToolSettings.xml` not found in the package (7.7.1 did on Linux arm64), name an earlier version: `--version 7.6.11` worked there.
+
+Then, once per machine, and again only when the host itself changes:
+
+```
+pwsh scripts/Publish-DevServer.ps1 -InstallHost
+```
+
+Everything goes below one directory, called `<home>` here:
+
+| System | `<home>` |
+|---|---|
+| Windows | `%LOCALAPPDATA%\RoslynMcp\dev` |
+| Linux | `~/.local/share/RoslynMcp/dev` (below `$XDG_DATA_HOME` instead of `~/.local/share` when that is set) |
+| macOS | `~/Library/Application Support/RoslynMcp/dev` |
+
+`ROSLYNMCP_DEV_HOME` names another directory on any of them. Set it for the scripts and for the client that starts the host alike.
+
+The command installs the host into `<home>/host`, publishes a first server build and prints the host's path. The host is installed outside the repository, so a solution build never finds its own output in use. Installing it again needs the sessions that run it to end, since its files are then in use.
 
 ### Clients that read the repository's config
 
@@ -38,7 +56,7 @@ The launcher passes every argument on and writes nothing to stdout. The server i
 
 ### Clients configured elsewhere
 
-A client that is configured outside the repository (Claude Code's `~/.claude.json`, VS Code's user `mcp.json`, Copilot CLI outside this repository) is pointed at the host by hand. Set `command` to the host's path and keep the server's arguments:
+A client that is configured outside the repository (Claude Code's `~/.claude.json`, VS Code's user `mcp.json`, Copilot CLI outside this repository) is pointed at the host by hand. Set `command` to the host's full path, as `-InstallHost` prints it, and keep the server's arguments. `~` and environment variables are not expanded by every client, so write the path out. On Windows:
 
 ```json
 {
@@ -50,14 +68,21 @@ A client that is configured outside the repository (Claude Code's `~/.claude.jso
 }
 ```
 
+On Linux and macOS the executable has no `.exe`, and the rest of the entry is the same:
+
+| System | `command` |
+|---|---|
+| Linux | `/home/<you>/.local/share/RoslynMcp/dev/host/RoslynMcp.DevHost` |
+| macOS | `/Users/<you>/Library/Application Support/RoslynMcp/dev/host/RoslynMcp.DevHost` (the space needs no escaping in JSON) |
+
 There is no fallback there: until the host is installed and a build published, such a client has no server. Neither script edits a client configuration, but `madq-roslynmcp setup` and `madq-roslynmcp update` do: they point a configured client back at the tool (asking first when the entry is not one they recognize — decline it for the host's). Their startup warning that a config "points to" another path is expected under the host, and is not a reason to run `update`.
 
 ## Day to day
 
 | Command | What it does |
 |---|---|
-| `.\scripts\Publish-DevServer.ps1` | Publishes the working tree as a new build and writes the pointer. Every running host swaps to it. |
-| `.\scripts\Publish-DevServer.ps1 -Restart` | Writes the pointer again as it is. Every running host starts the same build afresh: a restart of the server in all sessions at once, which no client notices. |
+| `pwsh scripts/Publish-DevServer.ps1` | Publishes the working tree as a new build and writes the pointer. Every running host swaps to it. |
+| `pwsh scripts/Publish-DevServer.ps1 -Restart` | Writes the pointer again as it is. Every running host starts the same build afresh: a restart of the server in all sessions at once, which no client notices. |
 
 `roslyn_info` shows the pid and build hash of the server a session has now.
 
@@ -70,15 +95,15 @@ There is no fallback there: until the host is installed and a build published, s
 
 ## Files
 
-Under `%LOCALAPPDATA%\RoslynMcp\dev`, or the directory `ROSLYNMCP_DEV_HOME` names:
+Under `<home>` (see *Setting it up* for where that is on each system):
 
 | Path | What |
 |---|---|
-| `builds\<time>-<sha>[-dirty]\` | One published server build each. The script keeps the newest five, the ones `current` and `last-good` name, and any a server still runs from. |
+| `builds/<time>-<sha>[-dirty]/` | One published server build each. The script keeps the newest five, the ones `current` and `last-good` name, and any a server still runs from. |
 | `current` | The pointer: a directory name under `builds`, or a full path. Its content and its write time both count, so writing the same value is a restart request. Replace it by renaming a file over it, never by writing in place. |
 | `last-good` | The build that last answered a handshake. Written by the hosts. |
-| `host\` | The installed host. |
-| `logs\devhost.<pid>.log` | One per host process: the server it started, every swap, every refusal. Removed after 30 days. |
+| `host/` | The installed host. |
+| `logs/devhost.<pid>.log` | One per host process: the server it started, every swap, every refusal. Removed after 30 days. |
 
 ## How the host forwards
 

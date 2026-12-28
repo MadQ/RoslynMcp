@@ -53,7 +53,9 @@ git show HEAD:src/RoslynMcp/Tools/Build/CleanSolutionTool.cs | Measure-Object -L
 Destructive RoslynMcp write tools create crash-safe backups before writing. By default, backups live under:
 
 ```
-%LOCALAPPDATA%\RoslynMcp\backups\
+%LOCALAPPDATA%\RoslynMcp\backups\                  (Windows)
+~/.local/share/RoslynMcp/backups/                  (Linux)
+~/Library/Application Support/RoslynMcp/backups/   (macOS)
 ```
 
 If `ROSLYNMCP_BACKUP_PATH` is set, that override path is used instead.
@@ -67,7 +69,7 @@ workspace is equally stale. Use PowerShell directly.
 1. List all candidates — non-empty backups for the zeroed file, newest first:
    ```powershell
    $f = "RestorePackagesTool.cs"
-   $dir = Join-Path $env:LOCALAPPDATA "RoslynMcp\backups"
+   $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RoslynMcp/backups'
    Get-ChildItem $dir -Recurse |
        Where-Object { $_.Name -like "${f}_*.bak" -and $_.Length -gt 0 } |
        Sort-Object LastWriteTime -Descending |

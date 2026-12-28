@@ -58,6 +58,9 @@ static int PrintHelp()
         ?? "unknown"
     ;
 
+    // The path on this system: the folder is another one on Windows, Linux and macOS.
+    var userConfig = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RoslynMcp", "config.json");
+
     Console.OutputEncoding = System.Text.Encoding.UTF8;
     Console.WriteLine($"""
         {RoslynMcp.Cli.ToolCommand.Name} v{version} — Roslyn MCP server for AI coding agents
@@ -142,7 +145,7 @@ static int PrintHelp()
           ROSLYNMCP_NO_BUILDHOST_PIN      Set to true to enable --no-buildhost-pin
           ROSLYNMCP_CODE_ACTIONS          on|off (same as --code-actions)
           ROSLYNMCP_TRUST_PROJECT_PROVIDERS  Set to true to enable --trust-project-providers
-          ROSLYNMCP_USER_CONFIG           The user config file (default: %LOCALAPPDATA%\RoslynMcp\config.json)
+          ROSLYNMCP_USER_CONFIG           The user config file (default: {userConfig})
 
         Project config:
           A committed .madq_roslynmcp.json at the repo root (written by 'setup-project')
@@ -154,8 +157,9 @@ static int PrintHelp()
           built-in default.
 
         User config:
-          %LOCALAPPDATA%\RoslynMcp\config.json (or ROSLYNMCP_USER_CONFIG) holds settings for
-          every workspace. Today: a codeActions section like the project file's, with
+          {userConfig}
+          (or the file ROSLYNMCP_USER_CONFIG names) holds settings for every workspace.
+          Today: a codeActions section like the project file's, with
           enabled, builtIn, projectProviders, providers (entries naming a "path", or a
           "package" with an optional "version", resolved from the local NuGet cache),
           deny (provider names) and trustProjectProviders. The provider and deny lists of

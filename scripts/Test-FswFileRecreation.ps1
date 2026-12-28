@@ -1,4 +1,5 @@
 #Requires -Version 7.0
+
 <#
 .SYNOPSIS
     Comprehensive integration test verifying RoslynMcp does not re-create files deleted by git,

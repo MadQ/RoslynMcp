@@ -1,4 +1,5 @@
 #requires -Version 7.0
+
 <#
 .SYNOPSIS
     Publishes the server from the working tree as a new build for the development host and makes it
@@ -16,7 +17,8 @@
       3. removes old builds, except the newest few, the ones the pointer and last-good name, and any
          a server still runs from.
 
-    <home> is %LOCALAPPDATA%\RoslynMcp\dev, or the directory ROSLYNMCP_DEV_HOME names.
+    <home> is %LOCALAPPDATA%\RoslynMcp\dev on Windows, ~/.local/share/RoslynMcp/dev on Linux and
+    ~/Library/Application Support/RoslynMcp/dev on macOS, or the directory ROSLYNMCP_DEV_HOME names.
 
     Nothing here touches the dotnet tool package or an MCP client's configuration. To run a client
     through the host, install the host once with -InstallHost and point the client's "command" at the
@@ -36,10 +38,10 @@
     afresh. The remedy for workspaces that loaded badly, for all sessions at once.
 
 .EXAMPLE
-    .\scripts\Publish-DevServer.ps1
+    pwsh scripts/Publish-DevServer.ps1
 
 .EXAMPLE
-    .\scripts\Publish-DevServer.ps1 -InstallHost
+    pwsh scripts/Publish-DevServer.ps1 -InstallHost
 #>
 [CmdletBinding()]
 param(

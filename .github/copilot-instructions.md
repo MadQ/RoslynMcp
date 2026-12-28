@@ -36,7 +36,7 @@ Get-ChildItem src\RoslynMcp -Recurse -Filter *.cs | Where-Object { $_.Length -lt
 Any result is a red flag. Before reaching for git, check the RoslynMcp backup store — `roslyn_write_file` snapshots files before every write. **Use PowerShell directly, not `roslyn_*` tools** (the workspace is equally stale when a file is 0 bytes on disk):
 ```powershell
 $f = "MyFile.cs"
-$dir = Join-Path $env:LOCALAPPDATA "RoslynMcp\backups"
+$dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RoslynMcp/backups'
 Get-ChildItem $dir -Recurse |
     Where-Object { $_.Name -like "${f}_*.bak" -and $_.Length -gt 0 } |
     Sort-Object LastWriteTime -Descending |
