@@ -26,7 +26,10 @@ static partial class WatchPlanTests
 		var staged = TestFixtures.NewAdhocDir("LateStaged");
 		var held   = new List<FileSystemWatcher>();
 		
-		FixtureProject[] loaded = [made, moved, tight];
+		// A project, unlike the others: only there does an edit go through MSBuildWorkspace.
+		var edited = TestFixtures.NewMsBuildProject("LateEdited", targetFrameworks: "net10.0");
+		
+		FixtureProject[] loaded = [made, moved, tight, edited];
 		
 		foreach(var fx in loaded) {
 			
@@ -298,6 +301,59 @@ static partial class WatchPlanTests
 			}
 		}
 		
+		// An edit used to stop the watchers and start them again (#311), which on Linux adds every watch of
+		// the workspace anew. The directories give the project a number of watches worth losing; the count
+		// is taken while the edits run, and after them, and must be the one from before each time.
+		async Task<(bool pass, string msg)> RunEdited()
+		{
+			if(!OperatingSystem.IsLinux())
+				
+				return Skip.NotApplicable("watches are counted per directory on Linux only");
+			
+			for(var i = 0; i < 100; i++)
+				Directory.CreateDirectory(edited.PathOf($"src/lib/wide/d{i}"));
+			
+			return await Checked(async () =>
+			{
+				if(await LoadAsync(edited) is { } notLoaded)
+					
+					return notLoaded;
+				
+				var before = Watches();
+				var counts = new List<int>();
+				var done   = false;
+				
+				var counting = Task.Run(async () =>
+				{
+					while(!Volatile.Read(ref done)) {
+						
+						counts.Add(Watches());
+						await Task.Delay(5);
+					}
+				});
+				
+				var applied = 0;
+				
+				for(var i = 0; i < 5; i++) {
+					
+					var answer = await server!.CallToolJsonAsync("roslyn_replace_in_file", new { projectPath = edited.Csproj, filePath = "src/app/Probe.cs", pattern = "class Probe {", replacement = $"class Probe {{ int f{i};" });
+					
+					if(answer?["applied"]?.GetValue<bool>() == true)
+						applied++;
+				}
+				
+				await Task.Delay(1000);
+				Volatile.Write(ref done, true);
+				await counting;
+				
+				if(applied != 5 || before < 100)
+					
+					return $"precondition: {applied} of 5 edits applied, {before} watches before them";
+				
+				return counts.All(count => count == before) ? null : $"{before} watches before the edits, between {counts.Min()} and {counts.Max()} during and after them";
+			}, edited);
+		}
+		
 		void Release()
 		{
 			foreach(var watcher in held)
@@ -310,6 +366,7 @@ static partial class WatchPlanTests
 			new("watch plans: a node_modules made after the load is not watched, and no change beside it is missed", RunMade),
 			new("watch plans: a package moved in with its node_modules is watched without it", RunMoved),
 			new("watch plans: a split that cannot get its watchers leaves the ones there were", RunTight),
+			new("watch plans: an edit in a project adds and removes no watch", RunEdited),
 		];
 		
 		return (tests, async () =>
