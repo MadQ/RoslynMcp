@@ -26,7 +26,7 @@ static class RetryBatchTests
 		
 		static string CodeOf(string name) => $"class {name}\n{{\n\tint One() => 1;\n\tint Two() => 2;\n}}\n";
 		
-		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many" })
+		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many", "Patch", "PatchTwo", "PatchMiss", "PatchDry" })
 			fx.Write($"{name}.cs", CodeOf(name));
 		
 		string Read(string name) => File.ReadAllText(Path.Combine(fx.Dir, name)).Replace("\r\n", "\n");
@@ -243,6 +243,95 @@ static class RetryBatchTests
 					&& Error(alone).Contains("the call has no retry")
 					&& Applied(written) && Read("Numbers.cs") == CodeOf("Numbers").Replace("=> 2", "=> 30"),
 					written, $"{Error(unknown)} | {Error(beyond)} | {Error(twice)} | {Error(alone)} | {Read("Numbers.cs")}");
+			}),
+			
+			// The case of #674. A batch creates a file and uses it, and the compile check refuses it
+			// for one name in the new file. The field of a write is its whole content, so the retry
+			// used to carry the file again. Here it carries the one name: the file on disk must then
+			// be the content as first sent with that name changed, which is only so when the rest
+			// came from the kept batch, and the edit that uses the file must be made too.
+			new("retry batch: a patch corrects one place in the kept content of a new file", async () =>
+			{
+				const string content = "static class PatchHelper\n{\n\t// Kept as sent, apart from one name.\n\tinternal static int Value => NoSuch674.Value;\n}\n";
+				
+				var refused = await Edit(new { projectPath = fx.Csproj, checkCompiles = true, edits = new object[] {
+					new { op = "roslyn_write_file", filePath = "PatchHelper.cs", content, createNew = true },
+					Replace("Patch.cs", "=> 1", "=> PatchHelper.Value"),
+				} });
+				var written = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, patch = new[] { new { find = "NoSuch674.Value", with = "674" } } } } });
+				
+				return Verdict(refused?["added_error_count"]?.GetValue<int>() >= 1 && Message(refused).Contains("patch: [{ find, with }]")
+					&& Applied(written) && written?["edit_count"]?.GetValue<int>() == 2
+					&& Read("PatchHelper.cs") == content.Replace("NoSuch674.Value", "674")
+					&& Read("Patch.cs") == CodeOf("Patch").Replace("=> 1", "=> PatchHelper.Value"), written, Read("Patch.cs"));
+			}),
+			
+			// Patches are made in order, each in the text the one before left: the second finds
+			// what the first wrote. And the text patched is the op's own: the replacement of a
+			// replace, the text of an insertion, with a find of two lines against a kept text
+			// whose lines end as the call's did.
+			new("retry batch: patches are made in order, in a replacement and in an insertion's text", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] {
+					Replace("PatchTwo.cs", "=> 1", "=> (10"),
+					new { op = "roslyn_insert_lines", filePath = "PatchTwo.cs", insertAfter = "int Two() => 2;", text = "\tint Three() => 3;\n\tint Four( => 4;" },
+				} });
+				var written = await Edit(new { retry = Token(refused), edits = new object[] {
+					new { edit = 1, patch = new[] { new { find = "(10", with = "(100)" }, new { find = "(100)", with = "100" } } },
+					new { edit = 2, patch = new[] { new { find = "3;\r\n\tint Four( =>", with = "3;\n\tint Four() =>" } } },
+				} });
+				
+				return Verdict(!Applied(refused) && Applied(written)
+					&& Read("PatchTwo.cs") == "class PatchTwo\n{\n\tint One() => 100;\n\tint Two() => 2;\n\tint Three() => 3;\n\tint Four() => 4;\n}\n", written, Read("PatchTwo.cs"));
+			}),
+			
+			// What a patch cannot be made of is refused with the reason, and none of them uses the
+			// batch up or changes it: a find the text does not hold, one it holds twice, a patch
+			// beside the field it patches, one without a number, one with another op, and one in a
+			// call that retries nothing. A patch applied in part would leave a kept batch nobody
+			// has seen, so the last retry, which is right, must write the batch as first sent with
+			// that one change.
+			new("retry batch: a patch that cannot be made is refused, and the batch stays as it was", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new[] { Replace("PatchMiss.cs", "=> 3", "=> 30 + 30") } });
+				var token   = Token(refused);
+				
+				Task<JsonNode?> Retry(object entry) => Edit(new { retry = token, edits = new[] { entry } });
+				
+				var absent  = await Retry(new { edit = 1, pattern = "=> 1", patch = new[] { new { find = "40", with = "4" } } });
+				var twice   = await Retry(new { edit = 1, patch = new[] { new { find = "30", with = "3" } } });
+				var second  = await Retry(new { edit = 1, patch = new[] { new { find = "30 +", with = "3 +" }, new { find = "30 +", with = "" } } });
+				var both    = await Retry(new { edit = 1, replacement = "=> 5", patch = new[] { new { find = "30 +", with = "" } } });
+				var added   = await Retry(new { op = "roslyn_replace_in_file", filePath = "PatchMiss.cs", pattern = "=> 2", replacement = "=> 5", patch = new[] { new { find = "5", with = "6" } } });
+				var other   = await Retry(new { edit = 1, op = "roslyn_insert_lines", filePath = "PatchMiss.cs", atLine = 1, patch = new[] { new { find = "30 +", with = "" } } });
+				var alone   = await Edit(new { projectPath = fx.Csproj, edits = new object[] { new { op = "roslyn_replace_in_file", filePath = "PatchMiss.cs", pattern = "=> 2", replacement = "=> 5", patch = new[] { new { find = "5", with = "6" } } } } });
+				var before  = Read("PatchMiss.cs");
+				var written = await Retry(new { edit = 1, pattern = "=> 2", patch = new[] { new { find = "30 +", with = "3 +" } } });
+				
+				static string Error(JsonNode? answer) => answer?["error"]?.GetValue<string>() ?? "";
+				
+				return Verdict(Error(absent).Contains("is not in the kept replacement") && Error(twice).Contains("2 times")
+					&& Error(second).Contains("Patch 2 of edit: 1") && Error(second).Contains("as the patches before it left it")
+					&& Error(both).Contains("patch and replacement") && Error(added).Contains("patch and no edit")
+					&& Error(other).Contains("another op") && Error(alone).Contains("the call has no retry")
+					&& before == CodeOf("PatchMiss")
+					&& Applied(written) && Read("PatchMiss.cs") == CodeOf("PatchMiss").Replace("=> 2", "=> 3 + 30"),
+					written, $"{Error(absent)} | {Error(twice)} | {Error(second)} | {Error(both)} | {Error(added)} | {Error(other)} | {Error(alone)} | {Read("PatchMiss.cs")}");
+			}),
+			
+			// A dry run that passed may be written as it passed and no other way: a patch makes it
+			// another batch, whose result nobody has seen. So the patched retry writes nothing and
+			// answers as a dry run, and only the retry after it, with no edits, writes the patched
+			// text.
+			new("retry batch: a dry run that passed is a dry run again after a patch", async () =>
+			{
+				var dry     = await Edit(new { projectPath = fx.Csproj, dryRun = true, edits = new[] { Replace("PatchDry.cs", "=> 1", "=> 10") } });
+				var patched = await Edit(new { retry = Token(dry), edits = new object[] { new { edit = 1, patch = new[] { new { find = "10", with = "11" } } } } });
+				var between = Read("PatchDry.cs");
+				var written = await Edit(new { retry = Token(patched) });
+				
+				return Verdict(!Applied(patched) && Message(patched).Contains("and no edits") && between == CodeOf("PatchDry")
+					&& Applied(written) && Read("PatchDry.cs") == CodeOf("PatchDry").Replace("=> 1", "=> 11"), written, Read("PatchDry.cs"));
 			}),
 			
 			// The store is bounded: of nine refused batches the first has given way to the ninth,
