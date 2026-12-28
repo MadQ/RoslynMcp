@@ -785,6 +785,12 @@ static class HookHintTests
 				foreach(var (cwd, command) in new[] {
 					(session, $"grep -n Foo {scratch} src/"),
 					(session, "cat $PWD/src/temp/Foo.cs"),
+					// A file of the session named without a directory, beside a scratch file of
+					// another kind, and the session's directory searched beside a scratch one.
+					(session, $"cat {Path.ChangeExtension(scratch, ".txt")} Foo.cs"),
+					(session, $"grep -rn Foo --include='*.cs' . {scratchDirectory}"),
+					// A script's own variable is no temporary directory.
+					(session, "cat $tmp/Foo.cs"),
 					(inTemp,  fromTemp.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(fromTemp) ? $"cat {own}" : $"cat $TMPDIR/{fromTemp}"),
 				})
 					if(!await Hinted(cwd, "Bash", new { command }))

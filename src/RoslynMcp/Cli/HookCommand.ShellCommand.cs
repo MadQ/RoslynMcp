@@ -385,10 +385,15 @@ static partial class HookCommand
 				var end  = path.AsSpan().IndexOfAny('/', '\\');
 				var name = (end < 0 ? path : path[..end]).Trim('$', '%', '{', '}');
 				
+				// The environment's variable, as its shell spells it: in any case for cmd and PowerShell
+				// (%TEMP%, $env:temp), in capitals elsewhere, where $tmp is a script's own.
+				var anyCase = path[0] == '%' || name.Contains(':');
+				
 				name = name[(name.LastIndexOf(':') + 1)..];
 				
-				return name.ToUpperInvariant() is "TMPDIR" or "TEMP" or "TMP"
-					? Path.Combine(Path.GetTempPath(), end < 0 ? "" : path[(end + 1)..])
+				// Without the separators the rest begins with: $TMPDIR//x.cs would be a path from the root.
+				return (anyCase ? name.ToUpperInvariant() : name) is "TMPDIR" or "TEMP" or "TMP"
+					? Path.Combine(Path.GetTempPath(), end < 0 ? "" : path[(end + 1)..].TrimStart('/', '\\'))
 					: null;
 			}
 			
@@ -548,14 +553,15 @@ static partial class HookCommand
 						
 						// Where the stage works: the files and directories of another kind it named (a
 						// search's directory, a file searched beside the C# one), and its own files. A
-						// name without a directory (--include '*.cs', find -name) is a pattern for the
-						// places named beside it, and a file of the session's directory without one.
+						// wildcard name without a directory (--include '*.cs', find -name '*.cs') is a
+						// pattern for the places named beside it; without one it is the session's files,
+						// and so is a plain name (cat /tmp/notes.txt Foo.cs) wherever it stands.
 						var before = named.Count;
 						
 						named.AddRange(s.Others);
 						
 						foreach(var target in s.Targets)
-							if(s.Others.Count == 0 || target.AsSpan().IndexOfAny('/', '\\') >= 0)
+							if(s.Others.Count == 0 || target.AsSpan().IndexOfAny('/', '\\') >= 0 || target.AsSpan().IndexOfAny("*?[{") < 0)
 								named.Add(target);
 						
 						unscoped |= !s.Inherited && named.Count == before;
@@ -1042,6 +1048,9 @@ static partial class HookCommand
 			// The current directory, which is the workspace root as long as no cd moved it. A listing
 			// that names it beside another directory lists both, which no one pattern says.
 			if(value is "." or "./" or ".\\") {
+				
+				// A place like any other: the session's directory searched beside a scratch one.
+				stage.Others.Add(value);
 				
 				if(stage.Family == Family.List) {
 					

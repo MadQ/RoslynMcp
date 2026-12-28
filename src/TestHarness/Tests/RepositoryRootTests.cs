@@ -208,7 +208,7 @@ static class RepositoryRootTests
 				// files, and is not named as something to open.
 				var scratch = await Read(scratchSource, solution);
 				
-				if(!Refused(scratch) || (scratch?["hint"]?.GetValue<string>() ?? "").Contains("loose source files"))
+				if(!Refused(scratch) || (scratch?["hint"]?.GetValue<string>() ?? "") is var scratchHint && (scratchHint.Contains("loose source files") || scratchHint.Contains("A link inside the workspace")))
 					
 					return (false, $"FAIL  (a file directly in a directory named tmp: {scratch?.ToJsonString()})");
 				

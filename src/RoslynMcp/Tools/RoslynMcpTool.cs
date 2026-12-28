@@ -1277,8 +1277,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				? $"It is reached through another workspace: pass projectPath: '{reachedBy}', and filePath as an absolute path or relative to that file's directory."
 				: LooseDirectoryOf(fullPath) is { } directory
 				? $"No solution or project file was found above it. Its directory can be opened as loose source files: pass projectPath: '{directory}', and filePath as an absolute path or relative to that directory. Every C# file below the directory is then loaded, without a project's references."
-				: LinkLeadsOut
+				: NothingToOpen
 		};
+
+	// For a path under no root with nothing to name: the advice about the workspace root and links
+	// is for a path under one, and here named nothing to try.
+	const string NothingToOpen = "No solution or project file was found above it, and its directory is not one to open as a workspace (a temporary directory, a drive's root, a home directory, or one that is not there). For a file that is there: move it into a directory of its own and pass that directory as projectPath.";
 
 	const string LinkLeadsOut = "Name the file by its path from the workspace root. A link inside the workspace that leads out of it is not followed.";
 
@@ -1297,9 +1301,14 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 				return null;
 			
 			var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+			var own  = Path.TrimEndingDirectorySeparator(directory);
+			var temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
 			
+			// The system's by either spelling: on macOS it is reached through a link, and a path
+			// is given by its real form as often as not.
 			return name.Equals("tmp", StringComparison.OrdinalIgnoreCase) || name.Equals("temp", StringComparison.OrdinalIgnoreCase)
-				|| SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(directory), Path.TrimEndingDirectorySeparator(Path.GetTempPath()))
+				|| SecurityBoundary.PathComparer.Equals(own, temp)
+				|| SecurityBoundary.ResolveLinks(own) is { } real && SecurityBoundary.ResolveLinks(temp) is { } realTemp && SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(real), Path.TrimEndingDirectorySeparator(realTemp))
 				? null
 				: directory;
 		}
