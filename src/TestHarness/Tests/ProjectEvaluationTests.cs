@@ -68,6 +68,22 @@ static class ProjectEvaluationTests
 		central.Write("Probe.cs", "class Probe { }\n");
 		central.Write("Directory.Packages.props", "<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n  <ItemGroup>\n    <PackageVersion Include=\"Fixture538.Pinned\" Version=\"1.2.3\" />\n    <PackageVersion Include=\"Fixture538.Overridden\" Version=\"4.5.6\" />\n  </ItemGroup>\n</Project>\n");
 		
+		// A variable of the server read and then cut by a property function a step away: what
+		// comes of it is not the variable's value, so it cannot be found by that value. The version
+		// is computed from the variable too (its length, so that it stays a version the project
+		// loads with), which a call that asks for nothing else must not give.
+		var computed = TestFixtures.NewMsBuildProject("EvaluatedComputed", extraProjectXml: """
+			<PropertyGroup>
+			  <Step538>$(PATH)</Step538>
+			  <Cut538>$(Step538.Substring(1))</Cut538>
+			  <Plain538>literal</Plain538>
+			  <Version>1.0.$(PATH.Length)</Version>
+			</PropertyGroup>
+			<ItemGroup><Cut538Item Include="x" Value="$(Cut538)" /></ItemGroup>
+			""");
+		
+		computed.Write("Probe.cs", "class Probe { }\n");
+		
 		var adhoc = TestFixtures.NewAdhocDir("EvaluatedAdhoc");
 		
 		File.WriteAllText(Path.Combine(adhoc.Dir, "Loose.cs"), "class Loose { }\n");
@@ -288,6 +304,38 @@ static class ProjectEvaluationTests
 					&& none?["_caution"]?.GetValue<string>() == every["_caution"]?.GetValue<string>(), new JsonArray(every?.DeepClone(), none?.DeepClone()));
 			}),
 			
+			// Where the files read a variable and also compute values, which value came of the
+			// variable is not in the text: every value an element computes is withheld, and every
+			// value of an item the project's own files declare, while a property written as a literal
+			// is given. The version is computed from the variable, and is withheld in a call that
+			// asks for nothing else: the files are read for it too.
+			new("project evaluation: a value computed from an environment variable is withheld, and so is such a version", async () =>
+			{
+				if(Environment.GetEnvironmentVariable("PATH") is not { Length: > 20 } path)
+					
+					return Skip.SetupUnavailable("this process has no PATH to look for in the answer");
+				
+				var plain = await Info(new { projectPath = computed.Csproj });
+				var info  = await Info(new { projectPath = computed.Csproj, properties = new[] { "Cut538", "Plain538" }, evaluatedItems = new[] { "Cut538Item" } });
+				
+				if(plain?["error"] is not null)
+					
+					return Skip.SetupUnavailable($"the workspace does not load a project whose version is no version: {plain.ToJsonString()}");
+				
+				var item = (Kind(info, "Cut538Item")?["items"] as JsonArray)?.FirstOrDefault();
+				var cut  = System.Text.Json.JsonSerializer.Serialize(path[1..])[1..^1];
+				
+				return Verdict(plain?["version"] is null
+					&& plain?["_caution"]?.GetValue<string>().Contains("version is absent", StringComparison.Ordinal) == true
+					&& plain.ToJsonString().Contains(cut, StringComparison.Ordinal) == false
+					&& Property(info, "Cut538")?["value"]?.GetValue<string>() == ""
+					&& Property(info, "Cut538")?["withheld"] is not null
+					&& Property(info, "Plain538")?["value"]?.GetValue<string>() == "literal"
+					&& item?["metadata"]?["Value"]?.GetValue<string>() == ""
+					&& item["withheld"] is not null
+					&& info?.ToJsonString().Contains(cut, StringComparison.Ordinal) == false, new JsonArray(plain?.DeepClone(), info?.DeepClone()));
+			}),
+			
 			// A kind can have thousands of items (Compile): the first hundred are listed, the total
 			// counts all, and the answer says how to narrow.
 			new("project evaluation: the items of a kind are capped, with the total", async () =>
@@ -374,6 +422,7 @@ static class ProjectEvaluationTests
 			fx.Dispose();
 			broken.Dispose();
 			central.Dispose();
+			computed.Dispose();
 			adhoc.Dispose();
 			
 			return Task.CompletedTask;

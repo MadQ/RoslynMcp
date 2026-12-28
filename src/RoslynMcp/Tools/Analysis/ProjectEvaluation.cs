@@ -297,9 +297,13 @@ internal static partial class ProjectEvaluation
 		readonly HashSet<string> fragments = new(StringComparer.Ordinal);
 		
 		/// <summary>
-		///     A variable is read through a property function (<c>$(TOKEN.Substring(1))</c>): what comes
-		///     of it is not the variable's value and cannot be known by it, so no value that the files
-		///     of the workspace compute can be vouched for.
+		///     The files read a variable and also compute values: a property function
+		///     (<c>$(TOKEN.Substring(1))</c>, or a step away, <c>$(P.Substring(1))</c> for a
+		///     <c>P</c> set from the variable), a static function (<c>$([System.String]::Copy(…))</c>)
+		///     or an item transform (<c>@(A->Replace(…))</c>). What comes of one is not the variable's
+		///     value and cannot be known by it, and which function took the variable is a question of
+		///     data flow the text does not answer: so no value that the files of the workspace compute
+		///     can be vouched for.
 		/// </summary>
 		public bool Opaque { get; internal set; }
 		
@@ -354,32 +358,39 @@ internal static partial class ProjectEvaluation
 	///     name, the environment's value is still what is read, and where the file's value does win,
 	///     no evaluated value holds the environment's and nothing is withheld for it. Each value as
 	///     it is and as MSBuild unescapes it. Not found: a property function that reads the
-	///     environment itself, which the property rule does not find either.
+	///     environment itself (<c>GetEnvironmentVariable</c>), which the property rule does not
+	///     find either.
 	///     <para>
 	///         With <paramref name="everyVariable"/> the files vouch for nothing and every variable
 	///         counts as read: the caller's word that the files read here may not be all that was
 	///         evaluated (an import that could not be followed, a file that could not be read). A
 	///         variable that is a path or a list of paths is then left out unless a file does read
-	///         it: it is no secret, and is in every absolute path an item has.
+	///         it, and so is one whose value is a part of such a path (the user's name, the
+	///         machine's): it is no secret, and is in every absolute path an item has.
+	///         <see cref="EnvironmentValues.Opaque"/> goes by the variables a file does read, in
+	///         either mode: with every variable counted, one function anywhere would withhold all.
 	///     </para>
 	/// </summary>
 	public static EnvironmentValues ReferencedEnvironment(List<(string Path, XDocument Document)> files, Func<string, bool> exempt, bool everyVariable)
 	{
-		var referenced  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		var transformed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var computes   = false;
 		
 		void Read(string text)
 		{
+			computes |= text.Contains("@(", StringComparison.Ordinal) && text.Contains("->", StringComparison.Ordinal);
+			
 			if(!text.Contains("$(", StringComparison.Ordinal))
 				
 				return;
+			
+			computes |= text.Contains("$([", StringComparison.Ordinal);
 			
 			foreach(Match reference in PropertyReference().Matches(text)) {
 				
 				referenced.Add(reference.Groups[1].Value);
 				
-				if(reference.Groups[2].Success)
-					transformed.Add(reference.Groups[1].Value);
+				computes |= reference.Groups[2].Success;
 			}
 		}
 		
@@ -400,12 +411,26 @@ internal static partial class ProjectEvaluation
 			
 			return values;
 		
-		foreach(System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables()) {
+		var environment = Environment.GetEnvironmentVariables();
+		
+		// The parts of the paths the environment names: a variable that is one of them (USERNAME
+		// in USERPROFILE) names a place too.
+		var pathParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		
+		if(everyVariable)
+			foreach(System.Collections.DictionaryEntry variable in environment)
+				if(variable.Value is string path && IsPathLike(path))
+					foreach(var part in path.Split(['\\', '/', Path.PathSeparator], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+						pathParts.Add(part);
+		
+		foreach(System.Collections.DictionaryEntry variable in environment) {
 			
 			if(variable.Key is not string key || variable.Value is not string { Length: >= MinEnvironmentValueLength } held || exempt(key))
 				continue;
 			
-			if(!referenced.Contains(key) && (!everyVariable || IsPathLike(held)))
+			var isRead = referenced.Contains(key);
+			
+			if(!isRead && (!everyVariable || IsPathLike(held) || pathParts.Contains(held)))
 				continue;
 			
 			values.Add(held);
@@ -413,20 +438,27 @@ internal static partial class ProjectEvaluation
 			if(Escaped().Replace(held, match => ((char) Convert.ToInt32(match.Groups[1].Value, 16)).ToString()) is var unescaped && unescaped != held && unescaped.Length >= MinEnvironmentValueLength)
 				values.Add(unescaped);
 			
-			if(transformed.Contains(key))
+			if(isRead && computes)
 				values.Opaque = true;
 		}
 		
 		return values;
 	}
 
-	// A directory or file that is there, or a list of rooted paths (PATH): what a variable holds
-	// that names a place, not a secret.
+	// A directory or file that is there, a list of rooted paths (PATH), or a place on another
+	// machine: what a variable holds that names a place, not a secret. A network path is taken
+	// at its word: asking whether it is there can take seconds off the network (LOGONSERVER).
 	static bool IsPathLike(string value)
 	{
 		var parts = value.Split(Path.PathSeparator, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 		
-		return parts.Length > 0 && parts.All(Path.IsPathRooted) && (parts.Length > 1 || Directory.Exists(value) || File.Exists(value));
+		if(parts.Length == 0 || !parts.All(Path.IsPathRooted))
+			
+			return false;
+		
+		return parts.Length > 1
+			|| value.StartsWith(@"\\", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal)
+			|| Directory.Exists(value) || File.Exists(value);
 	}
 	
 	// The lines of an output that say what went wrong, or all of it when none says so.

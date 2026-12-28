@@ -384,20 +384,14 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		
 		var evaluatedVersion = values.GetValueOrDefault("Version", "");
 		
-		// The files are read for the properties asked for, and for a version that looks like the
-		// server's own environment: whether a file sets it decides whether it is given.
-		List<(string Path, System.Xml.Linq.XDocument Document)> files = [];
-		
+		// The files are read for every answer that evaluated, also one that asks for the version
+		// alone: whether a file sets a value, and which variables of the server the files read,
+		// decide whether the version is given as much as a property asked for by name.
 		// Whether the files read are all the evaluation read of what a person edits: not where an
 		// import could not be followed by its text or a file could not be read, nor where a
 		// property of the session decides which files are imported.
-		var filesVouch = !settings.ChangesImports;
-		
-		if(asked.Length > 0 || itemKinds.Count > 0 || ProjectEvaluation.IsEnvironmentValue("Version", evaluatedVersion)) {
-			
-			files       = ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole, out var unfollowed);
-			filesVouch &= whole && !unfollowed;
-		}
+		var files      = ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole, out var unfollowed);
+		var filesVouch = whole && !unfollowed && !settings.ChangesImports;
 		
 		// The variables of the server the files read (#538): a value that holds one is not given,
 		// whatever the property or item is called.
@@ -422,8 +416,8 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		// are imported, the files read here are not the ones evaluated, and an element in one
 		// MSBuild left out vouches for nothing. A value that holds a variable the files read
 		// (<Foo>$(TOKEN)</Foo>) is the variable's under another name, and is not given either;
-		// where a variable is read through a property function, what an element computes cannot
-		// be told from it. That second rule goes by the files read alone: with every variable
+		// where the files read a variable and also compute values (a property function, an
+		// item transform), what an element that needs evaluating comes to cannot be told from it. That second rule goes by the files read alone: with every variable
 		// counted as read, each absolute path would hold the user's name.
 		string? WhyWithheld(string name, string value, PropertySourceInfo[] sources)
 		{
