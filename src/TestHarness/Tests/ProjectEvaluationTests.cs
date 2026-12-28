@@ -111,6 +111,14 @@ static class ProjectEvaluationTests
 		
 		late.Write("Probe.cs", "class Probe { }\n");
 		
+		// A condition MSBuild cannot compare, read from the same variable: its error quotes the
+		// condition as evaluated, and the variable is read nowhere but in the condition.
+		var compared = TestFixtures.NewMsBuildProject("EvaluatedCompared", extraProjectXml: $"""
+			<PropertyGroup Condition="$({TestFixtures.ProbeVariable}) &gt; 1"><Never538>x</Never538></PropertyGroup>
+			""");
+		
+		compared.Write("Probe.cs", "class Probe { }\n");
+		
 		var adhoc = TestFixtures.NewAdhocDir("EvaluatedAdhoc");
 		
 		File.WriteAllText(Path.Combine(adhoc.Dir, "Loose.cs"), "class Loose { }\n");
@@ -431,6 +439,18 @@ static class ProjectEvaluationTests
 				return Verdict(false, info);
 			}),
 			
+			// A condition is no value, and the rule for items and properties leaves it out; but a
+			// condition MSBuild cannot compare is quoted in its error as it evaluated, with the
+			// variable's value in it. For a message, a variable read in a condition counts as read.
+			new("project evaluation: a load warning does not quote a variable read in a condition", async () =>
+			{
+				var info = await Info(new { projectPath = compared.Csproj });
+				var json = info?.ToJsonString() ?? "";
+				
+				return Verdict(json.Contains("environment variable of the server, withheld", StringComparison.Ordinal)
+					&& !json.Contains(TestFixtures.ProbeValue, StringComparison.Ordinal), info);
+			}),
+			
 			// A kind can have thousands of items (Compile): the first hundred are listed, the total
 			// counts all, and the answer says how to narrow.
 			new("project evaluation: the items of a kind are capped, with the total", async () =>
@@ -521,6 +541,7 @@ static class ProjectEvaluationTests
 			indexed.Dispose();
 			rejected.Dispose();
 			late.Dispose();
+			compared.Dispose();
 			adhoc.Dispose();
 			
 			return Task.CompletedTask;

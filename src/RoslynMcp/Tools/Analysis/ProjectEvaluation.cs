@@ -477,8 +477,10 @@ internal static partial class ProjectEvaluation
 		foreach(var (_, document) in files)
 			foreach(var element in document.Descendants()) {
 				
+				// A condition puts nothing into a value, but MSBuild quotes one it cannot compare
+				// (MSB4086) as it evaluated: for a message, a variable read there is read.
 				foreach(var attribute in element.Attributes())
-					if(attribute.Name.LocalName != "Condition")
+					if(notPaths || attribute.Name.LocalName != "Condition")
 						Read(attribute.Value);
 				
 				foreach(var text in element.Nodes().OfType<XText>())
