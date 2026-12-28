@@ -407,7 +407,7 @@ static partial class HookCommand
 				
 				if(path == "/tmp" || path.StartsWith("/tmp/", StringComparison.Ordinal))
 					
-					return Path.Combine(Path.GetTempPath(), path.Length > 5 ? path[5..] : "");
+					return Path.Combine(Path.GetTempPath(), path.Length > 5 ? path[5..].TrimStart('/') : "");
 				
 				return null;
 			}
