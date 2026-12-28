@@ -179,7 +179,7 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 			"evaluated_items: [{ item_type, total, items: [{ include, metadata, defined_in }] }], with the metadata that is the item's own (Version, PrivateAssets, Link; not the path parts MSBuild derives for every item), " +
 			"the file that declared it (by name alone for a file of the SDK or a package), and the first 100 of a kind (total counts all; narrow with 'ItemType:Include', * and ? as wildcards). " +
 			"No target runs, so an item a target adds is not there. Under central package management a PackageReference has no Version until restore: central_version and central_version_in give its PackageVersion pin. " +
-			"A property that is not set has an empty value. A value that is an environment variable of the server process and that no project file sets is not given: the property says withheld. Each property comes with set_in: the elements that set it in the project file, in the " +
+			"A property that is not set has an empty value. A value that is an environment variable of the server process and that no project file sets is not given: the property says withheld. So does a property or an item whose value holds such a variable that the project files read as $(NAME). Each property comes with set_in: the elements that set it in the project file, in the " +
 			"Directory.Build.props / Directory.Build.targets / Directory.Packages.props above it and in the files those import, with file, line, " +
 			"condition and text, so the place to read or edit is known; is_value marks the element whose text is the evaluated value, and is absent " +
 			"where the text needs evaluating. The SDK's own files are not searched. When the project cannot be evaluated (no project file, a legacy " +
@@ -386,10 +386,26 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		
 		// The files are read for the properties asked for, and for a version that looks like the
 		// server's own environment: whether a file sets it decides whether it is given.
-		var files = asked.Length > 0 || itemKinds.Count > 0 || ProjectEvaluation.IsEnvironmentValue("Version", evaluatedVersion) ? ProjectEvaluation.AuthoredFiles(projectFile, boundary) : [];
+		List<(string Path, System.Xml.Linq.XDocument Document)> files = [];
+		
+		// Whether the files read are all the evaluation read of what a person edits: not where an
+		// import could not be followed by its text or a file could not be read, nor where a
+		// property of the session decides which files are imported.
+		var filesVouch = !settings.ChangesImports;
+		
+		if(asked.Length > 0 || itemKinds.Count > 0 || ProjectEvaluation.IsEnvironmentValue("Version", evaluatedVersion)) {
+			
+			files       = ProjectEvaluation.AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole, out var unfollowed);
+			filesVouch &= whole && !unfollowed;
+		}
+		
+		// The variables of the server the files read (#538): a value that holds one is not given,
+		// whatever the property or item is called.
+		var read = ProjectEvaluation.ReferencedEnvironment(files, CallersOwn, everyVariable: false);
 		
 		// What is withheld from a property asked for (below) is withheld from the version too.
-		var versionWithheld = Withheld("Version", evaluatedVersion, ProjectEvaluation.Sources(files, "Version", evaluatedVersion, rootPath));
+		var versionWhy      = WhyWithheld("Version", evaluatedVersion, ProjectEvaluation.Sources(files, "Version", evaluatedVersion, rootPath));
+		var versionWithheld = versionWhy is not null;
 		
 		if(versionWithheld)
 			evaluatedVersion = "";
@@ -404,18 +420,30 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		// configuration or the target framework this call itself passed, nor what the session set
 		// (#603): that value is the caller's. Where a property of the session decides which files
 		// are imported, the files read here are not the ones evaluated, and an element in one
-		// MSBuild left out vouches for nothing.
-		bool Withheld(string name, string value, PropertySourceInfo[] sources) =>
-			ProjectEvaluation.IsEnvironmentValue(name, value)
-			&& (settings.ChangesImports || !sources.Any(source => source.IsValue != false))
-			&& !CallersOwn(name);
+		// MSBuild left out vouches for nothing. A value that holds a variable the files read
+		// (<Foo>$(TOKEN)</Foo>) is the variable's under another name, and is not given either;
+		// where a variable is read through a property function, what an element computes cannot
+		// be told from it. That second rule goes by the files read alone: with every variable
+		// counted as read, each absolute path would hold the user's name.
+		string? WhyWithheld(string name, string value, PropertySourceInfo[] sources)
+		{
+			if(CallersOwn(name))
+				
+				return null;
+			
+			if(ProjectEvaluation.IsEnvironmentValue(name, value) && (settings.ChangesImports || !sources.Any(source => source.IsValue != false)))
+				
+				return "The value is an environment variable of the server process, which no project file sets: it is not given.";
+			
+			return read.Holds(value) || read.Opaque && value.Length > 0 && sources.Any(source => source.Text.Contains("$(", StringComparison.Ordinal))
+				? "The value holds an environment variable of the server process that the project files read: it is not given."
+				: null;
+		}
 		
 		bool CallersOwn(string name) =>
 			(configuration ?? settings.Configuration) is not null && name.Equals("Configuration", StringComparison.OrdinalIgnoreCase)
 			|| settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
 			|| targetFramework is not null && name.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase);
-		
-		const string WithheldReason = "The value is an environment variable of the server process, which no project file sets: it is not given.";
 		
 		EvaluatedItemsInfo[]? itemsEvaluated = null;
 		string?               itemsCaution   = null;
@@ -423,24 +451,44 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		if(itemKinds.Count > 0) {
 			
 			// An item has no name to compare with the environment as a property has: what is
-			// withheld is a value that holds a variable the files read and do not set (#538).
-			// Where a property of the session decides which files are imported, the files read
-			// here are not the ones evaluated and vouch for nothing, as for a property.
-			var notGiven = ProjectEvaluation.ReferencedEnvironmentValues(files, CallersOwn, settings.ChangesImports);
+			// withheld is a value that holds a variable the files read (#538). Where the files
+			// read are not all that was evaluated, they vouch for nothing and every variable
+			// counts as read.
+			var held    = filesVouch ? read : ProjectEvaluation.ReferencedEnvironment(files, CallersOwn, everyVariable: true);
 			var central  = values.GetValueOrDefault(CentralSwitch, "").Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
 			var pins     = central ? evaluated.Items.GetValueOrDefault("PackageVersion") ?? [] : [];
 			
-			// A file of the workspace by its path there, any other (the SDK's, a package's) by name.
-			string? Place(string? path) =>
-				path is null ? null : boundary.IsPathAllowed(path) ? Path.GetRelativePath(rootPath, path) : $"{Path.GetFileName(path)} (outside the workspace)";
+			// A file of the workspace by its path there, any other (the SDK's, a package's) by
+			// name. Asked once per file: the items of a kind mostly share theirs, and the
+			// boundary resolves links for each answer.
+			var places = new Dictionary<string, (bool Inside, string Shown)>(SecurityBoundary.PathComparer);
+			
+			(bool Inside, string? Shown) Place(string? path)
+			{
+				if(path is null)
+					
+					return (true, null);
+				
+				if(!places.TryGetValue(path, out var place))
+					places[path] = place = boundary.IsPathAllowed(path)
+						? (true, Path.GetRelativePath(rootPath, path))
+						: (false, $"{Path.GetFileName(path)} (outside the workspace)");
+				
+				return place;
+			}
+			
+			// With a variable read through a property function, no value an item of the
+			// workspace's own files has can be told from the variable's.
+			bool Hidden(ProjectEvaluation.Item item, string value) =>
+				value.Length > 0 && (held.Holds(value) || held.Opaque && Place(item.DefinedIn).Inside);
 			
 			EvaluatedItemInfo Shown(ProjectEvaluation.Item item, bool isPackage)
 			{
 				var withheld = false;
 				
-				string Given(string value)
+				string Given(ProjectEvaluation.Item of, string value)
 				{
-					if(!notGiven.Any(held => value.Contains(held, StringComparison.Ordinal)))
+					if(!Hidden(of, value))
 						
 						return value;
 					
@@ -449,28 +497,50 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 					return "";
 				}
 				
-				var include  = Given(item.Include);
-				var metadata = item.Metadata.Count > 0 ? item.Metadata.ToDictionary(pair => pair.Key, pair => Given(pair.Value)) : null;
+				var include  = Given(item, item.Include);
+				var metadata = item.Metadata.Count > 0 ? item.Metadata.ToDictionary(pair => pair.Key, pair => Given(item, pair.Value)) : null;
 				
 				var pin = isPackage && !item.Metadata.ContainsKey("Version") && !item.Metadata.ContainsKey("VersionOverride")
 					? pins.FirstOrDefault(one => one.Include.Equals(item.Include, StringComparison.OrdinalIgnoreCase))
 					: null;
 				
-				var pinned = pin?.Metadata.GetValueOrDefault("Version") is { Length: > 0 } version ? Given(version) : null;
+				var pinned = pin?.Metadata.GetValueOrDefault("Version") is { Length: > 0 } version ? Given(pin, version) : null;
 				
-				return new(include, metadata, Place(item.DefinedIn)) {
+				return new(include, metadata, Place(item.DefinedIn).Shown) {
 					CentralVersion   = pinned,
-					CentralVersionIn = pinned is null ? null : Place(pin!.DefinedIn),
-					Withheld         = withheld ? "A value of this item holds an environment variable of the server process that the project files read and do not set: it is not given." : null
+					CentralVersionIn = pinned is null ? null : Place(pin!.DefinedIn).Shown,
+					Withheld         = withheld ? "A value of this item holds, or cannot be told from, an environment variable of the server process that the project files read (or may read, where not all of them could be read): it is not given." : null
 				};
 			}
+			
+			if(described.TargetFrameworks is { Length: > 1 } && targetFramework is null)
+				itemsCaution = "The project targets several frameworks and none was given: an item under a condition on the target framework is not there. Pass targetFramework for the items of one framework.";
 			
 			itemsEvaluated = [..itemKinds.Select(kind => {
 				
 				var isPackage = kind.Type.Equals("PackageReference", StringComparison.OrdinalIgnoreCase);
+				var leftOut   = 0;
 				
-				ProjectEvaluation.Item[] matched = [..(evaluated.Items.GetValueOrDefault(kind.Type) ?? [])
-					.Where(item => kind.Includes is null || kind.Includes.Any(include => include.IsMatch(item.Include.Replace('\\', '/'))))];
+				// A pattern is never matched against an include that is withheld: whether it
+				// matched would say what the include holds, a character a call.
+				ProjectEvaluation.Item[] matched = [..(evaluated.Items.GetValueOrDefault(kind.Type) ?? []).Where(item => {
+					
+					if(kind.Includes is null)
+						
+						return true;
+					
+					if(Hidden(item, item.Include)) {
+						
+						leftOut++;
+						
+						return false;
+					}
+					
+					return kind.Includes.Any(include => include.IsMatch(item.Include.Replace('\\', '/')));
+				})];
+				
+				if(leftOut > 0)
+					itemsCaution = JoinCautions(itemsCaution, $"{kind.Type}: {leftOut} item(s) whose include is withheld are left out and not counted, since a pattern is not matched against such an include; '{kind.Type}' without a pattern lists them.");
 				
 				if(matched.Length > MaxEvaluatedItems)
 					itemsCaution = JoinCautions(itemsCaution, $"{kind.Type}: the first {MaxEvaluatedItems} of {matched.Length} are listed; narrow it with '{kind.Type}:<pattern>'.");
@@ -488,14 +558,14 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 					var value   = values.GetValueOrDefault(name, "");
 					var sources = ProjectEvaluation.Sources(files, name, value, rootPath);
 					
-					return Withheld(name, value, sources)
-						? new EvaluatedPropertyInfo(name, "", sources.Length > 0 ? sources : null) { Withheld = WithheldReason }
+					return WhyWithheld(name, value, sources) is { } why
+						? new EvaluatedPropertyInfo(name, "", sources.Length > 0 ? sources : null) { Withheld = why }
 						: new EvaluatedPropertyInfo(name, value, sources.Length > 0 ? sources : null);
 				})]
 				: null,
 			EvaluatedFor = configuration is not null || targetFramework is not null ? new(configuration, targetFramework) : null,
 			Caution      = JoinCautions(versionWithheld
-				? described.Caution is null ? $"version is absent: {WithheldReason}" : $"{described.Caution} version is absent: {WithheldReason}"
+				? described.Caution is null ? $"version is absent: {versionWhy}" : $"{described.Caution} version is absent: {versionWhy}"
 				: described.Caution, itemsCaution)
 		});
 	}

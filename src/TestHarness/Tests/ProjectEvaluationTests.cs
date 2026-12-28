@@ -15,7 +15,9 @@ using System.Text.Json.Nodes;
 ///     <para>
 ///         Items are evaluated by the same run (#538): the fixture declares an item kind of its own
 ///         with metadata, one item of it under a condition on the configuration, one that only a
-///         target adds, and one whose metadata reads an environment variable of the server. A second
+///         target adds, and items and a property that read an environment variable of the server,
+///         in metadata, as the whole Include (which MSBuild splits at ';') and under a property that
+///         a file sets only where the variable is empty. A second
 ///         fixture pins its packages centrally, where an evaluated reference has no version.
 ///     </para>
 /// </summary>
@@ -23,7 +25,10 @@ static class ProjectEvaluationTests
 {
 	internal static async Task<TestGroup> BuildAsync(TestContext ctx, string logDir, string logGlob)
 	{
-		var fx = TestFixtures.NewMsBuildProject("Evaluated", extraProjectXml: """
+		// More items of one kind than an answer lists.
+		var many = string.Join(';', Enumerable.Range(1, 105).Select(number => $"m{number}"));
+		
+		var fx = TestFixtures.NewMsBuildProject("Evaluated", extraProjectXml: $"""
 			<PropertyGroup><Flavor>plain</Flavor></PropertyGroup>
 			<PropertyGroup Condition="'$(Configuration)' == 'Release'"><Flavor>fast</Flavor></PropertyGroup>
 			<Import Project="extra.props" />
@@ -33,7 +38,13 @@ static class ProjectEvaluationTests
 			  <Probe538 Include="one;two" Kind="plain" />
 			  <Probe538 Include="fast-only" Condition="'$(Configuration)' == 'Release'" />
 			  <Leaky538 Include="leak" Held="x$(PATH)" Open="said" />
+			  <Leaky538 Include="$(PATH)" />
+			  <Many538 Include="{many}" />
 			</ItemGroup>
+			<PropertyGroup>
+			  <PATH Condition="'$(PATH)' == ''">none</PATH>
+			  <Indirect538>y$(PATH)</Indirect538>
+			</PropertyGroup>
 			""");
 		
 		fx.Write("Probe.cs", "class Probe { }\n");
@@ -236,13 +247,57 @@ static class ProjectEvaluationTests
 					
 					return Skip.SetupUnavailable("this process has no PATH to look for in the answer");
 				
-				var info = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538" } });
-				var leak = Item(Kind(info, "Leaky538"), "leak");
+				// The same variable as a whole Include: MSBuild splits a list at ';' into one item a
+				// part, none of which holds the whole value, so each part is looked for as well. The
+				// file's own <PATH> element, set only where the variable is empty, exempts nothing:
+				// the environment's value is what was read. And a property that reads the variable is
+				// the variable under another name.
+				var info   = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538" }, properties = new[] { "Indirect538" } });
+				var leaky  = Kind(info, "Leaky538");
+				var leak   = Item(leaky, "leak");
+				var others = (leaky?["items"] as JsonArray ?? []).Where(item => item?["include"]?.GetValue<string>() != "leak").ToArray();
+				var json   = info?.ToJsonString() ?? "";
+				
+				static string InJson(string text) => System.Text.Json.JsonSerializer.Serialize(text)[1..^1];
+				
+				var said = json.Contains(InJson(path), StringComparison.Ordinal)
+					|| path.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(part => part.Length >= 6 && json.Contains(InJson(part), StringComparison.Ordinal));
 				
 				return Verdict(leak?["metadata"]?["Held"]?.GetValue<string>() == ""
 					&& leak["metadata"]?["Open"]?.GetValue<string>() == "said"
 					&& leak["withheld"]?.GetValue<string>().Contains("environment variable", StringComparison.Ordinal) == true
-					&& info?.ToJsonString().Contains(System.Text.Json.JsonSerializer.Serialize(path)[1..^1], StringComparison.Ordinal) == false, info);
+					&& others.Length > 0
+					&& others.All(item => item?["include"]?.GetValue<string>() == "" && item["withheld"] is not null)
+					&& Property(info, "Indirect538")?["value"]?.GetValue<string>() == ""
+					&& Property(info, "Indirect538")?["withheld"]?.GetValue<string>().Contains("project files read", StringComparison.Ordinal) == true
+					&& !said, info);
+			}),
+			
+			// Whether a pattern matched an include would say what the include holds, a character a
+			// call: a pattern is not matched against a withheld include at all. Such items are left
+			// out and not counted, whatever the pattern, and the answer says how many.
+			new("project evaluation: a pattern is not matched against a withheld include", async () =>
+			{
+				var every = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538:*" } });
+				var none  = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Leaky538:zzz-no-such-*" } });
+				
+				return Verdict(Kind(every, "Leaky538")?["total"]?.GetValue<int>() == 1
+					&& Item(Kind(every, "Leaky538"), "leak") is not null
+					&& every?["_caution"]?.GetValue<string>().Contains("left out and not counted", StringComparison.Ordinal) == true
+					&& Kind(none, "Leaky538")?["total"]?.GetValue<int>() == 0
+					&& none?["_caution"]?.GetValue<string>() == every["_caution"]?.GetValue<string>(), new JsonArray(every?.DeepClone(), none?.DeepClone()));
+			}),
+			
+			// A kind can have thousands of items (Compile): the first hundred are listed, the total
+			// counts all, and the answer says how to narrow.
+			new("project evaluation: the items of a kind are capped, with the total", async () =>
+			{
+				var info = await Info(new { projectPath = fx.Csproj, evaluatedItems = new[] { "Many538" } });
+				var kind = Kind(info, "Many538");
+				
+				return Verdict(kind?["total"]?.GetValue<int>() == 105
+					&& kind["items"] is JsonArray { Count: 100 }
+					&& info?["_caution"]?.GetValue<string>().Contains("the first 100 of 105", StringComparison.Ordinal) == true, info?["_caution"]);
 			}),
 			
 			// Under central package management NuGet gives a reference its version at restore, so the
