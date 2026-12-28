@@ -283,6 +283,21 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 	// The directories of the last Apply, kept so Replan can plan again without the workspace.
 	(string[] Projects, string[] Documents)? plannedInputs;
 	
+	// The applyVersion whose plan was put in place last, and the shape of that plan. While the
+	// two versions differ a start is on its way, which plans from the disk as it is then.
+	int     startedVersion;
+	string? liveShape;
+	
+	// How long the directories that ask for a split are collected before it is made (#312).
+	static readonly TimeSpan SplitDelay = TimeSpan.FromSeconds(1);
+	
+	// A split is on its way; whatever else asks until then is covered by it.
+	bool splitPending;
+	
+	// The last split left the watchers as they were, so asking again would only walk the tree for
+	// the same answer: every directory an install makes asks. Until the next Apply.
+	bool splitFutile;
+	
 	// Set while a plan change is waiting for its watchers: the moment from which changes on disk
 	// may have gone unseen. Held here rather than by each start, because a start that is
 	// superseded must not reconcile before the plan that replaced it is watching.
@@ -315,6 +330,8 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 			// events an overflow dropped need not look further back than this.
 			if(syncedUtc is not { } synced || sinceUtc > synced)
 				syncedUtc = sinceUtc;
+			
+			splitFutile = false;
 			
 			if(key == scopeKey)
 				
@@ -459,8 +476,7 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 			
 			var started = Stopwatch.GetTimestamp();
 			var plan    = WatchPlanner.Plan(rootPath, projectDirectories, documentDirectories, rules, out var shape);
-			var wanted  = plan.ToDictionary(root => root.Path, WatchPlanner.PathComparer);
-			var stale   = new List<FileSystemWatcher>();
+			var live    = PutInPlace(plan);
 			
 			lock(gate) {
 				
@@ -468,39 +484,241 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 					
 					return false;
 				
-				foreach(var (path, entry) in watchers) {
-					
-					// A degraded root's watcher is replaced: a watcher adds its watches when it
-					// starts, so only a new start can add the ones it was refused.
-					if(wanted.TryGetValue(path, out var root) && root == entry.Root && !degraded.ContainsKey(path))
-						continue;
-					
-					stale.Add(entry.Watcher);
-					watchers.Remove(path);
-				}
-				
-				// A root the new plan does not have is no longer one that should be watched.
-				foreach(var path in unwatched.Keys.Where(path => !wanted.ContainsKey(path)).ToArray())
-					unwatched.Remove(path);
-				
-				// Each of them is started again below, or is no longer planned.
-				degraded.Clear();
+				startedVersion = version;
+				liveShape      = shape;
 			}
-			
-			foreach(var watcher in stale)
-				watcher.Dispose();
-			
-			var live = 0;
-			
-			foreach(var root in plan)
-				if(IsWatched(root.Path) || Add(root, withinCap: false))
-					live++;
 			
 			logger.LogInfo("Watch", $"{live}/{plan.Length} watch root(s) live ({shape}) in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0}ms: {rootPath}");
 			
 			return live > 0;
 		}
 	}
+	
+	// Makes the watchers those of a plan and returns how many of its roots are watched. The ones
+	// that stay are not touched. Callers hold applyLock.
+	int PutInPlace(WatchRoot[] plan)
+	{
+		var wanted = plan.ToDictionary(root => root.Path, WatchPlanner.PathComparer);
+		var stale  = new List<FileSystemWatcher>();
+		
+		lock(gate) {
+			
+			if(disposed)
+				
+				return 0;
+			
+			foreach(var (path, entry) in watchers) {
+				
+				// A degraded root's watcher is replaced: a watcher adds its watches when it
+				// starts, so only a new start can add the ones it was refused.
+				if(wanted.TryGetValue(path, out var root) && root == entry.Root && !degraded.ContainsKey(path))
+					continue;
+				
+				stale.Add(entry.Watcher);
+				watchers.Remove(path);
+			}
+			
+			// A root the new plan does not have is no longer one that should be watched.
+			foreach(var path in unwatched.Keys.Where(path => !wanted.ContainsKey(path)).ToArray())
+				unwatched.Remove(path);
+			
+			// Each of them is started again below, or is no longer planned.
+			degraded.Clear();
+		}
+		
+		foreach(var watcher in stale)
+			watcher.Dispose();
+		
+		var live = 0;
+		
+		foreach(var root in plan)
+			if(IsWatched(root.Path) || Add(root, withinCap: false))
+				live++;
+		
+		return live;
+	}
+	
+	/// <summary>
+	///     Asks for the watchers to be split around a skipped directory that appeared below a
+	///     recursive one (#312): an <c>npm install</c>, a <c>git init</c>, a restore into
+	///     <c>packages</c>. On Linux the recursive watcher adds a watch for every directory made in
+	///     it, for events that are all dropped. A moment later and once for whatever asks until
+	///     then, but without waiting for an install to end: the plan never enters the directory, so
+	///     how full it is does not matter, and the watches it takes until then are given back.
+	/// </summary>
+	void SplitSoon()
+	{
+		lock(gate) {
+			
+			if(disposed || splitPending || splitFutile)
+				
+				return;
+			
+			splitPending = true;
+		}
+		
+		_ = Task.Run(async () => {
+			
+			// Nothing is above this on a pool thread.
+			try {
+				
+				await Task.Delay(SplitDelay);
+				
+				lock(gate) {
+					
+					// Cleared before the tree is walked: a directory that appears during the walk
+					// asks for another split.
+					splitPending = false;
+					starting++;
+				}
+				
+				var        since = DateTime.UtcNow;
+				WatchRoot[] split;
+				bool       touched;
+				
+				try {
+					touched = Split(out split);
+				}
+				finally {
+					
+					lock(gate)
+						starting--;
+					
+					AnnounceUnwatched();
+				}
+				
+				// The old watchers were gone before the new ones were live.
+				if(touched)
+					reconcile(since);
+				
+				// A directory made between the walk and the start of its parent's watcher is in
+				// neither, and a root that is not recursive would never cover it.
+				foreach(var root in split)
+					if(root.Expands && Directory.Exists(root.Path))
+						foreach(var child in Directory.EnumerateDirectories(root.Path))
+							if(!IsWatched(child))
+								Adopt(child);
+			}
+			catch(Exception ex) {
+				logger.LogError("Watch", $"Splitting the watchers of '{rootPath}' failed: {ex.GetType().Name}: {ex.Message}");
+			}
+		});
+	}
+	
+	// Plans again and puts the plan in place, unless that would cost coverage: this saves watches,
+	// and is not worth a change that goes unseen. Returns whether any watcher was replaced, and the
+	// new roots when the split stands.
+	bool Split(out WatchRoot[] split)
+	{
+		split = [];
+		
+		lock(applyLock) {
+			
+			string[]    projectDirectories;
+			string[]    documentDirectories;
+			WatchRoot[] before;
+			string?     shapeBefore;
+			string?     keyBefore;
+			
+			lock(gate) {
+				
+				// A start that is on its way walks the tree itself, and finds the directory.
+				if(disposed || watchers.Count == 0 || startedVersion != applyVersion || plannedInputs is not var (projects, documents))
+					
+					return false;
+				
+				projectDirectories  = projects;
+				documentDirectories = documents;
+				before              = [..watchers.Values.Select(entry => entry.Root)];
+				shapeBefore         = liveShape;
+				keyBefore           = scopeKey;
+			}
+			
+			var started = Stopwatch.GetTimestamp();
+			var plan    = WatchPlanner.Plan(rootPath, projectDirectories, documentDirectories, rules, out var shape);
+			
+			// Another shape is what the planner falls back to when a split takes too many watchers:
+			// the project directories alone see less than is watched now, and one watcher for
+			// everything would enter every skipped directory instead of this one.
+			if(shape != shapeBefore || shape == "fallback") {
+				
+				lock(gate)
+					splitFutile = true;
+				
+				logger.LogInfo("Watch", $"A directory that is never watched appeared below a watched one, and the watchers stay as they are ({shapeBefore}; a new plan: {shape}, {plan.Length} root(s)): {rootPath}");
+				
+				return false;
+			}
+			
+			// The directory is gone again. Not futile: the next one may stay.
+			if(before.Length == plan.Length && !plan.Except(before).Any())
+				
+				return false;
+			
+			var live = PutInPlace(plan);
+			
+			// Unloaded in the meantime: nothing is watched any more, and nothing is to be put back.
+			lock(gate)
+				if(disposed)
+					
+					return false;
+			
+			if(plan.Any(root => !IsWatched(root.Path) && Directory.Exists(root.Path))) {
+				
+				// The system may take a moment to give back what the watchers just stopped had, and
+				// with none to spare that moment is what refuses the old ones. A start that
+				// succeeded is not repeated.
+				for(var tries = 0; PutInPlace(before) < before.Length && tries < 20; tries++)
+					Thread.Sleep(100);
+				
+				lock(gate) {
+					
+					splitFutile = true;
+					
+					// The refused start forgot the key, so that the next reload plans again. That
+					// plan would be this split, refused again, with nothing to put it back.
+					if(unwatched.Count == 0)
+						scopeKey ??= keyBefore;
+				}
+				
+				logger.LogInfo("Watch", $"Only {live}/{plan.Length} watcher(s) started for a split around a directory that appeared, so the ones before it are back: {rootPath}");
+				
+				return true;
+			}
+			
+			split = plan;
+			
+			logger.LogInfo("Watch", $"{live}/{plan.Length} watch root(s) live ({shape}) in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0}ms, split around a directory that appeared: {rootPath}");
+			
+			return true;
+		}
+	}
+	
+	// Whether a path below a recursive root lies in, or is, a directory that is never watched.
+	bool IsInSkipped(WatchRoot root, string fullPath)
+	{
+		if(fullPath.Length <= root.Path.Length)
+			
+			return false;
+		
+		var below = fullPath.AsSpan(root.Path.Length);
+		
+		foreach(var range in below.SplitAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+			if(rules.IsNeverInput(below[range]))
+				
+				// Of the last name nothing says yet that it is a directory's. A link to one is not
+				// entered by the watcher, so there is nothing to split around.
+				return range.End.GetOffset(below.Length) < below.Length
+					|| Directory.Exists(fullPath) && !WorkspaceWalker.IsLink(new DirectoryInfo(fullPath))
+				;
+		
+		return false;
+	}
+	
+	// A directory that arrived as a whole raises one event, whatever is in it.
+	bool HoldsSkipped(string directory)
+		=> WorkspaceWalker.FindPrunedDirectories(directory, (ref FileSystemEntry entry) => rules.IsNeverInput(entry.FileName)).Count > 0
+	;
 	
 	/// <summary>How many roots are watched, and the ones that are not or only in part, with why.</summary>
 	public WatchStatus Status {
@@ -869,14 +1087,22 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 	{
 		try {
 			
+			if(root.Recursive && IsInSkipped(root, fullPath))
+				SplitSoon();
+			
 			if(root.Expands && Directory.Exists(fullPath))
 				Adopt(fullPath);
 			
 			else if(root.Recursive && Directory.Exists(fullPath)) {
 				
 				// Already covered by this watcher, so only its files are news.
-				if(!IsLeftAlone(fullPath))
+				if(!IsLeftAlone(fullPath)) {
+					
 					_ = ReportFilesOf(fullPath, null);
+					
+					if(HoldsSkipped(fullPath))
+						SplitSoon();
+				}
 			}
 			else {
 				
@@ -946,6 +1172,8 @@ internal sealed class WorkspaceWatchSet(string rootPath, IgnoreRules rules, Work
 			// covers the new directory through it.
 			Replan();
 		}
+		else if(HoldsSkipped(directory))
+			SplitSoon();
 		
 		var seen = new HashSet<string>(WatchPlanner.PathComparer);
 		
