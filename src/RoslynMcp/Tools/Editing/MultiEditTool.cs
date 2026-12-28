@@ -1024,6 +1024,17 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				else if(find != typed)
 					(at, count) = PlacesOf(text, find = typed);
 				
+				// In a text of both kinds a find as typed can still begin behind the carriage
+				// return of a pair, where a later line of it ends in a line feed alone: the pair
+				// is taken whole.
+				var taken = find.Length;
+				
+				if(count == 1 && find[0] == '\n' && at > 0 && text[at - 1] == '\r') {
+					
+					at--;
+					taken++;
+				}
+				
 				if(count != 1) {
 					
 					refusal = count == 0
@@ -1033,7 +1044,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					return null;
 				}
 				
-				text = string.Concat(text.AsSpan(0, at), with, text.AsSpan(at + find.Length));
+				text = string.Concat(text.AsSpan(0, at), with, text.AsSpan(at + taken));
 			}
 			
 			return text;
