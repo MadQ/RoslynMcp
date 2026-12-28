@@ -222,7 +222,7 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 		// check this tool is used for (#366). Fail like every other file-based tool.
 		if(filePath is not null && !fileFound)
 			
-			return scope.Error(NotInCompilationError(filePath, rootPath));
+			return scope.Failed("file not found", NotInCompilationError(filePath, rootPath));
 		
 		// An analyzer that did not run is the first thing to know about a clean result.
 		if(MissingReferencesNote(missingReferences) is { } missingNote)

@@ -719,6 +719,92 @@ static class HookHintTests
 			}),
 		};
 		
+		// A scratch file outside the session (#676): decompiled source in a temporary directory got
+		// the read hint, and the call it named was refused, since the file is outside the workspace.
+		// The directory is named tmp by the test itself: the system's temporary directory has no
+		// such part on macOS. What must keep its hint is the other half: a session that itself
+		// works in a temporary directory, as every fixture of this harness does, and a command
+		// that names a file of the session beside the scratch one.
+		tests.Add(new("hook: a scratch file outside the session gets no hint, a session in a temporary directory keeps its hints", async () => {
+			
+			var root       = Path.Combine(TestFixtures.TempRoot, $"hook-scratch.{Guid.NewGuid():N}");
+			var heartbeats = Path.Combine(root, "heartbeats");
+			var session    = Path.Combine(root, "repo");
+			var inTemp     = Path.Combine(root, "tmp", "repo");
+			var scratch    = Path.Combine(root, "tmp", "Decompiled.cs").Replace('\\', '/');
+			var own        = Path.Combine(inTemp, "src", "Foo.cs").Replace('\\', '/');
+			
+			Directory.CreateDirectory(heartbeats);
+			
+			try {
+				
+				async Task<bool> Hinted(string cwd, string toolName, object input)
+				{
+					File.WriteAllText(Path.Combine(heartbeats, "heartbeat.4194304"), $"4194304\n{cwd}");
+					
+					var output = await RunHookAsync(ctx,
+						new { hook_event_name = "PreToolUse", cwd, session_id = Guid.NewGuid().ToString(), tool_name = toolName, tool_input = input },
+						heartbeats);
+					
+					return output?["hookSpecificOutput"]?["additionalContext"] is not null;
+				}
+				
+				var read    = await Hinted(session, "Read", new { file_path = scratch });
+				var shell   = await Hinted(session, "Bash", new { command = $"cat {scratch} | head -40" });
+				var search  = await Hinted(session, "Bash", new { command = $"grep -n Foo {scratch}" });
+				var mixed   = await Hinted(session, "Bash", new { command = $"cat {scratch} src/Foo.cs" });
+				var ownRead = await Hinted(inTemp, "Read", new { file_path = own });
+				var ownCat  = await Hinted(inTemp, "Bash", new { command = $"cat {own}" });
+				
+				if(read || shell || search || !mixed || !ownRead || !ownCat)
+					
+					return (false, $"FAIL  (hinted: scratch Read {read}, cat {shell}, grep {search} (all expected false); scratch beside a session file {mixed}, Read in a session under tmp {ownRead}, cat there {ownCat} (all expected true))");
+				
+				// The other ways a command names a scratch place: a directory that is searched or
+				// listed, with the kind of file said by a pattern beside it, and the temporary
+				// directory's variable.
+				var scratchDirectory = Path.Combine(root, "tmp", "decompiled").Replace('\\', '/');
+				var quiet            = new List<string>();
+				
+				foreach(var command in new[] {
+					$"sed -n '1,40p' {scratch}",
+					$"grep -rn Foo --include='*.cs' {scratchDirectory}",
+					$"rg Foo -t cs {scratchDirectory}",
+					$"find {scratchDirectory} -name '*.cs'",
+					"cat $TMPDIR/hook-scratch-elsewhere/Foo.cs",
+				})
+					if(await Hinted(session, "Bash", new { command }))
+						quiet.Add(command);
+				
+				// What is the session's own, or cannot be placed, keeps its hint: a directory of the
+				// session searched beside the scratch file, a variable that is no temporary
+				// directory's, and the temporary directory's variable where the session works there.
+				var kept     = new List<string>();
+				var fromTemp = Path.GetRelativePath(Path.GetTempPath(), own).Replace('\\', '/');
+				
+				foreach(var (cwd, command) in new[] {
+					(session, $"grep -n Foo {scratch} src/"),
+					(session, "cat $PWD/src/temp/Foo.cs"),
+					// A file of the session named without a directory, beside a scratch file of
+					// another kind, and the session's directory searched beside a scratch one.
+					(session, $"cat {Path.ChangeExtension(scratch, ".txt")} Foo.cs"),
+					(session, $"grep -rn Foo --include='*.cs' . {scratchDirectory}"),
+					// A script's own variable is no temporary directory.
+					(session, "cat $tmp/Foo.cs"),
+					(inTemp,  fromTemp.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(fromTemp) ? $"cat {own}" : $"cat $TMPDIR/{fromTemp}"),
+				})
+					if(!await Hinted(cwd, "Bash", new { command }))
+						kept.Add(command);
+				
+				return quiet.Count == 0 && kept.Count == 0
+					? (true, "PASS")
+					: (false, $"FAIL  (hinted for scratch: [{string.Join("; ", quiet)}]; no hint for the session's own: [{string.Join("; ", kept)}])");
+			}
+			finally {
+				Directory.Delete(root, recursive: true);
+			}
+		}));
+		
 		return new TestGroup($"Hook Hint ({tests.Count} tests)", tests);
 	}
 	
