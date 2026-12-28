@@ -333,9 +333,10 @@ internal static partial class ProjectEvaluation
 		///     <paramref name="text"/> with every variable's value, and every part of a list value
 		///     that is long enough to be told, replaced by <see cref="Marker"/> (#681): for a message
 		///     MSBuild wrote, which quotes what it could not use. One pass over the text, the longest
-		///     value first, so that the marker's own words are never looked into. The values are an
-		///     alternation of literals on the engine that matches in linear time: a health answer
-		///     must not be one a pattern can stall. Built once, after the last <see cref="Add"/>.
+		///     value first, so that the marker's own words are never looked into. By comparison and
+		///     no pattern: an alternation of every value is one the linear engine refuses past a
+		///     size an environment with a certificate in it reaches, and a health answer must not be
+		///     one that can throw. The values are listed once, after the last <see cref="Add"/>.
 		/// </summary>
 		public string Redact(string text)
 		{
@@ -343,16 +344,54 @@ internal static partial class ProjectEvaluation
 				
 				return text;
 			
-			held ??= new(string.Join('|', whole
-				.Concat(fragments.Where(fragment => fragment.Length >= MinEnvironmentValueLength))
-				.Distinct(StringComparer.Ordinal)
-				.OrderByDescending(value => value.Length)
-				.Select(Regex.Escape)), RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+			var (values, firsts) = listed ??= Listed();
 			
-			return held.Replace(text, Marker);
+			System.Text.StringBuilder? told = null;
+			
+			var from = 0;
+			
+			for(var at = 0; at < text.Length;) {
+				
+				string? found = null;
+				
+				if(firsts.Contains(text[at]))
+					foreach(var value in values)
+						if(string.CompareOrdinal(text, at, value, 0, value.Length) == 0) {
+							
+							found = value;
+							break;
+						}
+				
+				if(found is null) {
+					
+					at++;
+					continue;
+				}
+				
+				(told ??= new()).Append(text, from, at - from).Append(Marker);
+				
+				at  += found.Length;
+				from = at;
+			}
+			
+			return told is null ? text : told.Append(text, from, text.Length - from).ToString();
 		}
 		
-		Regex? held;
+		Needles Listed()
+		{
+			string[] values = [..whole
+				.Concat(fragments.Where(fragment => fragment.Length >= MinEnvironmentValueLength))
+				.Distinct(StringComparer.Ordinal)
+				.OrderByDescending(value => value.Length)];
+			
+			return new(values, [..values.Select(value => value[0])]);
+		}
+		
+		// The values to look for, longest first, and the characters one begins with. Two threads
+		// that both list them leave either list, which are equal.
+		sealed record Needles(string[] Values, HashSet<char> Firsts);
+		
+		volatile Needles? listed;
 		
 		/// <summary>Whether <paramref name="value"/> contains a variable's value, is one of the parts a list value splits into, or contains such a part that is long enough to be told.</summary>
 		public bool Holds(string value)
@@ -497,11 +536,12 @@ internal static partial class ProjectEvaluation
 	///     (#681): those of the variables their authored files read, paths left out. A load warning
 	///     quotes what MSBuild could not use (<c>Invalid NuGet version string: '1.0-…'</c>), and
 	///     stands in the answer beside the values <see cref="ReferencedEnvironment"/> withholds.
-	///     Where the files read are not all that was evaluated, every variable that is no path
-	///     counts as read. Only for text the server hands out as its own finding: a build's output
-	///     is not covered, since a target prints what it likes.
+	///     Where the files read are not all that was evaluated, or the caller says so with
+	///     <paramref name="everyVariable"/> (a project the message names could not be read), every
+	///     variable that is no path counts as read. Only for text the server hands out as its own
+	///     finding: a build's output is not covered, since a target prints what it likes.
 	/// </summary>
-	public static EnvironmentValues ReadInText(IEnumerable<string> projectFiles, SecurityBoundary boundary, Func<string, bool> exempt)
+	public static EnvironmentValues ReadInText(IEnumerable<string> projectFiles, SecurityBoundary boundary, Func<string, bool> exempt, bool everyVariable = false)
 	{
 		var files = new List<(string Path, XDocument Document)>();
 		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
@@ -518,7 +558,7 @@ internal static partial class ProjectEvaluation
 			vouch &= whole && !unfollowed;
 		}
 		
-		return ReferencedEnvironment(files, exempt, everyVariable: !vouch, notPaths: true);
+		return ReferencedEnvironment(files, exempt, everyVariable: everyVariable || !vouch, notPaths: true);
 	}
 	
 	// A directory or file that is there, a list of rooted paths (PATH), or a place on another

@@ -103,6 +103,14 @@ static class ProjectEvaluationTests
 		
 		rejected.Write("Probe.cs", "class Probe { }\n");
 		
+		// The same failure without a variable at first: the test that uses it puts the variable in
+		// after the warnings were first handed out.
+		var late = TestFixtures.NewMsBuildProject("EvaluatedLate", extraProjectXml: """
+			<PropertyGroup><Version>1.0-not a version</Version></PropertyGroup>
+			""");
+		
+		late.Write("Probe.cs", "class Probe { }\n");
+		
 		var adhoc = TestFixtures.NewAdhocDir("EvaluatedAdhoc");
 		
 		File.WriteAllText(Path.Combine(adhoc.Dir, "Loose.cs"), "class Loose { }\n");
@@ -385,6 +393,44 @@ static class ProjectEvaluationTests
 					&& info?.ToJsonString().Contains(TestFixtures.ProbeValue, StringComparison.Ordinal) == false, info);
 			}),
 			
+			// The values taken out are those the project files read when the warnings are handed
+			// out, not when they first were: here the first answer has a warning with no variable
+			// in it, and the project file is then edited to read one. The reload that follows fails
+			// the same way, whether its workspace is kept or not, and its warning must come without
+			// the value. Asked until the new warning is there, since the edit reaches the workspace
+			// through the watcher; the value must be in none of the answers on the way.
+			new("project evaluation: a variable read after the first load warning is taken out of the next", async () =>
+			{
+				var first = await Info(new { projectPath = late.Csproj });
+				
+				if(first?["load_warnings"] is not JsonArray { Count: > 0 })
+					
+					return Verdict(false, first);
+				
+				File.WriteAllText(late.Csproj!, File.ReadAllText(late.Csproj!).Replace("1.0-not a version", $"1.0-$({TestFixtures.ProbeVariable})", StringComparison.Ordinal));
+				
+				JsonNode? info = null;
+				
+				for(var attempt = 0; attempt < 60; attempt++) {
+					
+					await Task.Delay(500);
+					
+					info = await Info(new { projectPath = late.Csproj });
+					
+					var json = info?.ToJsonString() ?? "";
+					
+					if(json.Contains(TestFixtures.ProbeValue, StringComparison.Ordinal))
+						
+						return Verdict(false, info);
+					
+					if(json.Contains("environment variable of the server, withheld", StringComparison.Ordinal) && !json.Contains("not a version", StringComparison.Ordinal))
+						
+						return Verdict(true, info);
+				}
+				
+				return Verdict(false, info);
+			}),
+			
 			// A kind can have thousands of items (Compile): the first hundred are listed, the total
 			// counts all, and the answer says how to narrow.
 			new("project evaluation: the items of a kind are capped, with the total", async () =>
@@ -474,6 +520,7 @@ static class ProjectEvaluationTests
 			computed.Dispose();
 			indexed.Dispose();
 			rejected.Dispose();
+			late.Dispose();
 			adhoc.Dispose();
 			
 			return Task.CompletedTask;

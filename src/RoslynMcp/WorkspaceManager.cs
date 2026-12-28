@@ -61,6 +61,25 @@ internal sealed record WorkspaceHealth(
 	string?      LastUnhealthyLoad,
 	bool         ReloadPending)
 {
+	// The warnings as the load left them, and as an answer may say them (#681): MSBuild's text
+	// can quote an environment variable of the server. Made on the first read, since most
+	// readers of a health ask whether it is healthy and never for the warnings, and making
+	// them reads the project files.
+	string[]  rawWarnings = LoadWarnings;
+	string[]? toldWarnings;
+	
+	/// <summary>Warnings from the most recent load, with what <see cref="Tell"/> takes out of them.</summary>
+	public string[] LoadWarnings {
+		get => toldWarnings ??= Tell?.Invoke(rawWarnings) ?? rawWarnings;
+		init {
+			rawWarnings  = value;
+			toldWarnings = null;
+		}
+	}
+	
+	/// <summary>What makes the warnings fit for an answer; none gives them as they are.</summary>
+	public Func<string[], string[]>? Tell { get; init; }
+	
 	/// <summary>
 	///     The file watching of the workspace (#495): null before its watchers were planned. Not part
 	///     of <see cref="IsHealthy"/>, which is about what was loaded: an unwatched root leaves the
