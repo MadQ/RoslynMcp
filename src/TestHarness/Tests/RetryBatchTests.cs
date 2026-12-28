@@ -26,7 +26,7 @@ static class RetryBatchTests
 		
 		static string CodeOf(string name) => $"class {name}\n{{\n\tint One() => 1;\n\tint Two() => 2;\n}}\n";
 		
-		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many", "Patch", "PatchTwo", "PatchMiss", "PatchDry", "PatchEdge", "PatchOp" })
+		foreach(var name in new[] { "Unmade", "Syntax", "Compile", "Moved", "Dry", "Whole", "Numbers", "Bound", "StaysDry", "Place", "Habit", "Changed", "NoOp", "Many", "Patch", "PatchTwo", "PatchMiss", "PatchDry", "PatchEdge", "PatchOp", "PatchBreak" })
 			fx.Write($"{name}.cs", CodeOf(name));
 		
 		string Read(string name) => File.ReadAllText(Path.Combine(fx.Dir, name)).Replace("\r\n", "\n");
@@ -369,6 +369,27 @@ static class RetryBatchTests
 				var written = await Edit(new { retry = Token(refused), edits = new object[] { new { edit = 1, op = "roslyn_replace_in_file", patch = new[] { new { find = "100", with = "10" } } } } });
 				
 				return Verdict(!Applied(refused) && Applied(written) && Read("PatchOp.cs") == CodeOf("PatchOp").Replace("=> 1", "=> 10"), written, Read("PatchOp.cs"));
+			}),
+			
+			// A patch that takes a line out is typed with a line feed at its start, and the kept
+			// text has carriage returns before its line feeds. Matched as typed, the find begins
+			// behind the carriage return and leaves it standing alone, which the write does not
+			// repair and every tool then counts as a line break of its own. So the file must hold
+			// the two lines left and no carriage return that is not part of a pair.
+			new("retry batch: a patch that begins with a line break takes the whole break of the kept text", async () =>
+			{
+				var refused = await Edit(new { projectPath = fx.Csproj, edits = new object[] {
+					Replace("PatchBreak.cs", "=> 3", "=> 20"),
+					new { op = "roslyn_insert_lines", filePath = "PatchBreak.cs", insertAfter = "int Two() => 2;", text = "\tint A() => 7;\r\n\tint B() => 8;\r\n\tint C() => 9;" },
+				} });
+				var written = await Edit(new { retry = Token(refused), edits = new object[] {
+					new { edit = 1, pattern = "=> 2" },
+					new { edit = 2, patch = new[] { new { find = "\n\tint B() => 8;", with = "" } } },
+				} });
+				var file    = Read("PatchBreak.cs");
+				
+				return Verdict(!Applied(refused) && Applied(written)
+					&& file == "class PatchBreak\n{\n\tint One() => 1;\n\tint Two() => 20;\n\tint A() => 7;\n\tint C() => 9;\n}\n", written, file.Replace("\r", "\\r"));
 			}),
 			
 			// A dry run that passed may be written as it passed and no other way: a patch makes it

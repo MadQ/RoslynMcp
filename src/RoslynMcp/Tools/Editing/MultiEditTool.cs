@@ -924,7 +924,9 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			// The op of the edit as the entry leaves it: one that corrects a misspelled op and
 			// patches the text is one correction, not two calls.
-			var op = NormalizeOp(merged.Op);
+			// An op the entry misspells is no op of the edit: the kept one says which text, and
+			// the batch is then refused for the op by name.
+			var op = NormalizeOp(merged.Op) ?? NormalizeOp(was.Op);
 			
 			if(Patched(op, was, change, patch, number, out refusal) is not { } text)
 				
@@ -972,8 +974,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				return null;
 			
 			// A patch is typed with the line breaks of the call, the kept text has the ones it was
-			// sent with: a find of two lines must not miss for that. As given first, since a text
-			// of both kinds of line break has places only the find as typed matches.
+			// sent with: a find of two lines must not miss for that. A text of both kinds of line
+			// break has places only the find as typed matches, which is tried second.
 			var crlf = text.Contains("\r\n", StringComparison.Ordinal);
 			
 			// Every place the find fits, also one that begins inside another: of two such places
@@ -1010,13 +1012,17 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					return null;
 				}
 				
-				var (at, count) = PlacesOf(text, find);
+				// With the kept text's line breaks first, and as typed only where that is nowhere:
+				// tried as typed first, a find that begins with a line feed matched behind the
+				// carriage return of a pair and left that one standing alone.
+				var typed       = find;
+				var with        = patch[index]!.With!;
+				var (at, count) = PlacesOf(text, find = AsKept(typed));
 				
-				if(count == 0 && AsKept(find) is var converted && converted != find) {
-					
-					find        = converted;
-					(at, count) = PlacesOf(text, find);
-				}
+				if(count > 0)
+					with = AsKept(with);
+				else if(find != typed)
+					(at, count) = PlacesOf(text, find = typed);
 				
 				if(count != 1) {
 					
@@ -1027,7 +1033,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					return null;
 				}
 				
-				text = string.Concat(text.AsSpan(0, at), AsKept(patch[index]!.With), text.AsSpan(at + find.Length));
+				text = string.Concat(text.AsSpan(0, at), with, text.AsSpan(at + find.Length));
 			}
 			
 			return text;
