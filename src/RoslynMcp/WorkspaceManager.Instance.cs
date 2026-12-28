@@ -74,8 +74,66 @@ internal sealed partial class WorkspaceManager
 		// contended design-time build). Repopulated on every full load/reload.
 		private readonly ConcurrentQueue<string> loadWarnings = new();
 		
-		/// <summary>Snapshot of load-health warnings, for surfacing in info tools.</summary>
-		public string[] LoadWarnings => [..loadWarnings];
+		/// <summary>Snapshot of load-health warnings, for surfacing in info tools: as <see cref="Told"/> gives them.</summary>
+		public string[] LoadWarnings => Told([..loadWarnings]);
+		
+		// The values taken out of the warnings handed out, for the workspace they were read for:
+		// a reload brings a new one, and with it the project files as they are then.
+		sealed record HeldInText(Workspace For, Tools.ProjectEvaluation.EnvironmentValues Values);
+		
+		private volatile HeldInText? heldInText;
+		
+		/// <summary>
+		///     <paramref name="warnings"/> as an answer may say them (#681): MSBuild's message for a
+		///     project it failed on quotes the value it could not use, and that value can be an
+		///     environment variable of the server which the project file reads. The values of such
+		///     variables are taken out (<see cref="Tools.ProjectEvaluation.ReadInText"/>). Only what
+		///     is handed out: <see cref="loadWarnings"/> itself keeps MSBuild's text, which the health
+		///     check reads project paths from, and the log's own lines are the user's.
+		/// </summary>
+		string[] Told(string[] warnings)
+		{
+			if(warnings.Length == 0 || !isMSBuild)
+				
+				return warnings;
+			
+			Workspace live;
+			
+			@lock.EnterReadLock();
+			
+			try {
+				live = workspace;
+			}
+			finally {
+				@lock.ExitReadLock();
+			}
+			
+			var held = heldInText;
+			
+			if(held is null || !ReferenceEquals(held.For, live)) {
+				
+				bool SetBySession(string name) => Settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
+				
+				Tools.ProjectEvaluation.EnvironmentValues values;
+				
+				try {
+					values = Tools.ProjectEvaluation.ReadInText(
+						live.CurrentSolution.Projects.Select(project => project.FilePath).OfType<string>().Distinct(SecurityBoundary.PathComparer),
+						Boundary, SetBySession);
+				}
+				catch(Exception ex) when(ex is not OperationCanceledException) {
+					
+					// The files could not be asked: every variable that is no path counts as read.
+					logger.LogInfo("Workspace", $"WARN: the project files could not be read for the load warnings ({ex.GetType().Name}: {ex.Message}); every environment value is taken out of them");
+					
+					values = Tools.ProjectEvaluation.ReferencedEnvironment([], SetBySession, everyVariable: true, notPaths: true);
+				}
+				
+				heldInText = held = new(live, values);
+			}
+			
+			return [..warnings.Select(held.Values.Redact)];
+		}
 
 		// Most recent unhealthy load, retained across the healing reload that clears loadWarnings.
 		// volatile: written by the reload thread, read by tool threads without the lock.
@@ -200,7 +258,7 @@ internal sealed partial class WorkspaceManager
 					isMSBuild ? ProjectsWithoutReferences(solution) : [],
 					loadFailed,
 					isMSBuild ? notRestored : [],
-					[..loadWarnings],
+					Told([..loadWarnings]),
 					lastUnhealthyLoad,
 					ReloadPending
 				) { Watching = watchSet?.Status, ProjectsWithMissingReferences = isMSBuild ? shortOfReferences : [] };

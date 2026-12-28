@@ -181,6 +181,11 @@ sealed class HarnessRun(string[] args, HarnessSelection selection)
 		// their environment from and FileRewriteTests reads the location from.
 		Environment.SetEnvironmentVariable("ROSLYNMCP_BACKUP_PATH", Path.Combine(TestFixtures.TempRoot, $"backups.{Guid.NewGuid():N}"));
 		
+		// A variable of the servers' environment that is no path and that no machine has (#681),
+		// for a fixture to read into a value MSBuild rejects: PATH is a list of paths, which a
+		// message keeps.
+		Environment.SetEnvironmentVariable(TestFixtures.ProbeVariable, TestFixtures.ProbeValue);
+		
 		// A configuration or properties of the developer's own shell (#603) would be those of every
 		// server of the run: fixtures would load under them, and the Build Settings group's control
 		// would fail on a session it did not set up. The servers that test them set their own.

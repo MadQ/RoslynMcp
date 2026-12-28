@@ -292,6 +292,9 @@ internal static partial class ProjectEvaluation
 	// Shorter than this is no secret, and is in every other value: 'true', '1', a drive.
 	const int MinEnvironmentValueLength = 6;
 	
+	// In a message, for a variable that counts as read only because the files vouch for nothing.
+	const int MinUnreadLengthInText = 16;
+	
 	/// <summary>
 	///     The values of this process's environment variables that an evaluation may have put into an
 	///     item or a property (#538), and whether a given value holds one.
@@ -322,6 +325,34 @@ internal static partial class ProjectEvaluation
 				foreach(var fragment in held.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
 					fragments.Add(fragment);
 		}
+		
+		/// <summary>What <see cref="Redact"/> puts where a variable's value stood.</summary>
+		public const string Marker = "(an environment variable of the server, withheld)";
+		
+		/// <summary>
+		///     <paramref name="text"/> with every variable's value, and every part of a list value
+		///     that is long enough to be told, replaced by <see cref="Marker"/> (#681): for a message
+		///     MSBuild wrote, which quotes what it could not use. One pass over the text, the longest
+		///     value first, so that the marker's own words are never looked into. The values are an
+		///     alternation of literals on the engine that matches in linear time: a health answer
+		///     must not be one a pattern can stall. Built once, after the last <see cref="Add"/>.
+		/// </summary>
+		public string Redact(string text)
+		{
+			if(text.Length == 0 || whole.Count == 0)
+				
+				return text;
+			
+			held ??= new(string.Join('|', whole
+				.Concat(fragments.Where(fragment => fragment.Length >= MinEnvironmentValueLength))
+				.Distinct(StringComparer.Ordinal)
+				.OrderByDescending(value => value.Length)
+				.Select(Regex.Escape)), RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+			
+			return held.Replace(text, Marker);
+		}
+		
+		Regex? held;
 		
 		/// <summary>Whether <paramref name="value"/> contains a variable's value, is one of the parts a list value splits into, or contains such a part that is long enough to be told.</summary>
 		public bool Holds(string value)
@@ -375,8 +406,13 @@ internal static partial class ProjectEvaluation
 	///         <see cref="EnvironmentValues.Opaque"/> goes by the variables a file does read, in
 	///         either mode: with every variable counted, one function anywhere would withhold all.
 	///     </para>
+	///     <para>
+	///         With <paramref name="notPaths"/> a path, and a part of one, is left out also where a
+	///         file reads it: for the values looked for in a message (#681), which names files, and
+	///         would lose every path below a directory the project reads from the environment.
+	///     </para>
 	/// </summary>
-	public static EnvironmentValues ReferencedEnvironment(List<(string Path, XDocument Document)> files, Func<string, bool> exempt, bool everyVariable)
+	public static EnvironmentValues ReferencedEnvironment(List<(string Path, XDocument Document)> files, Func<string, bool> exempt, bool everyVariable, bool notPaths = false)
 	{
 		var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var computes   = false;
@@ -422,7 +458,7 @@ internal static partial class ProjectEvaluation
 		// in USERPROFILE) names a place too.
 		var pathParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		
-		if(everyVariable)
+		if(everyVariable || notPaths)
 			foreach(System.Collections.DictionaryEntry variable in environment)
 				if(variable.Value is string path && IsPathLike(path))
 					foreach(var part in path.Split(['\\', '/', Path.PathSeparator], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
@@ -438,6 +474,12 @@ internal static partial class ProjectEvaluation
 			if(!isRead && (!everyVariable || IsPathLike(held) || pathParts.Contains(held)))
 				continue;
 			
+			// A variable no file reads is looked for in a message only when it is long: a short
+			// word of the environment ('Console', a locale) is in file names and in MSBuild's own
+			// sentences, and a token or a key is not short.
+			if(notPaths && (IsPathLike(held) || pathParts.Contains(held) || !isRead && held.Length < MinUnreadLengthInText))
+				continue;
+			
 			values.Add(held);
 			
 			if(Escaped().Replace(held, match => ((char) Convert.ToInt32(match.Groups[1].Value, 16)).ToString()) is var unescaped && unescaped != held && unescaped.Length >= MinEnvironmentValueLength)
@@ -450,6 +492,35 @@ internal static partial class ProjectEvaluation
 		return values;
 	}
 
+	/// <summary>
+	///     The values to take out of a message MSBuild wrote about <paramref name="projectFiles"/>
+	///     (#681): those of the variables their authored files read, paths left out. A load warning
+	///     quotes what MSBuild could not use (<c>Invalid NuGet version string: '1.0-…'</c>), and
+	///     stands in the answer beside the values <see cref="ReferencedEnvironment"/> withholds.
+	///     Where the files read are not all that was evaluated, every variable that is no path
+	///     counts as read. Only for text the server hands out as its own finding: a build's output
+	///     is not covered, since a target prints what it likes.
+	/// </summary>
+	public static EnvironmentValues ReadInText(IEnumerable<string> projectFiles, SecurityBoundary boundary, Func<string, bool> exempt)
+	{
+		var files = new List<(string Path, XDocument Document)>();
+		var seen  = new HashSet<string>(SecurityBoundary.PathComparer);
+		var vouch = true;
+		
+		foreach(var projectFile in projectFiles) {
+			
+			var read = AuthoredFiles(projectFile, boundary, _ => true, out _, out var whole, out var unfollowed);
+			
+			foreach(var file in read)
+				if(seen.Add(file.Path))
+					files.Add(file);
+			
+			vouch &= whole && !unfollowed;
+		}
+		
+		return ReferencedEnvironment(files, exempt, everyVariable: !vouch, notPaths: true);
+	}
+	
 	// A directory or file that is there, a list of rooted paths (PATH), or a place on another
 	// machine: what a variable holds that names a place, not a secret. A network path is taken
 	// at its word: asking whether it is there can take seconds off the network (LOGONSERVER).
