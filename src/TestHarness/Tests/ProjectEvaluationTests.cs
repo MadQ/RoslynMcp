@@ -84,6 +84,17 @@ static class ProjectEvaluationTests
 		
 		computed.Write("Probe.cs", "class Probe { }\n");
 		
+		// The same a character at a time, by an indexer and nothing else that computes: each value
+		// is one character of the variable, which no comparison with its value finds.
+		var indexed = TestFixtures.NewMsBuildProject("EvaluatedIndexed", extraProjectXml: """
+			<PropertyGroup>
+			  <Step538>$(PATH)</Step538>
+			  <First538>$(Step538[0])</First538>
+			</PropertyGroup>
+			""");
+		
+		indexed.Write("Probe.cs", "class Probe { }\n");
+		
 		var adhoc = TestFixtures.NewAdhocDir("EvaluatedAdhoc");
 		
 		File.WriteAllText(Path.Combine(adhoc.Dir, "Loose.cs"), "class Loose { }\n");
@@ -336,6 +347,21 @@ static class ProjectEvaluationTests
 					&& info?.ToJsonString().Contains(cut, StringComparison.Ordinal) == false, new JsonArray(plain?.DeepClone(), info?.DeepClone()));
 			}),
 			
+			// An indexer on a property is a function too: $(Step[0]), $(Step[1]), … would read a
+			// variable out a character a property. The fixture computes in no other way, so the
+			// property is withheld only if the indexer counts as computing.
+			new("project evaluation: a character of an environment variable, by an indexer, is withheld", async () =>
+			{
+				if(Environment.GetEnvironmentVariable("PATH") is not { Length: > 20 })
+					
+					return Skip.SetupUnavailable("this process has no PATH for the fixture to read");
+				
+				var info = await Info(new { projectPath = indexed.Csproj, properties = new[] { "First538" } });
+				
+				return Verdict(Property(info, "First538")?["value"]?.GetValue<string>() == ""
+					&& Property(info, "First538")?["withheld"] is not null, info);
+			}),
+			
 			// A kind can have thousands of items (Compile): the first hundred are listed, the total
 			// counts all, and the answer says how to narrow.
 			new("project evaluation: the items of a kind are capped, with the total", async () =>
@@ -423,6 +449,7 @@ static class ProjectEvaluationTests
 			broken.Dispose();
 			central.Dispose();
 			computed.Dispose();
+			indexed.Dispose();
 			adhoc.Dispose();
 			
 			return Task.CompletedTask;

@@ -279,10 +279,15 @@ internal static partial class ProjectEvaluation
 	[GeneratedRegex("%([0-9A-Fa-f]{2})")]
 	private static partial Regex Escaped();
 	
-	// A property read in a value: $(Name), with the '.' of a property function behind the name
-	// where one follows.
-	[GeneratedRegex(@"\$\(\s*([A-Za-z_][A-Za-z0-9_\-]*)\s*(\.)?")]
+	// A property read in a value: $(Name), with the '.' of a property function or the '[' of an
+	// indexer behind the name where one follows ($(Name[0]) is a character of the value).
+	[GeneratedRegex(@"\$\(\s*([A-Za-z_][A-Za-z0-9_\-]*)\s*(\.|\[)?")]
 	private static partial Regex PropertyReference();
+	
+	// MSBuild's own names, which a process can have in its environment (the server's
+	// Configuration is a documented source of the configuration, Windows sets OS) and every
+	// other project file reads in a path: 'Release' is no secret, and is in each OutputPath.
+	static readonly HashSet<string> notSecret = new(StringComparer.OrdinalIgnoreCase) { "Configuration", "Platform", "OS" };
 	
 	// Shorter than this is no secret, and is in every other value: 'true', '1', a drive.
 	const int MinEnvironmentValueLength = 6;
@@ -425,7 +430,7 @@ internal static partial class ProjectEvaluation
 		
 		foreach(System.Collections.DictionaryEntry variable in environment) {
 			
-			if(variable.Key is not string key || variable.Value is not string { Length: >= MinEnvironmentValueLength } held || exempt(key))
+			if(variable.Key is not string key || variable.Value is not string { Length: >= MinEnvironmentValueLength } held || exempt(key) || notSecret.Contains(key))
 				continue;
 			
 			var isRead = referenced.Contains(key);
