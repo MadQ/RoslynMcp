@@ -1285,11 +1285,23 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	// The directory of a refused path that no solution or project is above, where a workspace may be
 	// opened on it (#676): named as the projectPath that reaches the file, since "by its path from
 	// the workspace root" names nothing to try for a file that is not under that root. Null for a
-	// directory that is not there or that no workspace is opened on (a drive root, a home directory).
+	// directory that is not there or that no workspace is opened on (a drive root, a home directory),
+	// and for a temporary directory itself (the system's, or one named tmp or temp): a file directly
+	// in one would have every other program's scratch files loaded with it.
 	static string? LooseDirectoryOf(string fullPath)
 	{
 		try {
-			return Path.GetDirectoryName(fullPath) is { Length: > 0 } directory && Directory.Exists(directory) && SecurityBoundary.MayBeTrusted(directory) ? directory : null;
+			
+			if(Path.GetDirectoryName(fullPath) is not { Length: > 0 } directory || !Directory.Exists(directory) || !SecurityBoundary.MayBeTrusted(directory))
+				
+				return null;
+			
+			var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+			
+			return name.Equals("tmp", StringComparison.OrdinalIgnoreCase) || name.Equals("temp", StringComparison.OrdinalIgnoreCase)
+				|| SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(directory), Path.TrimEndingDirectorySeparator(Path.GetTempPath()))
+				? null
+				: directory;
 		}
 		catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) {
 			return null;
@@ -1607,6 +1619,34 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			return true;
 		
+		// A path given in full that the boundary of the workspace refuses is no document of it
+		// because it is outside, and is answered as that by whichever lookup then fails (#676): for
+		// a solution, where no project has the file, and for a project named outright or a session
+		// on one project, whose compilation holds no such file. Fully qualified, not merely rooted:
+		// '/src/Foo.cs' on Windows is a path from the root typed with a slash. A file the workspace
+		// compiles from outside its roots is one the boundary allows, and is not noted.
+		void NoteOutside(string workspacePath)
+		{
+			if(activeScope.Value is not { } scope || asGiven is null || !Path.IsPathFullyQualified(asGiven))
+				
+				return;
+			
+			try {
+				
+				var full     = Path.GetFullPath(asGiven);
+				var boundary = workspace.GetSecurityBoundary(workspacePath);
+				
+				if(!boundary.IsPathAllowed(full))
+					scope.FileOutside = OutsideWorkspaceError(asGiven, full, boundary);
+			}
+			catch(Exception ex) when(!IsFatal(ex)) {
+				
+				// A workspace that does not load is reported by the tool's own guard; the note is
+				// only a better answer for a lookup that failed.
+				logger.LogInfo("TryResolveProjectArg", $"{ex.GetType().Name}: {ex.Message}");
+			}
+		}
+		
 		// An explicit solution is narrowed to the file's project just like the default one: the tool
 		// works on one project, and a solution names none of them (#376). An explicit .csproj or
 		// directory is taken as given.
@@ -1655,6 +1695,7 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			// A project named outright: answered from its own solution where a set has several
 			// that hold it (#501).
 			LandProjectInOwnSolution(resolved);
+			NoteOutside(resolved);
 			
 			return true;
 		}
@@ -1698,14 +1739,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			
 			// No project has the file: a new file, a non-source file, or a wrong name. The solution
 			// stays (see ToolScope.FileInNoProject).
-			else if(activeScope.Value is { } scope && ResolvedSolutionPath(defaultPath) is not null) {
+			else {
 				
-				scope.FileInNoProject = asGiven;
+				if(activeScope.Value is { } scope && ResolvedSolutionPath(defaultPath) is not null)
+					scope.FileInNoProject = asGiven;
 				
-				// A rooted path the boundary refuses is in no project because it is outside, and is
-				// answered as that by whichever guard fails for the solution (#676).
-				if(Path.IsPathRooted(filePath) && Path.GetFullPath(filePath) is var full && workspace.GetSecurityBoundary(defaultPath) is var boundary && !boundary.IsPathAllowed(full))
-					scope.FileOutside = OutsideWorkspaceError(asGiven ?? filePath, full, boundary);
+				NoteOutside(defaultPath);
 			}
 		}
 		catch(Exception ex) when(!IsFatal(ex)) {

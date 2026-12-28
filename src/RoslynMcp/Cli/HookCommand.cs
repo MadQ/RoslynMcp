@@ -74,7 +74,7 @@ internal static partial class HookCommand
 	///     The hint for an intercepted built-in tool, or <see langword="null"/> when the tool is not
 	///     one the hook redirects or its target is neither a C# file nor a project or props file.
 	/// </summary>
-	static Hint? HintForTool(string toolName, JsonObject? toolArgs, Lazy<string[]?>? homes)
+	static Hint? HintForTool(string toolName, JsonObject? toolArgs, Lazy<string[]?>? homes, ShellCommand.Trace? trace)
 	{
 		var (category, suggestion, shortForm) = readTools.Contains(toolName) ? ("read", ReadSuggestion, ShortRead)
 			: searchTools.Contains(toolName) ? ("search", SearchSuggestion, ShortSearch)
@@ -102,9 +102,13 @@ internal static partial class HookCommand
 						scratch++;
 				}
 
-			if(given > 0 && scratch == given)
+			if(given > 0 && scratch == given) {
+
+				if(trace is not null)
+					trace.Scratch = true;
 
 				return null;
+			}
 		}
 
 		var kinds = TargetKinds(toolName, toolArgs);
@@ -226,7 +230,11 @@ internal static partial class HookCommand
 			return null;
 
 		try {
-			return [Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory)), .. ServerHeartbeat.RootsFor(workingDirectory)];
+
+			string[] written = [Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory)), .. ServerHeartbeat.RootsFor(workingDirectory)];
+
+			// As written and with their links resolved, as a path is compared both ways.
+			return [.. written, .. written.Select(SecurityBoundary.ResolveLinks).OfType<string>()];
 		}
 		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException) {
 			return null;
@@ -329,7 +337,7 @@ internal static partial class HookCommand
 					candidate = new Hint("shell", shellHint, shellHint);
 			}
 			else if(toolName is not null)
-				candidate = HintForTool(toolName, toolArgs, homes);
+				candidate = HintForTool(toolName, toolArgs, homes, trace);
 
 			if(candidate is null) {
 
@@ -413,6 +421,7 @@ internal static partial class HookCommand
 						var guided = hintKind is not null && outcome.Contains("guidance", StringComparison.Ordinal);
 						var detail = outcome
 							+ (guided ? $"; kind: {hintKind}{(withCall ? "; call" : "")}" : "")
+							+ (trace is { Scratch: true } ? "; scratch outside the session" : "")
 							+ (trace is { Programs.Count: > 0 } ? $"; programs: {string.Join(", ", trace.Programs)}" : "")
 							+ (trace is { Unknown.Count: > 0 } ? $"; unknown: {string.Join(", ", trace.Unknown)}" : "")
 							+ (sessionId is { Length: > 0 and <= 64 } && sessionId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? $"; session: {sessionId}" : "")

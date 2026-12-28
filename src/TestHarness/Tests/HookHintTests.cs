@@ -756,9 +756,43 @@ static class HookHintTests
 				var ownRead = await Hinted(inTemp, "Read", new { file_path = own });
 				var ownCat  = await Hinted(inTemp, "Bash", new { command = $"cat {own}" });
 				
-				return !read && !shell && !search && mixed && ownRead && ownCat
+				if(read || shell || search || !mixed || !ownRead || !ownCat)
+					
+					return (false, $"FAIL  (hinted: scratch Read {read}, cat {shell}, grep {search} (all expected false); scratch beside a session file {mixed}, Read in a session under tmp {ownRead}, cat there {ownCat} (all expected true))");
+				
+				// The other ways a command names a scratch place: a directory that is searched or
+				// listed, with the kind of file said by a pattern beside it, and the temporary
+				// directory's variable.
+				var scratchDirectory = Path.Combine(root, "tmp", "decompiled").Replace('\\', '/');
+				var quiet            = new List<string>();
+				
+				foreach(var command in new[] {
+					$"sed -n '1,40p' {scratch}",
+					$"grep -rn Foo --include='*.cs' {scratchDirectory}",
+					$"rg Foo -t cs {scratchDirectory}",
+					$"find {scratchDirectory} -name '*.cs'",
+					"cat $TMPDIR/hook-scratch-elsewhere/Foo.cs",
+				})
+					if(await Hinted(session, "Bash", new { command }))
+						quiet.Add(command);
+				
+				// What is the session's own, or cannot be placed, keeps its hint: a directory of the
+				// session searched beside the scratch file, a variable that is no temporary
+				// directory's, and the temporary directory's variable where the session works there.
+				var kept     = new List<string>();
+				var fromTemp = Path.GetRelativePath(Path.GetTempPath(), own).Replace('\\', '/');
+				
+				foreach(var (cwd, command) in new[] {
+					(session, $"grep -n Foo {scratch} src/"),
+					(session, "cat $PWD/src/temp/Foo.cs"),
+					(inTemp,  fromTemp.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(fromTemp) ? $"cat {own}" : $"cat $TMPDIR/{fromTemp}"),
+				})
+					if(!await Hinted(cwd, "Bash", new { command }))
+						kept.Add(command);
+				
+				return quiet.Count == 0 && kept.Count == 0
 					? (true, "PASS")
-					: (false, $"FAIL  (hinted: scratch Read {read}, cat {shell}, grep {search} (all expected false); scratch beside a session file {mixed}, Read in a session under tmp {ownRead}, cat there {ownCat} (all expected true))");
+					: (false, $"FAIL  (hinted for scratch: [{string.Join("; ", quiet)}]; no hint for the session's own: [{string.Join("; ", kept)}])");
 			}
 			finally {
 				Directory.Delete(root, recursive: true);

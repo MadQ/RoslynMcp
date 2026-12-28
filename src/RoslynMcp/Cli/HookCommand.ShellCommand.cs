@@ -80,6 +80,9 @@ static partial class HookCommand
 			// Every option the command was given, switches and options with a value alike.
 			public readonly HashSet<string> Flags   = new(StringComparer.Ordinal);
 			public readonly List<string>    Targets = [];
+			
+			// The files and directories of another kind it named: where a search or a listing looks.
+			public readonly List<string>    Others  = [];
 		}
 		
 		internal const string ProjectSuggestion = "roslyn_search_files with a filePattern such as '*.csproj' or 'Directory.Build.*', roslyn_read_file, "
@@ -264,6 +267,9 @@ static partial class HookCommand
 			public readonly List<string> Kinds    = [];
 			public readonly List<string> Programs = [];
 			public readonly List<string> Unknown  = [];
+			
+			// A hint was left out because every file was a scratch file outside the session (#676).
+			public bool Scratch;
 		}
 		
 		// What the log may name: a plain word. No dot, so no file name, and nothing with a path.
@@ -323,14 +329,16 @@ static partial class HookCommand
 		;
 		
 		/// <summary>
-		///     Whether a path names a scratch file outside the session (#676): one through a temporary
-		///     directory (<see cref="Elsewhere"/>) that is given in full and lies under none of
-		///     <paramref name="homes"/>, the session's directory and the roots of the servers that
-		///     serve it. The hint for such a file named a call that does not work there without a
-		///     <c>projectPath</c>: decompiled source and throwaway scripts in a scratch directory got
-		///     the advice, and the tool then refused the path. A relative path is the session's own,
-		///     and so is everything while the session's directory is not known; a workspace that
-		///     itself lies in a temporary directory keeps its hints, being a home.
+		///     Whether a path names a scratch file or directory outside the session (#676): one through a
+		///     temporary directory (<see cref="Elsewhere"/>) whose place is known (<see cref="Placed"/>)
+		///     and lies under none of <paramref name="homes"/>, the session's directory and the roots of
+		///     the servers that serve it, each as written and with its links resolved. The hint for such
+		///     a file named a call that does not work there without a <c>projectPath</c>: decompiled
+		///     source and throwaway scripts in a scratch directory got the advice, and the tool then
+		///     refused the path. Whatever cannot be placed keeps its hint: a relative path, which is the
+		///     session's own, a variable that is not the temporary directory's, and everything while the
+		///     session's directory is not known. A workspace that itself lies in a temporary directory
+		///     keeps its hints, being a home.
 		/// </summary>
 		internal static bool ScratchOutside(string path, Lazy<string[]?>? homes)
 		{
@@ -338,48 +346,68 @@ static partial class HookCommand
 				
 				return false;
 			
-			// A variable's directory ($TMPDIR/x.cs, %TEMP%\x.cs) cannot be compared, and is scratch by its name.
-			if(path[0] is '$' or '%')
-				
-				return homes.Value is not null;
-			
-			string full;
-			
-			// Git Bash's spelling of a drive: /d/Temp/x.cs.
-			if(OperatingSystem.IsWindows() && path.Length >= 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == '/')
-				full = $"{path[1]}:{path[2..]}";
-			
-			else if(Path.IsPathFullyQualified(path))
-				full = path;
-			
-			// /tmp/x.cs on Windows is the shell's own temporary directory, which is no drive's.
-			else if(path[0] == '/')
-				
-				return OperatingSystem.IsWindows() && homes.Value is not null;
-			
-			else
-				return false;
-			
-			if(homes.Value is not { } known)
-				
-				return false;
-			
 			try {
 				
-				full = Path.GetFullPath(full);
+				if(Placed(path) is not { } placed || homes.Value is not { } known)
+					
+					return false;
+				
+				var full = Path.GetFullPath(placed);
+				
+				// Both spellings: a temporary directory is often a link (/tmp on macOS), and the session's
+				// directory is reported by its real path.
+				var real = SecurityBoundary.ResolveLinks(full);
 				
 				foreach(var home in known)
-					if(SecurityBoundary.PathComparer.Equals(full, home) || SecurityBoundary.IsUnderDirectory(full, home))
+					if(Under(full, home) || real is not null && Under(real, home))
 						
 						return false;
 				
 				return true;
 			}
-			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException) {
+			catch(Exception ex) when(ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or System.Security.SecurityException) {
 				
 				// A path that cannot be read as one says nothing: the hint stays.
 				return false;
 			}
+			
+			static bool Under(string path, string home) => SecurityBoundary.PathComparer.Equals(path, home) || SecurityBoundary.IsUnderDirectory(path, home);
+		}
+
+		// Where a path of a command is on this machine, when that can be said without a shell: a path
+		// given in full, the temporary directory's variable ($TMPDIR, $env:TEMP, %TEMP%) with what
+		// follows it, and on Windows the spellings a Unix shell has for a drive (/d/x, /mnt/d/x,
+		// /cygdrive/d/x) and for the temporary directory (/tmp/x). Null for anything else.
+		static string? Placed(string path)
+		{
+			if(path[0] is '$' or '%') {
+				
+				var end  = path.AsSpan().IndexOfAny('/', '\\');
+				var name = (end < 0 ? path : path[..end]).Trim('$', '%', '{', '}');
+				
+				name = name[(name.LastIndexOf(':') + 1)..];
+				
+				return name.ToUpperInvariant() is "TMPDIR" or "TEMP" or "TMP"
+					? Path.Combine(Path.GetTempPath(), end < 0 ? "" : path[(end + 1)..])
+					: null;
+			}
+			
+			if(OperatingSystem.IsWindows() && path[0] == '/') {
+				
+				foreach(var prefix in (ReadOnlySpan<string>) ["/mnt/", "/cygdrive/", "/"])
+					if(path.StartsWith(prefix, StringComparison.Ordinal) && path.Length > prefix.Length && char.IsAsciiLetter(path[prefix.Length])
+					   && (path.Length == prefix.Length + 1 || path[prefix.Length + 1] == '/'))
+						
+						return $"{path[prefix.Length]}:{(path.Length == prefix.Length + 1 ? "/" : path[(prefix.Length + 1)..])}";
+				
+				if(path == "/tmp" || path.StartsWith("/tmp/", StringComparison.Ordinal))
+					
+					return Path.Combine(Path.GetTempPath(), path.Length > 5 ? path[5..] : "");
+				
+				return null;
+			}
+			
+			return Path.IsPathFullyQualified(path) ? path : null;
 		}
 		
 		static void Note(Trace trace, List<string> tokens, Stage? stage, bool loose)
@@ -450,9 +478,9 @@ static partial class HookCommand
 				
 				Stage? best = null;
 				
-				// The files the pipeline's stages name, and whether a stage works on files it did not
-				// name (an extension, a directory): a pipeline whose files are all scratch files
-				// outside the session gets no hint (see ScratchOutside).
+				// The places the pipeline's stages name, and whether a stage works on files without
+				// naming a place (rg -t cs Foo): a pipeline whose places are all scratch outside the
+				// session gets no hint (see ScratchOutside).
 				var named    = new List<string>();
 				var unscoped = false;
 				
@@ -518,8 +546,19 @@ static partial class HookCommand
 						if(s.Kinds == Kinds.None)
 							continue;
 						
-						named.AddRange(s.Targets);
-						unscoped |= !s.Inherited && s.Targets.Count == 0;
+						// Where the stage works: the files and directories of another kind it named (a
+						// search's directory, a file searched beside the C# one), and its own files. A
+						// name without a directory (--include '*.cs', find -name) is a pattern for the
+						// places named beside it, and a file of the session's directory without one.
+						var before = named.Count;
+						
+						named.AddRange(s.Others);
+						
+						foreach(var target in s.Targets)
+							if(s.Others.Count == 0 || target.AsSpan().IndexOfAny('/', '\\') >= 0)
+								named.Add(target);
+						
+						unscoped |= !s.Inherited && named.Count == before;
 						
 						if(s.Family == Family.Read)
 							readKinds |= s.Kinds;
@@ -532,7 +571,12 @@ static partial class HookCommand
 					}
 				}
 				
-				if(best is not null && (unscoped || named.Count == 0 || !named.TrueForAll(target => ScratchOutside(target, homes)))) {
+				var scratch = best is not null && !unscoped && named.Count > 0 && named.TrueForAll(place => ScratchOutside(place, homes));
+				
+				if(scratch && trace is not null)
+					trace.Scratch = true;
+				
+				if(best is not null && !scratch) {
 					
 					var hint = FileHint(best, withCall: !moved);
 					
@@ -1011,6 +1055,8 @@ static partial class HookCommand
 			var kinds = KindOf(value);
 			
 			if(kinds == Kinds.None) {
+				
+				stage.Others.Add(value);
 				
 				// Not a file of the kind the hint is about: for a listing, where it starts, of which
 				// a call can say one; for anything else, a scope the call cannot say.

@@ -93,6 +93,9 @@ static class RepositoryRootTests
 		// A C# file outside every root with no project above it in the fixture (#676).
 		var outsideSource = fx.Write("outside/Loose.cs", "public class OutsideLoose { }\n");
 		
+		// And one directly in a directory named as a temporary one, which is not offered to be opened.
+		var scratchSource = fx.Write("tmp/Scratch.cs", "public class ScratchThing { }\n");
+		
 		var otherProject = fx.PathOf("other/Other.csproj");
 		var otherNotes   = fx.Write("other/notes.txt", "other notes\n");
 		
@@ -192,6 +195,22 @@ static class RepositoryRootTests
 				if(!besideHint.Contains("Other.csproj") || !(hint.Contains(fx.PathOf("outside")) && hint.Contains("loose source files") || hint.Contains("another workspace")))
 					
 					return (false, $"FAIL  (hints: '{hint}'; beside a project: '{besideHint}')");
+				
+				// A project named outright has a compilation to ask, which held no such file: "not
+				// found in the compilation" was its answer.
+				var ofProject = await ctx.CallToolJsonAsync("roslyn_get_file_outline", new { filePath = outsideSource, projectPath = fx.PathOf("repo/src/App/RepoApp.csproj") });
+				
+				if(!Refused(ofProject))
+					
+					return (false, $"FAIL  (the outline for a project named outright: {ofProject?.ToJsonString()})");
+				
+				// A file directly in a temporary directory: that directory holds everybody's scratch
+				// files, and is not named as something to open.
+				var scratch = await Read(scratchSource, solution);
+				
+				if(!Refused(scratch) || (scratch?["hint"]?.GetValue<string>() ?? "").Contains("loose source files"))
+					
+					return (false, $"FAIL  (a file directly in a directory named tmp: {scratch?.ToJsonString()})");
 				
 				var followed = await Read(outsideSource, fx.PathOf("outside"));
 				
