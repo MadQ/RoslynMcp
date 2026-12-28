@@ -105,13 +105,13 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		"On success, files[] lists each file with the line ranges that changed, in the file as it is now, and the backup token that restores it with roslyn_local_history. " +
 		"checkCompiles: true also compiles the batch before it is written, in a copy of the solution, and refuses one that adds compile errors, listed in added_errors as roslyn_get_diagnostics lists findings: also errors in files the batch does not touch, such as the callers of a signature it changes. For a change that must compile as a whole; leave it out for one half of a change. " +
 		"Supports dryRun=true: everything is resolved and checked, nothing is written; with checkCompiles it answers whether a change would compile. " +
-		"A batch that was not written answers retry_token: pass it as retry with only the edits that change, instead of sending the batch again. " +
+		"A batch that was not written answers retry_token: pass it as retry with only the edits that change, and a long text of one by patch: [{ find, with }] in place of the whole, instead of sending the batch again. " +
 		"For a single edit, the tool of that kind is simpler."
 	)]
 	public async Task<object> MultiEdit(
 		CancellationToken cancellationToken,
 		[Description("The edits, at most 100. Each names an op, a filePath and that op's parameters; positions refer to the file as it is before the batch. With retry: only the edits that change.")] MultiEditEntry[]? edits = null,
-		[Description("The retry_token of a batch that was not written (refused, or a dry run): the batch the server kept is run again, with the entries of edits applied to it first. An entry with edit: N changes edit N of the kept batch, by the fields it gives; an entry without edit is added at the end. No edits at all runs the kept batch as it is, which writes a batch a dry run passed. Every edit is resolved again against the files as they are now. checkCompiles and allowSyntaxErrors stay on when the kept call had them, and a dry run that was refused stays a dry run until it passes; projectPath and maxSeconds are the kept call's unless given. A batch is kept for 30 minutes, and not across a restart of the server.")] string? retry = null,
+		[Description("The retry_token of a batch that was not written (refused, or a dry run): the batch the server kept is run again, with the entries of edits applied to it first. An entry with edit: N changes edit N of the kept batch, by the fields it gives, or with patch: [{ find, with }] in places of its long text (content, text or replacement) instead of replacing that; an entry without edit is added at the end. No edits at all runs the kept batch as it is, which writes a batch a dry run passed. Every edit is resolved again against the files as they are now. checkCompiles and allowSyntaxErrors stay on when the kept call had them, and a dry run that was refused stays a dry run until it passes; projectPath and maxSeconds are the kept call's unless given. A batch is kept for 30 minutes, and not across a restart of the server.")] string? retry = null,
 		[Description(OptionalProjectPathDescription)] string? projectPath = null,
 		[Description("Resolve and check every edit without writing. Returns what would change. Default: false.")] bool dryRun = false,
 		[Description("Write even when the batch adds syntax errors to a C# file; they are then named in _caution. Default: false — such a batch is refused.")] bool allowSyntaxErrors = false,
@@ -163,6 +163,10 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			
 			maxSeconds ??= kept.MaxSeconds;
 		}
+		else if(edits?.Any(edit => edit?.Patch is { Length: > 0 }) == true)
+			
+			return scope.Error(new ErrorResult("An entry of edits has patch, which changes the text of an edit of a kept batch, and the call has no retry.",
+				"Pass the retry_token of the batch as retry and give the entry edit: <the number of the edit>, or send the edit with its whole text."));
 		else if(edits?.FirstOrDefault(edit => edit?.Edit is not null) is { } numbered)
 			
 			return scope.Error(new ErrorResult($"An entry of edits has edit: {numbered.Edit}, which names an edit of a kept batch, and the call has no retry.",
@@ -190,7 +194,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				RetryToken = token,
 				Message    = result.Message + (passed
 					? $" To write it, call again with retry: '{token}' and no edits; with edits it is a dry run of the changed batch."
-					: $" The batch is kept: call again with retry: '{token}' and only the edits that change, each with edit: <its number> and the fields to change; an entry without edit is added to the batch."
+					: $" The batch is kept: call again with retry: '{token}' and only the edits that change, each with edit: <its number> and the fields to change, or for one place of a long content, text or replacement patch: [{{ find, with }}] in place of it; an entry without edit is added to the batch."
 						+ (dryRun ? " It stays a dry run until it passes." : "")),
 			};
 		}
@@ -822,6 +826,11 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				
 				if(change?.Edit is not { } number) {
 					
+					if(change?.Patch is { Length: > 0 })
+						
+						return new ErrorResult("An entry has patch and no edit: a patch changes the text of an edit of the kept batch.",
+							"Give the entry edit: <the number of the edit to patch>. The batch is still kept.");
+					
 					if(change is not null) {
 						
 						result.Add(change);
@@ -840,7 +849,11 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					
 					return new ErrorResult($"Two entries have edit: {number}.", "Give the changes to one edit in one entry. The batch is still kept.");
 				
-				result[number - 1] = Changed(kept[number - 1], change);
+				if(Changed(kept[number - 1], change, number, out var refusal) is not { } now)
+					
+					return refusal;
+				
+				result[number - 1] = now;
 				changed++;
 			}
 			
@@ -853,20 +866,35 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		// and a field it leaves out stays as it was. The op of the edit itself, repeated, is such
 		// an entry too: agents write it out of habit, and taken as a new edit it lost every field
 		// that was not sent again.
-		static MultiEditEntry Changed(MultiEditEntry? was, MultiEditEntry change)
+		static MultiEditEntry? Changed(MultiEditEntry? was, MultiEditEntry change, int number, out ErrorResult? refusal)
 		{
+			refusal = null;
+			
+			var patch = change.Patch is { Length: > 0 } given ? given : null;
+			
 			// Another op only where both are ops: an edit refused for a missing or misspelled op is
 			// corrected by the op alone, and a misspelled one in the correction must not cost the
 			// edit its fields.
-			if(was is null || (NormalizeOp(change.Op) is { } now && NormalizeOp(was.Op) is { } before && now != before))
+			if(was is null || (NormalizeOp(change.Op) is { } now && NormalizeOp(was.Op) is { } before && now != before)) {
 				
-				return Without(change);
+				if(patch is null)
+					
+					return Without(change);
+				
+				// An edit anew has no kept text: the patch would be of the text it replaces.
+				refusal = was is null
+					? new($"Edit {number} of the kept batch is empty, so it has no text to patch.", "Send the edit with its op and its fields in place of a patch. The batch is still kept.")
+					: new($"The entry for edit: {number} has patch and another op than the edit, which replaces the edit whole.",
+						"Send the new edit with its fields, or patch the kept one without naming another op. The batch is still kept.");
+				
+				return null;
+			}
 			
 			// Where to insert is one thing said in one of three fields: a new one takes the place
 			// of the old, or the edit would have two and be refused for it, for good.
 			var moved = change.AtLine is not null || change.InsertAfter is not null || change.InsertBefore is not null;
 			
-			return new() {
+			var merged = new MultiEditEntry {
 				
 				Op            = string.IsNullOrWhiteSpace(change.Op) ? was.Op : change.Op,
 				FilePath      = string.IsNullOrWhiteSpace(change.FilePath) ? was.FilePath : change.FilePath,
@@ -889,6 +917,137 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				Content       = change.Content       ?? was.Content,
 				CreateNew     = change.CreateNew     ?? was.CreateNew,
 			};
+			
+			if(patch is null)
+				
+				return merged;
+			
+			// The op of the edit as the entry leaves it: one that corrects a misspelled op and
+			// patches the text is one correction, not two calls.
+			// An op the entry misspells is no op of the edit: the kept one says which text, and
+			// the batch is then refused for the op by name.
+			var op = NormalizeOp(merged.Op) ?? NormalizeOp(was.Op);
+			
+			if(Patched(op, was, change, patch, number, out refusal) is not { } text)
+				
+				return null;
+			
+			switch(op) {
+				
+				case "roslyn_write_file":   merged.Content     = text; break;
+				case "roslyn_insert_lines": merged.Text        = text; break;
+				default:                     merged.Replacement = text; break;
+			}
+			
+			return merged;
+		}
+		
+		/// <summary>
+		///     The long text of a kept edit with a retry's patches made in it (#674): a correction of
+		///     one word in a file of 36 KB, or in a replacement of 150 lines, sent the whole text
+		///     again, since a field is replaced whole. Which text is the edit's op to say, so a patch
+		///     names none: the content of a write, the text of an insertion, the replacement of the
+		///     two others. Each <c>find</c> is literal and must be in the text once, as the patches
+		///     before it left it: a correction is one place, and a second place is a second patch.
+		/// </summary>
+		static string? Patched(string? op, MultiEditEntry was, MultiEditEntry change, MultiEditPatch[] patch, int number, out ErrorResult? refusal)
+		{
+			const string Still = " The batch is still kept.";
+			
+			var (field, text, sent) = op switch {
+				"roslyn_write_file"                                  => ("content", was.Content, change.Content),
+				"roslyn_insert_lines"                                => ("text", was.Text, change.Text),
+				"roslyn_replace_in_file" or "roslyn_replace_in_code" => ("replacement", was.Replacement, change.Replacement),
+				_                                                    => (null, null, null),
+			};
+			
+			refusal = field is null
+				? new($"Edit {number} of the kept batch has no valid op, so nothing says which of its texts a patch is for.", "Send the entry with its op and its fields in place of a patch." + Still)
+				: sent is not null
+					? new($"The entry for edit: {number} has patch and {field}: the patch is of the kept {field}, which the entry replaces.", $"Send one of the two: {field} for the whole text, or patch for places in the kept one." + Still)
+					: text is null
+						? new($"Edit {number} of the kept batch has no {field} to patch.", $"Send the entry with {field} in place of a patch." + Still)
+						: null;
+			
+			if(refusal is not null || text is null)
+				
+				return null;
+			
+			// A patch is typed with the line breaks of the call, the kept text has the ones it was
+			// sent with: a find of two lines must not miss for that. A text of both kinds of line
+			// break has places only the find as typed matches, which is tried second.
+			var crlf = text.Contains("\r\n", StringComparison.Ordinal);
+			
+			// Every place the find fits, also one that begins inside another: of two such places
+			// the result depends on which is taken, and none may be.
+			static (int At, int Count) PlacesOf(string text, string find)
+			{
+				var at    = text.IndexOf(find, StringComparison.Ordinal);
+				var count = 0;
+				
+				for(var next = at; next >= 0; next = text.IndexOf(find, next + 1, StringComparison.Ordinal))
+					count++;
+				
+				return (at, count);
+			}
+			
+			string AsKept(string? given)
+			{
+				var plain = (given ?? "").Replace("\r\n", "\n");
+				
+				return crlf ? plain.Replace("\n", "\r\n") : plain;
+			}
+			
+			for(var index = 0; index < patch.Length; index++) {
+				
+				var find = patch[index]?.Find ?? "";
+				var what = patch.Length == 1 ? $"The patch of edit: {number}" : $"Patch {index + 1} of edit: {number}";
+				
+				// No 'with' is not an empty one: a misspelled name binds as none, and read as
+				// empty it removed the text that was found.
+				if(find.Length == 0 || patch[index]!.With is null) {
+					
+					refusal = new($"{what} has no {(find.Length == 0 ? "find" : "with")}.", "A patch is { find, with }: the text to find in the kept " + field + ", and what to put in its place; with: \"\" removes it." + Still);
+					
+					return null;
+				}
+				
+				// With the kept text's line breaks first, and as typed only where that is nowhere:
+				// tried as typed first, a find that begins with a line feed matched behind the
+				// carriage return of a pair and left that one standing alone.
+				var typed       = find;
+				var with        = patch[index]!.With!;
+				var (at, count) = PlacesOf(text, find = AsKept(typed));
+				
+				if(count > 0)
+					with = AsKept(with);
+				else if(find != typed)
+					(at, count) = PlacesOf(text, find = typed);
+				
+				// In a text of both kinds a find as typed can still begin behind the carriage
+				// return of a pair, where a later line of it ends in a line feed alone: the pair
+				// is taken whole.
+				var taken = find.Length;
+				
+				if(count == 1 && find[0] == '\n' && at > 0 && text[at - 1] == '\r') {
+					
+					at--;
+					taken++;
+				}
+				
+				if(count != 1) {
+					
+					refusal = count == 0
+						? new($"{what}: its find is not in the kept {field}{(index > 0 ? ", as the patches before it left it" : "")}.", "find is literal, and case and whitespace count. Nothing of this call was applied." + Still)
+						: new($"{what}: its find is in the kept {field} {count} times.", "Make find longer, so that it is there once; a second place is a second patch. Nothing of this call was applied." + Still);
+					
+					return null;
+				}
+				
+				text = string.Concat(text.AsSpan(0, at), with, text.AsSpan(at + taken));
+			}
+			
+			return text;
 		}
 		
 		// The number is the retry's, not the edit's: kept with it, the batch could not be retried
@@ -1311,6 +1470,9 @@ internal sealed class MultiEditEntry
 	[Description("Only with retry: the 1-based number of the edit of the kept batch that this entry changes. The fields given replace that edit's and a field left out stays; a new atLine, insertAfter or insertBefore takes the place of the old one. An entry that names another op than the edit has replaces the edit whole. Without edit, the entry is added to the batch.")]
 	public int? Edit { get; set; }
 	
+	[Description("Only with retry and edit: places to change in the long text of the kept edit, in place of sending that text again. Each is { find, with }, made in order in the edit's content (roslyn_write_file), text (roslyn_insert_lines) or replacement (the two others): find is literal and must be there exactly once.")]
+	public MultiEditPatch[]? Patch { get; set; }
+	
 	[Description("The kind of edit: 'roslyn_replace_in_file' (pattern, replacement; optional mode, caseSensitive, inMember, replaceAll), 'roslyn_insert_lines' (text, and one of atLine, insertAfter, insertBefore), 'roslyn_replace_in_code' (nodeKind; optional textPattern, replacement, line, column, force) or 'roslyn_write_file' (content; optional createNew). Each takes the parameters of the tool of that name.")]
 	public string Op { get; set; } = "";
 	
@@ -1370,4 +1532,14 @@ internal sealed class MultiEditEntry
 	
 	[Description("roslyn_write_file: true creates the file together with any directory that is missing. Default: false — a new file is created only when its path has a directory and that directory exists.")]
 	public bool? CreateNew { get; set; }
+}
+
+/// <summary>One place to change in the kept text of an edit of <c>roslyn_multi_edit</c> (#674).</summary>
+internal sealed class MultiEditPatch
+{
+	[Description("The text to find in the kept text: literal, and there exactly once.")]
+	public string Find { get; set; } = "";
+	
+	[Description("What to put in its place. Required; an empty string removes the text found.")]
+	public string? With { get; set; }
 }

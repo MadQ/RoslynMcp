@@ -24,6 +24,7 @@ internal abstract partial class RoslynMcpTool
 	
 	// ItemNames: for a parameter that is a list of objects (the edits of roslyn_multi_edit), the
 	// names an entry may have. A misspelled name in an entry is dropped as one at the top is.
+	// A list of objects inside an entry is there too, as 'edits[].patch'.
 	sealed record ToolParameters(string[] Names, bool ReadOnly, Dictionary<string, string[]> ItemNames);
 	
 	// A tool's parameters never change while the process runs.
@@ -75,14 +76,35 @@ internal abstract partial class RoslynMcpTool
 					// deserialized with the web defaults, which bind 'FilePath' to filePath.
 					foreach(var property in item.EnumerateObject()) {
 						
-						if(itemNames.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
+						if(itemNames.FirstOrDefault(known => known.Equals(property.Name, StringComparison.OrdinalIgnoreCase)) is not { } itemName) {
+							
+							Note(property.Name, argument, itemNames);
+							
+							continue;
+						}
+						
+						// A list of objects inside an entry (the patch of an edit, #674) is read the
+						// same way: a misspelled 'with' there bound as none, and the text was removed.
+						var inner = $"{argument}[].{itemName}";
+						
+						if(property.Value.ValueKind != JsonValueKind.Array || !parameters.ItemNames.TryGetValue(inner, out var innerNames))
 							continue;
 						
-						var seen = (unknown ??= []).FindIndex(u => u.List == argument && u.Name == property.Name);
+						foreach(var nested in property.Value.EnumerateArray())
+							if(nested.ValueKind == JsonValueKind.Object)
+								foreach(var innerProperty in nested.EnumerateObject())
+									if(!innerNames.Contains(innerProperty.Name, StringComparer.OrdinalIgnoreCase))
+										Note(innerProperty.Name, inner, innerNames);
+					}
+					
+					// The entry is the one of the outer list, also for a name inside a list of its own.
+					void Note(string unknownName, string list, string[] known)
+					{
+						var seen = (unknown ??= []).FindIndex(u => u.List == list && u.Name == unknownName);
 						
 						if(seen < 0)
-							unknown.Add((property.Name, argument, itemNames, [position]));
-						else
+							unknown.Add((unknownName, list, known, [position]));
+						else if(!unknown[seen].Entries.Contains(position))
 							unknown[seen].Entries.Add(position);
 					}
 				}
@@ -156,7 +178,16 @@ internal abstract partial class RoslynMcpTool
 				if(property.Value.ValueKind == JsonValueKind.Object
 					&& property.Value.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Object
 					&& items.TryGetProperty("properties", out var itemProperties) && itemProperties.ValueKind == JsonValueKind.Object)
+				{
 					itemNames[property.Name] = [..itemProperties.EnumerateObject().Select(item => item.Name)];
+					
+					// One level further: a list of objects that an entry holds.
+					foreach(var item in itemProperties.EnumerateObject())
+						if(item.Value.ValueKind == JsonValueKind.Object
+							&& item.Value.TryGetProperty("items", out var inner) && inner.ValueKind == JsonValueKind.Object
+							&& inner.TryGetProperty("properties", out var innerProperties) && innerProperties.ValueKind == JsonValueKind.Object)
+							itemNames[$"{property.Name}[].{item.Name}"] = [..innerProperties.EnumerateObject().Select(innerItem => innerItem.Name)];
+				}
 		
 		return new ToolParameters(names, tool.ProtocolTool.Annotations?.ReadOnlyHint == true, itemNames);
 	}
