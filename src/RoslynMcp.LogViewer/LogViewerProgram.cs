@@ -66,7 +66,8 @@ class Program
 		// Single-file mode (explicit path).
 		string? logPath  = null
 		;
-		string? watchDir = null;
+		string? watchDir     = null;
+		var     watchPattern = "roslynmcp.*.log";
 		
 		if(args.Length > 0) {
 			logPath = args[0];
@@ -83,7 +84,12 @@ class Program
 				return;
 			}
 			
-			logPath = envLogPath;
+			// The variable is a base path: every server puts its process id before the extension
+			// (ServerArgs.ResolvedLogPath), so the file it names never exists. Watch for the real ones.
+			var basePath = Path.GetFullPath(envLogPath);
+			
+			watchDir     = Path.GetDirectoryName(basePath) ?? Directory.GetCurrentDirectory();
+			watchPattern = $"{Path.GetFileNameWithoutExtension(basePath)}.*{Path.GetExtension(basePath)}";
 		}
 		else {
 			
@@ -96,7 +102,7 @@ class Program
 		}
 		
 		Console.Error.WriteLine($"RoslynMcp Log Viewer {GetVersion()}");
-		Console.Error.WriteLine($"Watching : {logPath ?? Path.Combine(watchDir!, "roslynmcp.*.log") + " (all matching)"}");
+		Console.Error.WriteLine($"Watching : {logPath ?? Path.Combine(watchDir!, watchPattern) + " (all matching)"}");
 		
 		var port = FindFreePort(5123);
 		
@@ -167,7 +173,7 @@ class Program
 
 			var tailer = logPath is not null
 				? new LogTailer(logPath, tail)
-				: new LogTailer(watchDir!, "roslynmcp.*.log", tail);
+				: new LogTailer(watchDir!, watchPattern, tail);
 
 			ctx.Response.Headers.Append("Content-Type",      "text/event-stream; charset=utf-8");
 			ctx.Response.Headers.Append("Cache-Control",     "no-cache");
