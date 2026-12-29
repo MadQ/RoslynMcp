@@ -88,6 +88,8 @@ internal abstract partial class RoslynMcpTool
 		if(CallLanding.Current is { } asked)
 			asked.Symbol = symbolName;
 		
+		(symbolName, containingType) = WithoutRepeatedType(symbolName, containingType);
+		
 		if(!string.IsNullOrWhiteSpace(filePath))
 			
 			return TryResolveProjectArg(projectPath, filePath, out var byFile, out var fileError) ? (byFile, null) : (byFile, fileError);
@@ -770,6 +772,87 @@ internal abstract partial class RoslynMcpTool
 		T[] exact = [..named.Where(item => by(item).ToDisplayString(QualifiedName) == plain)];
 		
 		return exact.Length > 0 ? exact : named;
+	}
+	
+	/// <summary>
+	///     A name and the type it is asked in, where the name names that type too (#687):
+	///     <c>Type.Member</c> with <c>containingType: "Type"</c> is the member <c>Member</c> of
+	///     <c>Type</c>, not a member called <c>Type.Member</c> of it. Agents give both when a call
+	///     names several members and one of them with its type, and the lookup, which takes a name
+	///     inside a containing type for a simple one, answered "not found" with the very member
+	///     among its near matches. The name's qualifier must agree with the type, one being the
+	///     other or its ending at a dot; the more qualified of the two is the type. A qualifier that
+	///     names another type is left as it is: that call asks for something there is not.
+	///     <para>
+	///         One reading is given up for it: an explicit interface implementation named by its
+	///         metadata name (<c>IFoo.Bar</c>) inside a type that is itself called <c>IFoo</c>, or
+	///         whose qualified name ends in the interface's. Two types of one name, one
+	///         implementing the other explicitly, are rarer than a member named with its type.
+	///     </para>
+	/// </summary>
+	protected static (string Name, string? ContainingType) WithoutRepeatedType(string name, string? containingType)
+	{
+		if(string.IsNullOrEmpty(containingType))
+			
+			return (name, containingType);
+		
+		// The last dot outside type arguments, and not the one a constructor's name begins with.
+		var end   = name.EndsWith("..ctor", StringComparison.Ordinal) ? name.Length - ".ctor".Length : name.EndsWith("..cctor", StringComparison.Ordinal) ? name.Length - ".cctor".Length : name.Length;
+		var dot   = -1;
+		var depth = 0;
+		
+		for(var at = 0; at < end; at++)
+			switch(name[at]) {
+				case '<': depth++; break;
+				case '>': depth--; break;
+				case '.' when depth == 0: dot = at; break;
+			}
+		
+		if(end < name.Length)
+			dot = end - 1;
+		
+		if(dot <= 0 || dot == name.Length - 1)
+			
+			return (name, containingType);
+		
+		var qualifier = name[..dot];
+		
+		// Compared without type arguments and arities, as the lookups compare a type's name:
+		// Repo<T>.Save in Repo is one type said two ways.
+		static string Bare(string type)
+		{
+			var plain = WithoutArity(type);
+			
+			if(!plain.Contains('<'))
+				
+				return plain;
+			
+			var bare  = new System.Text.StringBuilder(plain.Length);
+			var depth = 0;
+			
+			foreach(var c in plain)
+				switch(c) {
+					case '<': depth++; break;
+					case '>': depth--; break;
+					default:
+						if(depth == 0)
+							bare.Append(c);
+						break;
+				}
+			
+			return bare.ToString();
+		}
+		
+		static bool Ends(string longer, string shorter) =>
+			longer.Length > shorter.Length && longer.EndsWith(shorter, StringComparison.Ordinal) && longer[longer.Length - shorter.Length - 1] == '.';
+		
+		var (asked, within) = (Bare(qualifier), Bare(containingType));
+		
+		if(asked == within || Ends(within, asked))
+			
+			return (name[(dot + 1)..], containingType);
+		
+		return Ends(asked, within) ? (name[(dot + 1)..], qualifier) : (name, containingType);
 	}
 	
 	/// <summary>The last part of a possibly qualified or generic metadata name: <c>Ns.Outer`1</c> → <c>Outer</c>.</summary>

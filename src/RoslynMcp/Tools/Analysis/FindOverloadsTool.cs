@@ -27,6 +27,11 @@ internal sealed class FindOverloadsTool : RoslynMcpTool
 			
 			return scope.Error(refError!);
 		
+		// The type's own lookup of the name below must read it as the project lookup does (#687).
+		(methodName, var withinType) = WithoutRepeatedType(methodName, containingType);
+		
+		containingType = withinType ?? containingType;
+		
 		var (resolvedProject, projectError) = await ResolveSymbolProjectArgAsync(projectPath, methodName, containingType, SymbolSought.Method, null, cancellationToken);
 		
 		if(projectError is not null)

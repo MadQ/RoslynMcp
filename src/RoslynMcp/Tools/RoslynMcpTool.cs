@@ -3062,6 +3062,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// </summary>
 	protected static ISymbol? FindSymbol(Compilation compilation, string name, string? containingType)
 	{
+		(name, containingType) = WithoutRepeatedType(name, containingType);
+		
 		// The source lookup of a qualified name before SimpleNameFinder, which takes the first type whose
 		// display ends with the name: Contoso.Lib.Options for Lib.Options, where Lib.Options exists too.
 		if(containingType is not null) {
@@ -3141,6 +3143,8 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	/// </summary>
 	protected static ISymbol[] FindSymbols(Compilation compilation, string symbolName, string? containingType)
 	{
+		(symbolName, containingType) = WithoutRepeatedType(symbolName, containingType);
+		
 		if(containingType is not null) {
 			
 			var symbol = FindSymbol(compilation, symbolName, containingType);
