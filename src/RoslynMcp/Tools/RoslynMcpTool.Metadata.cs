@@ -243,6 +243,8 @@ internal abstract partial class RoslynMcpTool
 	/// </summary>
 	protected static (ISymbol[] Symbols, AmbiguousSymbolResult? Ambiguous) FindEverySymbol(Compilation compilation, string symbolName, string? containingType)
 	{
+		(symbolName, containingType) = WithoutRepeatedType(symbolName, containingType);
+		
 		if(containingType is not null) {
 			
 			if(FindContainingType(compilation, containingType) is not { } type)

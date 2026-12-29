@@ -288,6 +288,25 @@ static class ReadSeveralTests
 				return ok ? (true, "PASS  (2 bodies, 1 error)") : (false, $"FAIL  ({Show(blocks)})");
 			}),
 			
+			// A name that names its type, in a call that also gives that type as containingType
+			// (#687): agents write a list with one member bare and one qualified. The qualified one
+			// was looked for as a member called 'Alpha.One' inside Alpha and answered "not found",
+			// with the member itself among its near matches. Both must be found, and a qualifier that
+			// names another type than the one given must still fail: Beta has no One.
+			new("read several: a name qualified with the containing type the call also gives is found", async () =>
+			{
+				var blocks = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Two|Alpha.One", containingType = "Alpha" });
+				var other  = await Blocks("roslyn_get_member_body", new { projectPath = fx.Csproj, symbolName = "Beta.One", containingType = "Alpha" });
+				var head   = Json(blocks, 0);
+				
+				var ok = Number(head, "symbols") == 2 && Number(head, "found") == 2
+					&& Text(Json(blocks, 1), "symbol_name").EndsWith("Alpha.Two")
+					&& Text(Json(blocks, 3), "symbol_name").EndsWith("Alpha.One") && blocks[4] == "\tpublic int One() => 1;\n"
+					&& Text(Json(other, 0), "error").Length > 0;
+				
+				return ok ? (true, "PASS  (both found; another type's qualifier still fails)") : (false, $"FAIL  ({Show(blocks)} / {Show(other)})");
+			}),
+			
 			// A partial class in a list keeps the shape it has alone: a header with the number of
 			// parts, then a header and the source of each part. The name after it must still come
 			// with its own header, so the parts of one name are not taken for the next name.

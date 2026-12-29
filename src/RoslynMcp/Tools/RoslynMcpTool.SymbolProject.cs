@@ -88,6 +88,8 @@ internal abstract partial class RoslynMcpTool
 		if(CallLanding.Current is { } asked)
 			asked.Symbol = symbolName;
 		
+		(symbolName, containingType) = WithoutRepeatedType(symbolName, containingType);
+		
 		if(!string.IsNullOrWhiteSpace(filePath))
 			
 			return TryResolveProjectArg(projectPath, filePath, out var byFile, out var fileError) ? (byFile, null) : (byFile, fileError);
@@ -770,6 +772,53 @@ internal abstract partial class RoslynMcpTool
 		T[] exact = [..named.Where(item => by(item).ToDisplayString(QualifiedName) == plain)];
 		
 		return exact.Length > 0 ? exact : named;
+	}
+	
+	/// <summary>
+	///     A name and the type it is asked in, where the name names that type too (#687):
+	///     <c>Type.Member</c> with <c>containingType: "Type"</c> is the member <c>Member</c> of
+	///     <c>Type</c>, not a member called <c>Type.Member</c> of it. Agents give both when a call
+	///     names several members and one of them with its type, and the lookup, which takes a name
+	///     inside a containing type for a simple one, answered "not found" with the very member
+	///     among its near matches. The name's qualifier must agree with the type, one being the
+	///     other or its ending at a dot; the more qualified of the two is the type. A qualifier that
+	///     names another type is left as it is: that call asks for something there is not.
+	/// </summary>
+	protected static (string Name, string? ContainingType) WithoutRepeatedType(string name, string? containingType)
+	{
+		if(string.IsNullOrEmpty(containingType))
+			
+			return (name, containingType);
+		
+		// The last dot outside type arguments, and not the one a constructor's name begins with.
+		var end   = name.EndsWith("..ctor", StringComparison.Ordinal) ? name.Length - ".ctor".Length : name.EndsWith("..cctor", StringComparison.Ordinal) ? name.Length - ".cctor".Length : name.Length;
+		var dot   = -1;
+		var depth = 0;
+		
+		for(var at = 0; at < end; at++)
+			switch(name[at]) {
+				case '<': depth++; break;
+				case '>': depth--; break;
+				case '.' when depth == 0: dot = at; break;
+			}
+		
+		if(end < name.Length)
+			dot = end - 1;
+		
+		if(dot <= 0 || dot == name.Length - 1)
+			
+			return (name, containingType);
+		
+		var qualifier = name[..dot];
+		
+		static bool Ends(string longer, string shorter) =>
+			longer.Length > shorter.Length && longer.EndsWith(shorter, StringComparison.Ordinal) && longer[longer.Length - shorter.Length - 1] == '.';
+		
+		if(qualifier == containingType || Ends(containingType, qualifier))
+			
+			return (name[(dot + 1)..], containingType);
+		
+		return Ends(qualifier, containingType) ? (name[(dot + 1)..], qualifier) : (name, containingType);
 	}
 	
 	/// <summary>The last part of a possibly qualified or generic metadata name: <c>Ns.Outer`1</c> → <c>Outer</c>.</summary>
