@@ -363,7 +363,7 @@ internal sealed partial class CompileCheck
 				// falling here must not count it as left.
 				if(fresh.Count > 0 && after.GetProject(id) is { } erring && await erring.GetCompilationAsync(cancellationToken) is { } broken) {
 					
-					var missing = new MissingUsings(broken);
+					var missing = new MissingUsings(broken, before.GetProject(id) is { } was ? await was.GetCompilationAsync(cancellationToken) : null);
 					
 					foreach(var error in fresh)
 						if(missing.For(error, cancellationToken) is { } lacks)
