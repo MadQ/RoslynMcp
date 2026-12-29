@@ -39,6 +39,7 @@ static class ProjectBesideSolutionTests
 		fx.Write("Ext/Ext.csproj", Referencing("../Main/Main.csproj"));
 		fx.Write("Ext/ExtType.cs", "namespace Ext;\n\npublic class ExtType\n{\n\tpublic int Near() => new Main.MainType().Go();\n}\n");
 		
+		var solution = fx.PathOf("Out.slnx");
 		var ext      = fx.PathOf("Ext/Ext.csproj");
 		var main     = fx.PathOf("Main/Main.csproj");
 		var dep      = fx.PathOf("Dep/Dep.csproj");
@@ -51,7 +52,7 @@ static class ProjectBesideSolutionTests
 			? (true, "PASS")
 			: (false, $"FAIL  ({string.Join(" / ", answers.Select(answer => answer?.ToJsonString() ?? "null"))})");
 		
-		const string Alone = "is no project of Out.slnx";
+		const string Alone = "is loaded apart from Out.slnx";
 		
 		var tests = new List<TestCase> {
 			
@@ -112,8 +113,48 @@ static class ProjectBesideSolutionTests
 				
 				var refs = await Call("roslyn_find_references", new { symbolName = "Give", containingType = "DepType", projectPath = dep });
 				
+				// The declaration's path is from the solution's root: Ext's workspace, which held Dep
+				// until the solution was loaded, names it from Ext's.
 				return Verdict(refs?["error"] is null && !Text(refs, "_caution").Contains(Alone)
+					&& (refs?["declarations"]?[0]?["file"]?.GetValue<string>() ?? "").Replace('\\', '/') == "Dep/DepType.cs"
 					&& (refs?["references"]?.ToJsonString() ?? "").Contains("MainType.cs"), refs);
+			}),
+			
+			// The project is added to the solution while both workspaces are loaded. Which workspace
+			// answers for a project file was settled at its first call, so the project stayed on
+			// its own for the rest of the session, and a search through it missed the solution.
+			// Once the solution has reloaded and holds it, the solution answers: the path is from
+			// the solution's root, and nothing says that the project is apart.
+			new("beside a solution: a project added to the loaded solution is the solution's after its reload", async () => {
+				
+				var edit = await Call("roslyn_replace_in_file", new { projectPath = solution, filePath = "Out.slnx", pattern = "</Solution>", replacement = "  <Project Path=\"Ext/Ext.csproj\" />\n</Solution>" });
+				
+				// A call for the solution runs the reload the edit flagged.
+				await Call("roslyn_find_references", new { symbolName = "Go", containingType = "MainType", projectPath = main });
+				
+				var body = await Call("roslyn_get_member_body", new { symbolName = "Far", containingType = "ExtType", projectPath = ext });
+				var refs = await Call("roslyn_find_references", new { symbolName = "Go", containingType = "MainType", projectPath = ext });
+				
+				return Verdict(edit?["applied"]?.GetValue<bool>() == true
+					&& Text(body, "file").Replace('\\', '/') == "Ext/ExtType.cs"
+					&& refs?["error"] is null && !Text(refs, "_caution").Contains(Alone), edit, body, refs);
+			}),
+			
+			// And taken out again. The solution's workspace was remembered for the project file
+			// and no longer holds it: every call was answered project_not_in_workspace, the answer
+			// from before #693. The project is on its own again, and says so.
+			new("beside a solution: a project taken out of the loaded solution answers on its own again", async () => {
+				
+				var edit = await Call("roslyn_replace_in_file", new { projectPath = solution, filePath = "Out.slnx", pattern = "  <Project Path=\"Ext/Ext.csproj\" />\n", replacement = "" });
+				
+				await Call("roslyn_find_references", new { symbolName = "Go", containingType = "MainType", projectPath = main });
+				
+				var body = await Call("roslyn_get_member_body", new { symbolName = "Far", containingType = "ExtType", projectPath = ext });
+				var refs = await Call("roslyn_find_references", new { symbolName = "Far", containingType = "ExtType", projectPath = ext });
+				
+				return Verdict(edit?["applied"]?.GetValue<bool>() == true
+					&& body?["error"] is null && Text(body, "file").Replace('\\', '/') == "ExtType.cs"
+					&& Text(refs, "_caution").Contains("Ext.csproj " + Alone), edit, body, refs);
 			}),
 		};
 		

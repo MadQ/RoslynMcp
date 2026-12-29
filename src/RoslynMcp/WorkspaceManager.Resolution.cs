@@ -656,19 +656,35 @@ internal sealed partial class WorkspaceManager
 	}
 	
 	/// <summary>
-	///     The solution above a project file that does not hold it, or null: for a project with no
-	///     solution above it, and for one the solution holds. Such a project is a workspace of its
-	///     own (#693), and an answer that is only as wide as its workspace says so.
+	///     The solution above a project file that is answered apart from it, or null: for a project
+	///     with no solution above it, and for one a solution answers for. Such a project is a
+	///     workspace of its own (#693), and an answer that is only as wide as its workspace says so.
+	///     Asked of the workspace that answers for the project where one is loaded, since that is
+	///     what the answer came from: a project loaded on its own before its solution listed it is
+	///     still apart from the solution. Only for a project nothing is loaded for is the solution
+	///     file asked.
 	/// </summary>
 	public string? SolutionAboveWithout(string projectFile)
 	{
+		string? servedBy;
+		
+		lock(cacheLock)
+			servedBy = TryMapped(projectFile, out var mapped) && cache.ContainsKey(mapped) ? mapped
+				: cache.ContainsKey(projectFile) ? projectFile
+				: null;
+		
+		// A solution answers for it, or a workspace that is no project's (an AdhocWorkspace).
+		if(servedBy is not null && !servedBy.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+			
+			return null;
+		
 		if(Path.GetDirectoryName(projectFile) is not { } directory || FindSolutionFileUpwards(directory) is not { } above)
 			
 			return null;
 		
 		var solution = Path.GetFullPath(above);
 		
-		return SolutionHolds(solution, projectFile) ? null : solution;
+		return servedBy is null && SolutionHolds(solution, projectFile, ListedBy(solution)) ? null : solution;
 	}
 	
 	/// <summary>
@@ -679,16 +695,17 @@ internal sealed partial class WorkspaceManager
 	///     reload still to come). One it does not list is the solution's only where the loaded
 	///     workspace holds it: a project that a listed one references. A solution that is not
 	///     loaded is not loaded to find that out, so such a project is a workspace of its own until
-	///     the solution is loaded, which then takes it over (<see cref="Publish"/>).
+	///     the solution is loaded, which then answers for it (<see cref="Publish"/>, and the fast
+	///     path of <see cref="GetOrLoadInstance"/> for a solution that came to hold it by a reload).
+	///     <paramref name="listed"/> is what <see cref="ListedBy"/> read. Null, a solution file
+	///     that could not be read, counts as holding the project: the file is being saved, or is
+	///     broken, and the solution's own load says so, where a project of the solution loaded on
+	///     its own would be a quiet wrong answer.
 	///     Never called under <see cref="cacheLock"/>: it reads files.
 	/// </summary>
-	bool SolutionHolds(string solutionKey, string projectFile)
+	bool SolutionHolds(string solutionKey, string projectFile, string[]? listed)
 	{
-		// Read anew each time, and not from the set's kept lists: the answer decides where a
-		// project is loaded, and a project added to the solution a moment ago must count.
-		var listed = MSBuildBootstrap.ReadSolutionProjects(solutionKey);
-		
-		if(listed.Contains(projectFile, SecurityBoundary.PathComparer))
+		if(listed is null || listed.Contains(projectFile, SecurityBoundary.PathComparer))
 			
 			return true;
 		
@@ -707,6 +724,15 @@ internal sealed partial class WorkspaceManager
 		
 		return loaded?.FindCsprojForPath(projectFile) is not null;
 	}
+
+	/// <summary>
+	///     The projects a solution file lists, or null when the file could not be read. Read anew
+	///     each time, and not from the set's kept lists: the answer decides where a project is
+	///     loaded, and a project added to the solution a moment ago must count.
+	/// </summary>
+	static string[]? ListedBy(string solutionKey)
+		=> MSBuildBootstrap.TryReadSolutionProjects(solutionKey, out var listed) ? listed : null
+	;
 	
 	volatile Members? members;
 	

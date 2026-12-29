@@ -29,8 +29,8 @@ static partial class DefaultWorkspaceTests
 			var (ok, body)     = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = symbol, projectPath = project });
 			var (refsOk, refs) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = symbol, projectPath = project });
 			
-			return Verdict(ok && body?["error"]?.GetValue<string>() != "project_not_in_workspace"
-				&& refsOk && (refs?["_caution"]?.GetValue<string>() ?? "").Contains("is no project of"),
+			return Verdict(ok && body?["error"] is null && body?["file"] is not null
+				&& refsOk && (refs?["_caution"]?.GetValue<string>() ?? "").Contains(Path.GetFileName(project) + " is loaded apart from"),
 				$"expected an answer from the project's own workspace and a caution saying so; got {body?.ToJsonString() ?? "null"} / {refs?.ToJsonString() ?? "null"}");
 		}
 		
@@ -152,11 +152,14 @@ static partial class DefaultWorkspaceTests
 			// project — Greet is Lib's, and must not be found through Twin/Lib.csproj.
 			new("DefaultWorkspace: a .csproj that only shares a listed project's name is not that project", async () => {
 				
-				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Twin/Lib.csproj") });
+				var (ok, data)   = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Twin/Lib.csproj") });
+				var (ownOk, own) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "TwinSolo", projectPath = fx.PathOf("Twin/Lib.csproj") });
 				
-				// A workspace of its own since #693, in which Greet is not declared.
-				return Verdict(ok && data?["error"] is not null && data?["file"] is null,
-					$"expected no Greet through Twin/Lib.csproj, got {data?.ToJsonString() ?? "null"}");
+				// A workspace of its own since #693: its own type is found, which shows that it
+				// loaded, and Greet is not declared in it.
+				return Verdict(ok && data?["error"] is not null && data?["file"] is null
+					&& ownOk && (own?["file"]?.GetValue<string>() ?? "").Contains("TwinOwn.cs"),
+					$"expected no Greet through Twin/Lib.csproj and TwinSolo from TwinOwn.cs, got {data?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"}");
 			}),
 			
 			// #384 review, round 4: a link to a listed project's file in another directory is the same file,
@@ -168,11 +171,14 @@ static partial class DefaultWorkspaceTests
 					
 					return Skip.SetupUnavailable("cannot create symbolic links here");
 				
-				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Alias/Lib.csproj") });
+				var (ok, data)   = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Alias/Lib.csproj") });
+				var (ownOk, own) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "AliasSolo", projectPath = fx.PathOf("Alias/Lib.csproj") });
 				
-				// A workspace of its own since #693, with Alias/'s sources, in which Greet is not declared.
-				return Verdict(ok && data?["error"] is not null && data?["file"] is null,
-					$"expected no Greet through Alias/Lib.csproj, got {data?.ToJsonString() ?? "null"}");
+				// A workspace of its own since #693, with Alias/'s sources: its own type is found,
+				// which shows that it loaded, and Greet is not declared in it.
+				return Verdict(ok && data?["error"] is not null && data?["file"] is null
+					&& ownOk && (own?["file"]?.GetValue<string>() ?? "").Contains("AliasOwn.cs"),
+					$"expected no Greet through Alias/Lib.csproj and AliasSolo from AliasOwn.cs, got {data?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"}");
 			}),
 			
 			// #384 review, round 4: being a project of its own, the link is what dotnet is given — restore

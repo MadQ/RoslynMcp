@@ -48,7 +48,7 @@ static partial class DefaultWorkspaceTests
 				
 				return Verdict(ok && own?["error"] is null && (own?["file"]?.GetValue<string>() ?? "").Contains("StrayOwn.cs")
 					&& libOk && libs?["error"] is not null && libs?["file"] is null
-					&& refsOk && (refs?["_caution"]?.GetValue<string>() ?? "").Contains("Stray.csproj is no project of DefaultWs.slnx"),
+					&& refsOk && (refs?["_caution"]?.GetValue<string>() ?? "").Contains("Stray.csproj is loaded apart from DefaultWs.slnx"),
 					$"expected Solo from StrayOwn.cs, no Greet, and a caution naming the solution; got {own?.ToJsonString() ?? "null"} / {libs?.ToJsonString() ?? "null"} / {refs?.ToJsonString() ?? "null"}");
 			}),
 			

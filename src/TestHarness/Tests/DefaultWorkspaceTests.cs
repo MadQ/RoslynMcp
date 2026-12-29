@@ -104,6 +104,9 @@ static partial class DefaultWorkspaceTests
 		// is not that project. Alias/Lib.csproj is a symbolic link to Lib/Lib.csproj in another directory:
 		// the same file, but MSBuild evaluates it from Alias/, so it is not that project either (where
 		// links can be created).
+		// #693: a type of Twin's own, and below one of Alias's, so that each can be seen to answer for itself.
+		fx.Write("Twin/TwinOwn.cs", "namespace Twin;\n\npublic class TwinOwn\n{\n\tpublic int TwinSolo() => 1;\n}\n");
+		fx.Write("Alias/AliasOwn.cs", "namespace Alias;\n\npublic class AliasOwn\n{\n\tpublic int AliasSolo() => 1;\n}\n");
 		fx.Write("Twin/Lib.csproj", """
 			<Project Sdk="Microsoft.NET.Sdk">
 			  <PropertyGroup>

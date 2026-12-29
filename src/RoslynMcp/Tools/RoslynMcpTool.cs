@@ -1241,7 +1241,12 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		
 		string[] named = ex.IsSolution || ex.ProjectFiles.Length <= MaxProjectsNamed
 			? ex.ProjectFiles
-			: [..ex.ProjectFiles.OrderByDescending(file => Shared(file, ex.RequestedPath)).Take(MaxProjectsNamed)];
+			: [..ex.ProjectFiles
+				// The same file name in another directory first: a wrong folder early in the
+				// path shares no more of it with the right project than with any other.
+				.OrderByDescending(file => string.Equals(Path.GetFileName(file), Path.GetFileName(ex.RequestedPath), StringComparison.OrdinalIgnoreCase))
+				.ThenByDescending(file => Shared(file, ex.RequestedPath))
+				.Take(MaxProjectsNamed)];
 		
 		return new(ex.Message, ProvidedPath: ex.RequestedPath, FoundProjects: named)
 		{

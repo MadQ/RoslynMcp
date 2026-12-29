@@ -446,8 +446,8 @@ internal abstract partial class RoslynMcpTool
 				&& alone.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
 				&& workspace.SolutionAboveWithout(alone) is { } above)
 				activeScope.Value?.AddCaution(changes
-					? $"{Path.GetFileName(alone)} is no project of {Path.GetFileName(above)}, the solution above it, and is loaded on its own: this change is made in it and the projects it references only."
-					: $"{Path.GetFileName(alone)} is no project of {Path.GetFileName(above)}, the solution above it, and is loaded on its own: the search covers it and the projects it references only.");
+					? $"{Path.GetFileName(alone)} is loaded apart from {Path.GetFileName(above)}, the solution above it: this change is made in the projects it is loaded with, and not in the rest of that solution."
+					: $"{Path.GetFileName(alone)} is loaded apart from {Path.GetFileName(above)}, the solution above it: the search covers the projects it is loaded with, and not the rest of that solution.");
 			
 			// A search that goes on in the other solutions (#555) says per solution what it did.
 			if(workspace.SolutionSetRoot is not { } root || CallLanding.Current is not { Solution: { } solution, AllSolutions: false } landing)

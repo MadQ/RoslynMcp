@@ -317,21 +317,69 @@ internal sealed partial class WorkspaceManager : IDisposable
 			throw new Tools.SolutionSetNeedsSolutionException(SolutionSetRoot!, SolutionSetMembers());
 		
 		// Fast path: cache hit under short lock — doesn't block on workspace loading.
+		WorkspaceInstance? hit    = null;
+		string?            hitKey = null;
+		
+		// The loaded solutions, for a project file answered from a workspace that is none (below).
+		(string Key, WorkspaceInstance Instance)[] solutions = [];
+		
+		var isProject = normalizedPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+		
 		lock(cacheLock) {
 			
 			if(TryMapped(normalizedPath, out var mappedKey) && cache.TryGetValue(mappedKey, out var mappedEntry)) {
 				
 				cache[mappedKey] = mappedEntry with { LastAccess = DateTime.UtcNow };
 				
-				return mappedEntry.Instance;
+				(hit, hitKey) = (mappedEntry.Instance, mappedKey);
 			}
-			
-			if(cache.TryGetValue(normalizedPath, out var entry)) {
+			else if(cache.TryGetValue(normalizedPath, out var entry)) {
 				
 				cache[normalizedPath] = entry with { LastAccess = DateTime.UtcNow };
 				
-				return entry.Instance;
+				(hit, hitKey) = (entry.Instance, normalizedPath);
 			}
+			
+			if(hit is not null && isProject && hitKey!.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+				solutions = [..cache.Where(held => IsSolutionPath(held.Key)).Select(held => (held.Key, held.Value.Instance))];
+		}
+		
+		if(hit is not null && !isProject)
+			
+			return hit;
+		
+		// Which workspace answers for a project file was settled when it was first asked for, and a
+		// solution's projects change while it is loaded (#693). Asked of the loaded workspaces
+		// alone, outside the lock: no file is read for a project that is where it was.
+		if(hit is not null && IsSolutionPath(hitKey!)) {
+			
+			if(hit.FindCsprojForPath(normalizedPath) is not null)
+				
+				return hit;
+			
+			// The solution no longer holds it (taken out of the solution file, and reloaded), or
+			// does not hold it yet: decided anew below, as for a path seen for the first time.
+			lock(cacheLock)
+				if(projectToCacheKey.TryGetValue(normalizedPath, out var stale) && SecurityBoundary.PathComparer.Equals(stale, hitKey))
+					projectToCacheKey.Remove(normalizedPath);
+		}
+		else if(hit is not null) {
+			
+			// A project loaded on its own that a loaded solution has come to hold (added to the
+			// solution file, or referenced by one of its projects, and reloaded) is that
+			// solution's from here on, as it is when a solution is loaded after it (Publish).
+			// Its own workspace stays cached until it is the one used longest ago.
+			foreach(var (key, solution) in solutions)
+				if(solution.HoldsProject(normalizedPath))
+					lock(cacheLock)
+						if(cache.TryGetValue(key, out var held) && ReferenceEquals(held.Instance, solution)) {
+							
+							projectToCacheKey[normalizedPath] = key;
+							
+							return solution;
+						}
+			
+			return hit;
 		}
 		
 		// Slow path: load outside lock so other tool calls can still hit the cache.
@@ -470,14 +518,45 @@ internal sealed partial class WorkspaceManager : IDisposable
 		
 		if(!IsSolutionPath(cacheKey)) {
 			
-			answersFor = new(SecurityBoundary.PathComparer);
+			answersFor = new(SecurityBoundary.PathComparer) { cacheKey };
 			
-			foreach(var csproj in instance.ProjectPaths)
-				if(SecurityBoundary.PathComparer.Equals(csproj, cacheKey)
-					|| Path.GetDirectoryName(csproj) is not { } directory
-					|| FindSolutionFileUpwards(directory) is not { } above
-					|| !SolutionHolds(Path.GetFullPath(above), csproj))
-					answersFor.Add(csproj);
+			// Each directory is walked up from once and each solution file read once: the
+			// projects a project is built from are mostly below one solution.
+			var aboveOf = new Dictionary<string, string?>(SecurityBoundary.PathComparer);
+			var listed  = new Dictionary<string, string[]?>(SecurityBoundary.PathComparer);
+			
+			try {
+				
+				foreach(var csproj in instance.ProjectPaths) {
+					
+					if(Path.GetDirectoryName(csproj) is not { } directory) {
+						
+						answersFor.Add(csproj);
+						continue;
+					}
+					
+					if(!aboveOf.TryGetValue(directory, out var above))
+						aboveOf[directory] = above = FindSolutionFileUpwards(directory) is { } found ? Path.GetFullPath(found) : null;
+					
+					if(above is null) {
+						
+						answersFor.Add(csproj);
+						continue;
+					}
+					
+					if(!listed.TryGetValue(above, out var projects))
+						listed[above] = projects = ListedBy(above);
+					
+					if(!SolutionHolds(above, csproj, projects))
+						answersFor.Add(csproj);
+				}
+			}
+			catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or ArgumentException) {
+				
+				// Not a reason to lose the workspace that was just loaded: it answers for its own
+				// project file, and for the rest as far as this got.
+				logger.LogInfo("Load", $"Which of its projects {cacheKey} answers for was not worked out to the end: {ex.GetType().Name}: {ex.Message}");
+			}
 		}
 		
 		try {
@@ -622,7 +701,7 @@ internal sealed partial class WorkspaceManager : IDisposable
 				
 				var solutionKey = Path.GetFullPath(solutionPath);
 				
-				if(SolutionHolds(solutionKey, normalizedPath))
+				if(SolutionHolds(solutionKey, normalizedPath, ListedBy(solutionKey)))
 					
 					return (solutionKey, () => WorkspaceInstance.ForSolution(solutionPath, logger));
 				
@@ -631,7 +710,7 @@ internal sealed partial class WorkspaceManager : IDisposable
 				// in no workspace at all, and every tool over a compilation refused it, while
 				// restore, build and the edit tools took the same path. Without a solution above
 				// it, it was always a workspace of its own.
-				logger.LogInfo("Load", $"{normalizedPath} is no project of {solutionKey}, the solution above it: a workspace of its own.");
+				logger.LogInfo("Load", $"{normalizedPath} is neither listed in {solutionKey}, the solution above it, nor held by it as loaded: a workspace of its own.");
 			}
 			
 			return (normalizedPath, () => WorkspaceInstance.ForProject(normalizedPath, logger));
