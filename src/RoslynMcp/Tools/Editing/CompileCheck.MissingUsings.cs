@@ -74,7 +74,8 @@ internal sealed partial class CompileCheck
 			return (key.Name, found.ContainingNamespace.ToDisplayString());
 		}
 		
-		// A member or a nested type of the name, the type's own or one it inherits.
+		// A member or a nested type of the name, the type's own or one it inherits. Not found, and so
+	// without a directive: an extension member, and a member of an interface's base interface.
 		static bool Has(INamedTypeSymbol type, string member)
 		{
 			for(var at = type; at is not null; at = at.BaseType)
@@ -119,12 +120,19 @@ internal sealed partial class CompileCheck
 			// With the global namespace here: a type there needed no directive, and is as gone.
 			var place = only.ContainingNamespace.ToDisplayString();
 			
-			foreach(var type in Fitting(before, namespacesBefore ??= [before.GlobalNamespace, ..Within(before.GlobalNamespace)]))
-				if(type.ContainingNamespace.IsGlobalNamespace || type.ContainingNamespace.ToDisplayString() != place)
-					
-					return null;
+			// Taken away is: the one type left was there before, and another of the name beside
+			// it, which the code meant. A type the batch moved to another namespace is new where
+			// it is now, and its directive is the line the other files lack.
+			var wasThere  = false;
+			var elsewhere = false;
 			
-			return only;
+			foreach(var type in Fitting(before, namespacesBefore ??= [before.GlobalNamespace, ..Within(before.GlobalNamespace)]))
+				if(!type.ContainingNamespace.IsGlobalNamespace && type.ContainingNamespace.ToDisplayString() == place)
+					wasThere = true;
+				else
+					elsewhere = true;
+			
+			return wasThere && elsewhere ? null : only;
 		}
 		
 		static bool IsAttribute(INamedTypeSymbol type)

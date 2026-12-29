@@ -39,16 +39,24 @@ static class CompileCheckHintTests
 		
 		off.Write(".editorconfig", "root = true\n\n[*.cs]\n" + string.Concat(new[] { "RMCP007", "RMCP008", "RMCP009", "RMCP011" }.Select(id => $"dotnet_diagnostic.{id}.severity = none\n")));
 		
-		// A source generator's output is a syntax tree of the compilation and no file of the project
-		// (#691): no section of the .editorconfig is for it, so a rule that is off for every file a
-		// person wrote still looked on there.
+		// A source generator's output is a syntax tree of the compilation and no file of the project.
+		// A review doubted that the rules count as off there (#691); they do, and nothing was
+		// changed for it. The generator is here so that it stays so.
 		off.Write("Gen.cs", "using System.Text.RegularExpressions;\nstatic partial class Gen\n{\n\t[GeneratedRegex(\"a\")]\n\tprivate static partial Regex A();\n}\n");
 		
 		// The rules of the analyzer off as in the fixture above, and one id raised to an error whose
 		// first letters are NuGet's (#691): NUnit's analyzer names its rules so.
 		var raised = TestFixtures.NewMsBuildProject("HintRaised", extraProjectXml: include + "<PropertyGroup><NoWarn>$(NoWarn);RMCP003;RMCP004;RMCP005;RMCP007;RMCP008;RMCP009;RMCP011</NoWarn><WarningsAsErrors>$(WarningsAsErrors);NUnit2005</WarningsAsErrors></PropertyGroup>");
 		
-		foreach(var fixture in new[] { plain, strict, rules, off, raised })
+		// The same with the word that stands for the compiler's nullable warnings, which begins with
+		// NuGet's letters too and is no analyzer's id.
+		var nullable = TestFixtures.NewMsBuildProject("HintNullable", extraProjectXml: include + "<PropertyGroup><NoWarn>$(NoWarn);RMCP003;RMCP004;RMCP005;RMCP007;RMCP008;RMCP009;RMCP011</NoWarn><WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors></PropertyGroup>");
+		
+		// A type a batch moves to another namespace, and a file the batch does not touch.
+		plain.Write("Moved.cs", "namespace Old688 { class Moved688 { } }\nnamespace Stays688 { class Other { } }\n");
+		plain.Write("Use_moved.cs", "using Stays688;\nusing Old688;\nstatic class Use_moved\n{\n\tstatic object? Go() => new Moved688();\n}\n");
+		
+		foreach(var fixture in new[] { plain, strict, rules, off, raised, nullable })
 			fixture.Write("One.cs", "static class One\n{\n\tstatic int Go() => 1;\n}\n");
 		
 		// A type of the project that a batch renames, used by a file the batch does not touch, and
@@ -143,7 +151,12 @@ static class CompileCheckHintTests
 				
 				var batch = await Change(raised, "One.cs", "=> 1;", "=> 2;");
 				
-				return Verdict(Applied(batch) && Text(batch, "compile_check").Contains(NotRun), batch);
+				// 'nullable' is the compiler's, though no number follows its first letters: a project
+				// with that common setting must not get the note for it.
+				var compilers = await Change(nullable, "One.cs", "=> 1;", "=> 2;");
+				
+				return Verdict(Applied(batch) && Text(batch, "compile_check").Contains(NotRun)
+					&& Applied(compilers) && !Text(compilers, "compile_check").Contains(NotRun), batch, compilers);
 			}),
 			
 			// The setting roslyn_get_diagnostics already spoke of, now in the batch's answer too, and a
@@ -209,14 +222,19 @@ static class CompileCheckHintTests
 				
 				var answer = await Change(plain, "Renamed.cs", "class Gone688", "class Kept688", dryRun: true);
 				
+				// A type the batch moves to another namespace is not taken away: it is new where it
+				// is now, and its directive is the very line the file that uses it lacks.
+				var moved = await Change(plain, "Moved.cs", "namespace Old688", "namespace New688", dryRun: true);
+				
 				return Verdict((answer?["added_error_count"]?.GetValue<int>() ?? 0) > 0 && !Text(answer, "hint").Contains("using directive")
-					&& Text(answer, "hint").Contains("Correct the edits"), answer);
+					&& Text(answer, "hint").Contains("Correct the edits")
+					&& Text(moved, "hint").Contains("'using New688;' in Use_moved.cs (for Moved688)"), answer, moved);
 			}),
 		};
 		
 		return new TestGroup($"Compile Check Hints ({tests.Count} tests)", tests, Teardown: () => {
 			
-			foreach(var fixture in new[] { plain, strict, rules, off, raised })
+			foreach(var fixture in new[] { plain, strict, rules, off, raised, nullable })
 				fixture.Dispose();
 			
 			return Task.CompletedTask;

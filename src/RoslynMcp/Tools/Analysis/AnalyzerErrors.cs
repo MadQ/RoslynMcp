@@ -66,12 +66,7 @@ internal static class AnalyzerErrors
 				if(raised || await HasErrorRuleAsync(project, cancellationToken))
 					strict.Add(project.FilePath ?? project.Name);
 			}
-			catch(Exception ex) when(ex is not OperationCanceledException) {
-				
-				// What the settings alone said still counts.
-				if(raised)
-					strict.Add(project.FilePath ?? project.Name);
-			}
+			catch(Exception ex) when(ex is not OperationCanceledException) { }
 		}
 		
 		return strict.Count == 0 ? null
