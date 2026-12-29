@@ -119,9 +119,16 @@ internal sealed record ReferenceOrigin(string Assembly, string AssemblyVersion, 
 	{
 		var parts = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 		
+		// Sdks where an SDK has it: below sdk/<version> of a dotnet installation, or below
+		// Visual Studio's MSBuild directory. A folder of that name in a repository is the
+		// user's own (#691), and its analyzers are ones the project chose.
+		bool IsSdks(int index) => parts[index].Equals("Sdks", StringComparison.OrdinalIgnoreCase)
+			&& parts[index + 1].StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase)
+			&& (index >= 2 && IsVersion(parts[index - 1]) && parts[index - 2].Equals("sdk", StringComparison.OrdinalIgnoreCase)
+				|| index >= 1 && parts[index - 1].Equals("MSBuild", StringComparison.OrdinalIgnoreCase));
+		
 		for(var index = 0; index < parts.Length - 2; index++)
-			if(IsVersion(parts[index + 1]) && IsFrameworkPackage(parts[index])
-				|| parts[index].Equals("Sdks", StringComparison.OrdinalIgnoreCase) && parts[index + 1].StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase))
+			if(IsVersion(parts[index + 1]) && IsFrameworkPackage(parts[index]) || IsSdks(index))
 				
 				return true;
 		

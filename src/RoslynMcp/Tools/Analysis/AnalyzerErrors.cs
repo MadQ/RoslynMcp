@@ -21,7 +21,9 @@ internal static class AnalyzerErrors
 	// without this every project made "analyzer findings errors".
 	static readonly string[] NotAnAnalyzers = ["CS", "SYSLIB", "NU", "MSB", "NETSDK"];
 	
-	static bool IsAnAnalyzers(string id) => !NotAnAnalyzers.Any(prefix => id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+	// Those letters and then a number, as the line above reads it (#691): NUnit's analyzer names
+	// its rules NUnit1001, which begins as NuGet's NU1605 does and was taken for one of them.
+	static bool IsAnAnalyzers(string id) => !NotAnAnalyzers.Any(prefix => id.Length > prefix.Length && char.IsAsciiDigit(id[prefix.Length]) && id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 	
 	/// <summary>
 	///     What to say with a clean answer that ran no analyzer, for projects whose build fails on
@@ -44,19 +46,32 @@ internal static class AnalyzerErrors
 			var raised = options.GeneralDiagnosticOption == ReportDiagnostic.Error
 				|| options.SpecificDiagnosticOptions.Any(option => option.Value == ReportDiagnostic.Error && IsAnAnalyzers(option.Key));
 			
-			if(!raised)
-				// The files a person writes, by their names: the SDK's own global configs
-				// (analysislevel_*.globalconfig) come with every project and are not the project's choice.
-				foreach(var config in project.AnalyzerConfigDocuments.Where(config => Path.GetFileName(config.FilePath) is ".editorconfig" or ".globalconfig"))
-					if(ErrorLine.IsMatch((await config.GetTextAsync(cancellationToken)).ToString())) {
-						
-						raised = true;
-						break;
-					}
-			
-			// Last, since it loads the analyzers, once per file for the life of the process.
-			if(raised || await HasErrorRuleAsync(project, cancellationToken))
-				strict.Add(project.FilePath ?? project.Name);
+			// The note goes with an answer that is right without it: a batch that passed, a clean
+			// list. A config file that cannot be read, or a compilation that fails, leaves the
+			// project out of the note and must not fail that answer (#691: a batch that had
+			// passed its check was not written).
+			try {
+				
+				if(!raised)
+					// The files a person writes, by their names: the SDK's own global configs
+					// (analysislevel_*.globalconfig) come with every project and are not the project's choice.
+					foreach(var config in project.AnalyzerConfigDocuments.Where(config => Path.GetFileName(config.FilePath) is ".editorconfig" or ".globalconfig"))
+						if(ErrorLine.IsMatch((await config.GetTextAsync(cancellationToken)).ToString())) {
+							
+							raised = true;
+							break;
+						}
+				
+				// Last, since it loads the analyzers, once per file for the life of the process.
+				if(raised || await HasErrorRuleAsync(project, cancellationToken))
+					strict.Add(project.FilePath ?? project.Name);
+			}
+			catch(Exception ex) when(ex is not OperationCanceledException) {
+				
+				// What the settings alone said still counts.
+				if(raised)
+					strict.Add(project.FilePath ?? project.Name);
+			}
 		}
 		
 		return strict.Count == 0 ? null
@@ -81,7 +96,8 @@ internal static class AnalyzerErrors
 				try {
 					
 					foreach(var rule in analyzer.SupportedDiagnostics)
-						if(rule is { DefaultSeverity: DiagnosticSeverity.Error, IsEnabledByDefault: true } && IsAnAnalyzers(rule.Id))
+						// Whatever its id: a rule of a loaded analyzer is an analyzer's.
+						if(rule is { DefaultSeverity: DiagnosticSeverity.Error, IsEnabledByDefault: true })
 							ids.Add(rule.Id);
 				}
 				catch(Exception ex) when(ex is not OperationCanceledException) { }
