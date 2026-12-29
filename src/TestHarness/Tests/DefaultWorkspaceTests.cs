@@ -90,6 +90,8 @@ static partial class DefaultWorkspaceTests
 		fx.Write("Lib/ViaSolution.cs", "namespace Lib;\n\npublic class ViaSolutionTarget\n{\n\tpublic int Early(int a) => a;\n}\n");
 		fx.Write("Lib/ViaProject.cs", "namespace Lib;\n\npublic class ViaProjectTarget\n{\n\tpublic int Early(int a) => a;\n}\n");
 		fx.Write("Lib/Warn.cs", "namespace Lib;\n\ninternal class WarnHolder\n{\n\tvoid M()\n\t{\n\t\tint unused;\n\t}\n}\n");
+		// #693: a type of Stray's own, so that an answer can be seen to come from Stray.
+		fx.Write("Stray/StrayOwn.cs", "namespace Stray;\n\npublic class StrayOwn\n{\n\tpublic int Solo() => 1;\n}\n");
 		fx.Write("Stray/Stray.csproj", """
 			<Project Sdk="Microsoft.NET.Sdk">
 			  <PropertyGroup>
@@ -218,6 +220,7 @@ static partial class DefaultWorkspaceTests
 		// #384 review: a member renamed through the solution of one project, which names that project.
 		single.Write("Only/SoleTarget.cs", "namespace Only;\n\npublic class SoleTarget\n{\n\tpublic int Old() => 0;\n}\n");
 		single.Write("Beside/Beside.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n");
+		single.Write("Beside/BesideType.cs", "namespace Beside;\n\npublic class BesideType\n{\n\tpublic int Near() => 2;\n}\n");
 		
 		// Review of #378: a solution in a directory of its own that lists a project outside it, and
 		// a project with two target frameworks whose warnings differ by framework — net10.0-windows

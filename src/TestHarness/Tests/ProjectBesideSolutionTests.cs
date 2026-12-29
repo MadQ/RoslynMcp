@@ -1,0 +1,127 @@
+using System.Text.Json.Nodes;
+
+/// <summary>
+///     A project that lies below a solution's directory and is no project of that solution (#693):
+///     an editor extension kept beside the product, a project made a moment ago.
+///     <para>
+///         A <c>.csproj</c> was answered from the nearest solution above it, which did not hold
+///         such a project, so every tool over a compilation refused the path
+///         (<c>project_not_in_workspace</c>) that restore, build and the edit tools took. It is
+///         now a workspace of its own. What is pinned here is where the line runs: a project the
+///         solution holds without listing it (one a listed project references) stays the
+///         solution's, and what a project's own workspace loads beside it does not take a
+///         solution's project away from the solution.
+///     </para>
+///     <para>
+///         One throwaway directory, written before the first call: <c>Out.slnx</c> lists
+///         <c>Main</c>; <c>Main</c> references <c>Dep</c>, which the solution does not list;
+///         <c>Ext</c> is neither listed nor referenced, and references <c>Main</c>. The
+///         projects are not restored: only source is asked about. The tests run in order, since
+///         which workspaces are loaded is what they are about.
+///     </para>
+/// </summary>
+static class ProjectBesideSolutionTests
+{
+	const string Project = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n";
+	
+	static string Referencing(string include)
+		=> Project.Replace("</Project>", $"  <ItemGroup>\n    <ProjectReference Include=\"{include}\" />\n  </ItemGroup>\n</Project>");
+	
+	internal static TestGroup Build(TestContext ctx)
+	{
+		var fx = TestFixtures.NewAdhocDir("BesideSolution");
+		
+		fx.Write("Out.slnx", "<Solution>\n  <Project Path=\"Main/Main.csproj\" />\n</Solution>\n");
+		fx.Write("Main/Main.csproj", Referencing("../Dep/Dep.csproj"));
+		fx.Write("Main/MainType.cs", "namespace Main;\n\npublic class MainType\n{\n\tpublic int Go() => Dep.DepType.Give();\n}\n");
+		fx.Write("Dep/Dep.csproj", Project);
+		fx.Write("Dep/DepType.cs", "namespace Dep;\n\npublic static class DepType\n{\n\tpublic static int Give() => 1;\n}\n");
+		fx.Write("Ext/Ext.csproj", Referencing("../Main/Main.csproj"));
+		fx.Write("Ext/ExtType.cs", "namespace Ext;\n\npublic class ExtType\n{\n\tpublic int Near() => new Main.MainType().Go();\n}\n");
+		
+		var ext      = fx.PathOf("Ext/Ext.csproj");
+		var main     = fx.PathOf("Main/Main.csproj");
+		var dep      = fx.PathOf("Dep/Dep.csproj");
+		
+		Task<JsonNode?> Call(string tool, object args) => ctx.CallToolJsonAsync(tool, args);
+		
+		static string Text(JsonNode? answer, string property) => answer?[property]?.GetValue<string>() ?? "";
+		
+		static (bool, string) Verdict(bool pass, params JsonNode?[] answers) => pass
+			? (true, "PASS")
+			: (false, $"FAIL  ({string.Join(" / ", answers.Select(answer => answer?.ToJsonString() ?? "null"))})");
+		
+		const string Alone = "is no project of Out.slnx";
+		
+		var tests = new List<TestCase> {
+			
+			// The reported calls: tools over a compilation, given the project the solution does not
+			// list. Its type's members are listed, and a search of what it references finds the
+			// framework, which only a loaded project can answer.
+			new("beside a solution: a project the solution does not list answers for its own types", async () => {
+				
+				var members = await Call("roslyn_get_type_members", new { typeName = "ExtType", projectPath = ext });
+				var body    = await Call("roslyn_get_member_body", new { symbolName = "Near", containingType = "ExtType", projectPath = ext });
+				
+				return Verdict(members?["error"] is null && (members?.ToJsonString() ?? "").Contains("Near")
+					&& body?["error"] is null && Text(body, "file").Contains("ExtType.cs"), members, body);
+			}),
+			
+			// An edit through the project's path is seen by the workspace the next call asks: the
+			// write and the read must be one workspace, or the read answers the text from before.
+			new("beside a solution: an edit of such a project is seen by its own workspace", async () => {
+				
+				var edit  = await Call("roslyn_replace_in_file", new { projectPath = ext, filePath = "ExtType.cs", pattern = "public int Near()", replacement = "public int Far()" });
+				var after = await Call("roslyn_get_member_body", new { symbolName = "Far", containingType = "ExtType", projectPath = ext });
+				var gone  = await Call("roslyn_get_member_body", new { symbolName = "Near", containingType = "ExtType", projectPath = ext });
+				
+				return Verdict(edit?["applied"]?.GetValue<bool>() == true && after?["error"] is null && gone?["error"] is not null, edit, after, gone);
+			}),
+			
+			// A search through it is the project's and its references', and says so: without the
+			// word it reads as a search of the solution it lies in.
+			new("beside a solution: a search through such a project says that the solution is not in it", async () => {
+				
+				var refs = await Call("roslyn_find_references", new { symbolName = "Far", containingType = "ExtType", projectPath = ext });
+				
+				return Verdict(refs?["error"] is null && Text(refs, "_caution").Contains("Ext.csproj " + Alone), refs);
+			}),
+			
+			// Ext's workspace holds Main and Dep too, as the projects Ext is built from. Main is the
+			// solution's: asked by its own path it must be answered from the solution, which the
+			// absence of the caution shows, and a search for Give through it finds the use in Main.
+			new("beside a solution: a project of the solution is still answered from the solution", async () => {
+				
+				var refs = await Call("roslyn_find_references", new { symbolName = "Go", containingType = "MainType", projectPath = main });
+				var info = await Call("roslyn_info", new { });
+				
+				// Both workspaces are held, each with its own root: the solution's directory, and Ext's.
+				string[] roots = [..(info?["workspaces"] as JsonArray ?? []).Select(held => Path.TrimEndingDirectorySeparator(Text(held, "root")))];
+				
+				// From the solution's root, the declaration is in Main/; and Ext's use of Go is not
+				// in the answer, which only the solution's workspace leaves out.
+				return Verdict(refs?["error"] is null && !Text(refs, "_caution").Contains(Alone)
+					&& (refs?["declarations"]?[0]?["file"]?.GetValue<string>() ?? "").Replace('\\', '/') == "Main/MainType.cs"
+					&& refs?["total_references"]?.GetValue<int>() == 0
+					&& roots.Contains(Path.TrimEndingDirectorySeparator(fx.Dir), StringComparer.OrdinalIgnoreCase) && roots.Contains(fx.PathOf("Ext"), StringComparer.OrdinalIgnoreCase), refs, info?["workspaces"]);
+			}),
+			
+			// Dep is in no solution file, and is the solution's all the same: Main references it,
+			// so the loaded solution holds it. Loaded on its own it would not know its one use.
+			new("beside a solution: a project the solution holds without listing it stays the solution's", async () => {
+				
+				var refs = await Call("roslyn_find_references", new { symbolName = "Give", containingType = "DepType", projectPath = dep });
+				
+				return Verdict(refs?["error"] is null && !Text(refs, "_caution").Contains(Alone)
+					&& (refs?["references"]?.ToJsonString() ?? "").Contains("MainType.cs"), refs);
+			}),
+		};
+		
+		return new TestGroup($"Project Beside Solution ({tests.Count} tests)", tests, Teardown: () => {
+			
+			fx.Dispose();
+			
+			return Task.CompletedTask;
+		});
+	}
+}

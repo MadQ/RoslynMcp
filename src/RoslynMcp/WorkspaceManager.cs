@@ -461,6 +461,25 @@ internal sealed partial class WorkspaceManager : IDisposable
 		// The workspace this insert pushed out, said in the log once the lock is released.
 		string? unloaded = null;
 		
+		// A solution answers for every project it holds. A project's own workspace also holds the
+		// projects it is built from, and answers for those only where no solution above them
+		// would (#693): a project beside a solution that references one of the solution's took
+		// that project over for every later call, with less than its solution knows. Worked out
+		// here, since it reads solution files and the lock is kept free of that.
+		HashSet<string>? answersFor = null;
+		
+		if(!IsSolutionPath(cacheKey)) {
+			
+			answersFor = new(SecurityBoundary.PathComparer);
+			
+			foreach(var csproj in instance.ProjectPaths)
+				if(SecurityBoundary.PathComparer.Equals(csproj, cacheKey)
+					|| Path.GetDirectoryName(csproj) is not { } directory
+					|| FindSolutionFileUpwards(directory) is not { } above
+					|| !SolutionHolds(Path.GetFullPath(above), csproj))
+					answersFor.Add(csproj);
+		}
+		
 		try {
 			
 			lock(cacheLock) {
@@ -497,8 +516,11 @@ internal sealed partial class WorkspaceManager : IDisposable
 					return existing.Instance;
 				}
 				
+				// Nor one that a loaded workspace answers for already.
 				foreach(var csproj in instance.ProjectPaths)
-					projectToCacheKey[csproj] = cacheKey;
+					if(answersFor is null
+						|| answersFor.Contains(csproj) && (SecurityBoundary.PathComparer.Equals(csproj, cacheKey) || !cache.ContainsKey(projectToCacheKey.GetValueOrDefault(csproj) ?? "")))
+						projectToCacheKey[csproj] = cacheKey;
 				
 				// Adhoc instances are keyed by RootPath (the containing directory) but don't populate
 				// ProjectPaths, so a .csproj-resolving request in adhoc mode would miss both fast-path
@@ -600,7 +622,16 @@ internal sealed partial class WorkspaceManager : IDisposable
 				
 				var solutionKey = Path.GetFullPath(solutionPath);
 				
-				return (solutionKey, () => WorkspaceInstance.ForSolution(solutionPath, logger));
+				if(SolutionHolds(solutionKey, normalizedPath))
+					
+					return (solutionKey, () => WorkspaceInstance.ForSolution(solutionPath, logger));
+				
+				// A project the solution above it does not hold (#693): an editor extension kept
+				// beside the solution, a project made a moment ago. Loaded with that solution it was
+				// in no workspace at all, and every tool over a compilation refused it, while
+				// restore, build and the edit tools took the same path. Without a solution above
+				// it, it was always a workspace of its own.
+				logger.LogInfo("Load", $"{normalizedPath} is no project of {solutionKey}, the solution above it: a workspace of its own.");
 			}
 			
 			return (normalizedPath, () => WorkspaceInstance.ForProject(normalizedPath, logger));

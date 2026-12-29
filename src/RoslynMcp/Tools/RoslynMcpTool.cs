@@ -1221,14 +1221,37 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 			: ProjectChoiceError(ex)
 	;
 	
+	// How many project files the answer for a project the workspace does not hold names.
+	const int MaxProjectsNamed = 8;
+
 	private static PathErrorResult ProjectChoiceError(ProjectNotInWorkspaceException ex)
-		=> new(ex.Message, ProvidedPath: ex.RequestedPath, FoundProjects: ex.ProjectFiles)
+	{
+		// A solution's projects are what to choose from, so all of them. For a path that is none
+		// of them the list is a help against a typo (#693: 36 projects in each of seven calls):
+		// the ones whose path has most in common with the one given, and the count of the rest.
+		static int Shared(string a, string b)
+		{
+			var at = 0;
+			
+			while(at < a.Length && at < b.Length && char.ToUpperInvariant(a[at]) == char.ToUpperInvariant(b[at]))
+				at++;
+			
+			return at;
+		}
+		
+		string[] named = ex.IsSolution || ex.ProjectFiles.Length <= MaxProjectsNamed
+			? ex.ProjectFiles
+			: [..ex.ProjectFiles.OrderByDescending(file => Shared(file, ex.RequestedPath)).Take(MaxProjectsNamed)];
+		
+		return new(ex.Message, ProvidedPath: ex.RequestedPath, FoundProjects: named)
 		{
 			Error = ex.IsSolution ? "solution_needs_project" : "project_not_in_workspace",
 			Hint  = ex.IsSolution
 				? "Pass the .csproj of the project to work on, from found_projects — or omit projectPath where the tool allows it, to use the project that contains filePath."
 				: "Pass a .csproj from found_projects. Check the path for a typo, and that the project is part of the solution."
+					+ (named.Length < ex.ProjectFiles.Length ? $" found_projects has the {named.Length} of {ex.ProjectFiles.Length} whose path is nearest to the one given." : "")
 		};
+	}
 	
 	private static PathErrorResult AmbiguousFileError(AmbiguousFileException ex)
 		=> new(ex.Message, FileName: ex.FileName, FoundIn: ex.CsprojPaths)

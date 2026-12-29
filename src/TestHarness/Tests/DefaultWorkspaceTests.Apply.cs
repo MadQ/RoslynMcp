@@ -20,6 +20,20 @@ static partial class DefaultWorkspaceTests
 		var caseLinked       = f.CaseLinked;
 		var libProject       = f.LibProject;
 		
+		// A project file that is another project than the one the solution above it lists (#386,
+		// #390), and so a workspace of its own (#693): it answers, and a search through it says
+		// that the solution does not hold it, which an answer given as the listed project would
+		// not say.
+		async Task<(bool, string)> AnswersAsItsOwn(string project, string symbol)
+		{
+			var (ok, body)     = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = symbol, projectPath = project });
+			var (refsOk, refs) = await Call(rootedCtx, "roslyn_find_references", new { symbolName = symbol, projectPath = project });
+			
+			return Verdict(ok && body?["error"]?.GetValue<string>() != "project_not_in_workspace"
+				&& refsOk && (refs?["_caution"]?.GetValue<string>() ?? "").Contains("is no project of"),
+				$"expected an answer from the project's own workspace and a caution saying so; got {body?.ToJsonString() ?? "null"} / {refs?.ToJsonString() ?? "null"}");
+		}
+		
 		return new List<TestCase> {
 			
 			// #384: a rename previewed in Lib.csproj and applied through the solution. The solution used to
@@ -140,8 +154,9 @@ static partial class DefaultWorkspaceTests
 				
 				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Twin/Lib.csproj") });
 				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace",
-					$"expected project_not_in_workspace, got {data?.ToJsonString() ?? "null"}");
+				// A workspace of its own since #693, in which Greet is not declared.
+				return Verdict(ok && data?["error"] is not null && data?["file"] is null,
+					$"expected no Greet through Twin/Lib.csproj, got {data?.ToJsonString() ?? "null"}");
 			}),
 			
 			// #384 review, round 4: a link to a listed project's file in another directory is the same file,
@@ -155,8 +170,9 @@ static partial class DefaultWorkspaceTests
 				
 				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Alias/Lib.csproj") });
 				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace",
-					$"expected project_not_in_workspace, got {data?.ToJsonString() ?? "null"}");
+				// A workspace of its own since #693, with Alias/'s sources, in which Greet is not declared.
+				return Verdict(ok && data?["error"] is not null && data?["file"] is null,
+					$"expected no Greet through Alias/Lib.csproj, got {data?.ToJsonString() ?? "null"}");
 			}),
 			
 			// #384 review, round 4: being a project of its own, the link is what dotnet is given — restore
@@ -244,17 +260,16 @@ static partial class DefaultWorkspaceTests
 			
 			// #386: a link beside a project's file under another name is the same file evaluated from the
 			// same directory, but MSBuild names the project after the link — Alias, with its own assembly
-			// and obj/ files — so it is not that project. Pick is Same's and must not be found through it.
+			// and obj/ files — so it is not that project. It is a project of its own, and since #693 a
+			// workspace of its own: what it answers is Alias's, which the caution of a search shows by
+			// naming the link as the project that Same.slnx does not hold.
 			new("DefaultWorkspace: a link beside a listed project's .csproj under another name is not that project", async () => {
 				
 				if(!sameDirLinked)
 					
 					return Skip.SetupUnavailable("cannot create symbolic links here");
 				
-				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Early", projectPath = fx.PathOf("Same/Alias.csproj") });
-				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace",
-					$"expected project_not_in_workspace, got {data?.ToJsonString() ?? "null"}");
+				return await AnswersAsItsOwn(fx.PathOf("Same/Alias.csproj"), "Early");
 			}),
 			
 			// #386: the same through a solution that lists the link. A Same token applied through it is
@@ -332,10 +347,7 @@ static partial class DefaultWorkspaceTests
 					
 					return Skip.SetupUnavailable("cannot create symbolic links here");
 				
-				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Pour", projectPath = fx.PathOf("Uni/Café.csproj") });
-				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace",
-					$"expected project_not_in_workspace, got {data?.ToJsonString() ?? "null"}");
+				return await AnswersAsItsOwn(fx.PathOf("Uni/Café.csproj"), "Pour");
 			}),
 			
 			// #390 review: where names are case-sensitive, Same/same.csproj — a link to Same.csproj beside
@@ -351,10 +363,7 @@ static partial class DefaultWorkspaceTests
 					
 					return Skip.SetupUnavailable("cannot create symbolic links here");
 				
-				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Early", projectPath = caseDir.PathOf("Same/same.csproj") });
-				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace",
-					$"expected project_not_in_workspace, got {data?.ToJsonString() ?? "null"}");
+				return await AnswersAsItsOwn(caseDir.PathOf("Same/same.csproj"), "Early");
 			}),
 			
 			// #390 review: CaseProj/Upper/Proj.csproj and CaseProj/upper/Proj.csproj are two projects, in two

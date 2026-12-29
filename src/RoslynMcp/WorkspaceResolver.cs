@@ -239,6 +239,11 @@ internal sealed class WorkspaceResolver
 		=> manager.ProjectsListedBy(solutionPath)
 	;
 	
+	/// <summary>The solution above a project file that does not hold it, so that the project is a workspace of its own (#693); else null.</summary>
+	public string? SolutionAboveWithout(string projectFile)
+		=> manager.SolutionAboveWithout(projectFile)
+	;
+	
 	/// <summary>Whether the loaded workspace of a solution holds a project file.</summary>
 	public bool Holds(string solutionPath, string projectFile)
 		=> manager.Holds(solutionPath, projectFile)

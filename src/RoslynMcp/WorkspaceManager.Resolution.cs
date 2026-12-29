@@ -655,6 +655,59 @@ internal sealed partial class WorkspaceManager
 			return cache.TryGetValue(Path.GetFullPath(solutionPath), out var entry) && entry.Instance.HoldsProject(projectFile);
 	}
 	
+	/// <summary>
+	///     The solution above a project file that does not hold it, or null: for a project with no
+	///     solution above it, and for one the solution holds. Such a project is a workspace of its
+	///     own (#693), and an answer that is only as wide as its workspace says so.
+	/// </summary>
+	public string? SolutionAboveWithout(string projectFile)
+	{
+		if(Path.GetDirectoryName(projectFile) is not { } directory || FindSolutionFileUpwards(directory) is not { } above)
+			
+			return null;
+		
+		var solution = Path.GetFullPath(above);
+		
+		return SolutionHolds(solution, projectFile) ? null : solution;
+	}
+	
+	/// <summary>
+	///     Whether a project file belongs to the solution above it (#693). The solution file is asked
+	///     first and nothing is loaded for the answer: a project it lists is the solution's, by its
+	///     path or as another name of a listed project's own file (<see cref="FileIdentity"/>),
+	///     also while the loaded workspace does not hold it yet (a project just added, with the
+	///     reload still to come). One it does not list is the solution's only where the loaded
+	///     workspace holds it: a project that a listed one references. A solution that is not
+	///     loaded is not loaded to find that out, so such a project is a workspace of its own until
+	///     the solution is loaded, which then takes it over (<see cref="Publish"/>).
+	///     Never called under <see cref="cacheLock"/>: it reads files.
+	/// </summary>
+	bool SolutionHolds(string solutionKey, string projectFile)
+	{
+		// Read anew each time, and not from the set's kept lists: the answer decides where a
+		// project is loaded, and a project added to the solution a moment ago must count.
+		var listed = MSBuildBootstrap.ReadSolutionProjects(solutionKey);
+		
+		if(listed.Contains(projectFile, SecurityBoundary.PathComparer))
+			
+			return true;
+		
+		if(FileIdentity.OfProject(projectFile) is { } identity)
+			foreach(var one in listed)
+				if(SecurityBoundary.PathComparer.Equals(FileIdentity.EntryName(one), identity.Name)
+					&& FileIdentity.OfProject(one) is { } other
+					&& other.Matches(identity))
+					
+					return true;
+		
+		WorkspaceInstance? loaded;
+		
+		lock(cacheLock)
+			loaded = cache.TryGetValue(solutionKey, out var entry) ? entry.Instance : null;
+		
+		return loaded?.FindCsprojForPath(projectFile) is not null;
+	}
+	
 	volatile Members? members;
 	
 	/// <summary>The solutions of the session's solution set whose workspace is loaded now.</summary>
