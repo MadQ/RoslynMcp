@@ -15,7 +15,8 @@ using System.Text.RegularExpressions;
 ///     <para>
 ///         Fixture P is a plain project, restored by the first build test. Fixture T turns warnings
 ///         into errors. Fixture B has a file with an error that stays, for the compile check's count.
-///         Fixture S is a solution with one project, for a call that names a file.
+///         Fixture S is a solution with one project, for a call that names a file. Fixture R has a
+///         file that takes long to parse, for a change that is made while a call compiles.
 ///     </para>
 /// </summary>
 static class CatchUpTests
@@ -43,6 +44,13 @@ static class CatchUpTests
 		s.Write("CatchUpS.slnx", "<Solution>\n  <Project Path=\"App/App.csproj\" />\n</Solution>\n");
 		s.Write("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n");
 		s.Write("App/Old.cs", "class Old { }\n");
+		
+		// One method of forty thousand statements: some hundred milliseconds to parse, and an answer about
+		// its type is still short.
+		var r = TestFixtures.NewMsBuildProject("CatchUpR");
+		
+		r.Write("Large.cs", $"// mark 0\nclass Large {{ int Go() {{ var x = 0;\n{string.Concat(Enumerable.Repeat("x += 1;\n", 40_000))}return x; }} }}\n");
+		r.Write("Small.cs", "// end\n");
 		
 		Task<JsonNode?> Call(string tool, object args) => ctx.CallToolJsonAsync(tool, args);
 		
@@ -136,6 +144,52 @@ static class CatchUpTests
 					: (false, $"FAIL  (not built: {Show(built)})");
 			}),
 			
+			// A compilation is made outside the workspace's lock and kept for the calls after it (#685).
+			// One begun before a change and finished after it was kept too, and every later call was
+			// answered without the change until the next one came. Each round makes that overlap likely:
+			// an edit of the large file, so that the next call has to parse it; that call; and, sent
+			// while it runs, an edit that declares a new type. Asked for after both have answered, the
+			// type must be known. The pause before the second edit differs from round to round, since
+			// how long the parse takes is the machine's to say.
+			new("stale compilation: a type declared while another call compiles is known to the call after both", async () =>
+			{
+				const int Rounds = 16;
+				
+				Task Send(string tool, object args) => ctx.SendAsync(new { jsonrpc = "2.0", id = ctx.NextId(), method = "tools/call", @params = new { name = tool, arguments = args } });
+				
+				var unknown = new List<int>();
+				
+				for(var i = 0; i < Rounds; i++) {
+					
+					var edited = await Call("roslyn_replace_in_file", new { projectPath = r.Csproj, filePath = "Large.cs", pattern = $"// mark {i}\n", replacement = $"// mark {i + 1}\n" });
+					
+					if(edited?["applied"]?.GetValue<bool>() != true)
+						
+						return (false, $"FAIL  (the large file was not edited: {Show(edited)})");
+					
+					await Send("roslyn_get_type_members", new { projectPath = r.Csproj, typeName = "Large" });
+					await Task.Delay(i % 8 * 15);
+					await Send("roslyn_replace_in_file", new { projectPath = r.Csproj, filePath = "Small.cs", pattern = "// end", replacement = $"class Late{i} {{ int Value; }}\n// end" });
+					
+					if(await ctx.ReceiveAsync() is null || await ctx.ReceiveAsync() is null)
+						
+						return (false, "FAIL  (no answer to the two overlapping calls)");
+					
+					if(!File.ReadAllText(r.PathOf("Small.cs")).Contains($"class Late{i} "))
+						
+						return (false, $"FAIL  (the edit that declares Late{i} was not made)");
+					
+					var members = await Call("roslyn_get_type_members", new { projectPath = r.Csproj, typeName = $"Late{i}" });
+					
+					if(members?["members"] is null)
+						unknown.Add(i);
+				}
+				
+				return unknown.Count == 0
+					? (true, $"PASS  (known in all {Rounds} rounds)")
+					: (false, $"FAIL  (not known in {unknown.Count} of {Rounds} rounds: {string.Join(", ", unknown)})");
+			}),
+			
 			// No analyzer runs without includeAnalyzers, and a project that makes warnings errors fails
 			// its build on analyzer findings the answer does not hold. The clean answer must say so;
 			// with the analyzers run there is nothing to say, and neither for a project that does not
@@ -222,6 +276,7 @@ static class CatchUpTests
 			t.Dispose();
 			b.Dispose();
 			s.Dispose();
+			r.Dispose();
 			
 			return Task.CompletedTask;
 		});

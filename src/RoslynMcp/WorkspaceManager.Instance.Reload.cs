@@ -455,6 +455,9 @@ internal sealed partial class WorkspaceManager
 			// Only cache if the workspace generation hasn't changed — a concurrent reload
 			// clears compilationCache and bumps reloadVersion; storing here would reinsert
 			// a stale entry that callers would pick up before the next reload.
+			// And only the current solution's: a change applied to the live solution clears the
+			// cache without a new generation, and a compilation from before it, stored after it,
+			// would answer every call until the next change (#685).
 			@lock.EnterWriteLock()
 			;
 			
@@ -464,7 +467,7 @@ internal sealed partial class WorkspaceManager
 					
 					return concurrent;
 				
-				if(reloadVersion == capturedGen)
+				if(reloadVersion == capturedGen && ReferenceEquals(workspace.CurrentSolution, solution))
 					compilationCache[projectId] = compilation;
 				
 				return compilation;
