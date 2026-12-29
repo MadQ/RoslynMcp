@@ -95,6 +95,30 @@ static class ProjectEvaluationTests
 		
 		indexed.Write("Probe.cs", "class Probe { }\n");
 		
+		// A version MSBuild rejects, built from a variable of the server that is no path (#681):
+		// the load fails on the project, and MSBuild's message quotes the version it could not use.
+		var rejected = TestFixtures.NewMsBuildProject("EvaluatedRejected", extraProjectXml: $"""
+			<PropertyGroup><Version>1.0-$({TestFixtures.ProbeVariable})</Version></PropertyGroup>
+			""");
+		
+		rejected.Write("Probe.cs", "class Probe { }\n");
+		
+		// The same failure without a variable at first: the test that uses it puts the variable in
+		// after the warnings were first handed out.
+		var late = TestFixtures.NewMsBuildProject("EvaluatedLate", extraProjectXml: """
+			<PropertyGroup><Version>1.0-not a version</Version></PropertyGroup>
+			""");
+		
+		late.Write("Probe.cs", "class Probe { }\n");
+		
+		// A condition MSBuild cannot compare, read from the same variable: its error quotes the
+		// condition as evaluated, and the variable is read nowhere but in the condition.
+		var compared = TestFixtures.NewMsBuildProject("EvaluatedCompared", extraProjectXml: $"""
+			<PropertyGroup Condition="$({TestFixtures.ProbeVariable}) &gt; 1"><Never538>x</Never538></PropertyGroup>
+			""");
+		
+		compared.Write("Probe.cs", "class Probe { }\n");
+		
 		var adhoc = TestFixtures.NewAdhocDir("EvaluatedAdhoc");
 		
 		File.WriteAllText(Path.Combine(adhoc.Dir, "Loose.cs"), "class Loose { }\n");
@@ -362,6 +386,71 @@ static class ProjectEvaluationTests
 					&& Property(info, "First538")?["withheld"] is not null, info);
 			}),
 			
+			// load_warnings is MSBuild's own text for a project it failed on, and it quotes what it
+			// could not use: here a version that holds a variable of the server. The warning must
+			// still be there, since it says why the project is unhealthy, with the variable's value
+			// taken out; and the value must be nowhere else in the answer either (the version is
+			// withheld by the rule for values). A test that found no warning would prove nothing, so
+			// the marker in a warning is asked for, not only the value's absence.
+			new("project evaluation: a load warning does not quote an environment variable the project reads", async () =>
+			{
+				var info     = await Info(new { projectPath = rejected.Csproj });
+				var warnings = (info?["load_warnings"] as JsonArray ?? []).Select(warning => warning?.GetValue<string>() ?? "").ToArray();
+				
+				return Verdict(warnings.Any(warning => warning.Contains("environment variable of the server, withheld", StringComparison.Ordinal))
+					&& info?.ToJsonString().Contains(TestFixtures.ProbeValue, StringComparison.Ordinal) == false, info);
+			}),
+			
+			// The values taken out are those the project files read when the warnings are handed
+			// out, not when they first were: here the first answer has a warning with no variable
+			// in it, and the project file is then edited to read one. The reload that follows fails
+			// the same way, whether its workspace is kept or not, and its warning must come without
+			// the value. Asked until the new warning is there, since the edit reaches the workspace
+			// through the watcher; the value must be in none of the answers on the way.
+			new("project evaluation: a variable read after the first load warning is taken out of the next", async () =>
+			{
+				var first = await Info(new { projectPath = late.Csproj });
+				
+				if(first?["load_warnings"] is not JsonArray { Count: > 0 })
+					
+					return Verdict(false, first);
+				
+				File.WriteAllText(late.Csproj!, File.ReadAllText(late.Csproj!).Replace("1.0-not a version", $"1.0-$({TestFixtures.ProbeVariable})", StringComparison.Ordinal));
+				
+				JsonNode? info = null;
+				
+				for(var attempt = 0; attempt < 60; attempt++) {
+					
+					await Task.Delay(500);
+					
+					info = await Info(new { projectPath = late.Csproj });
+					
+					var json = info?.ToJsonString() ?? "";
+					
+					if(json.Contains(TestFixtures.ProbeValue, StringComparison.Ordinal))
+						
+						return Verdict(false, info);
+					
+					if(json.Contains("environment variable of the server, withheld", StringComparison.Ordinal) && !json.Contains("not a version", StringComparison.Ordinal))
+						
+						return Verdict(true, info);
+				}
+				
+				return Verdict(false, info);
+			}),
+			
+			// A condition is no value, and the rule for items and properties leaves it out; but a
+			// condition MSBuild cannot compare is quoted in its error as it evaluated, with the
+			// variable's value in it. For a message, a variable read in a condition counts as read.
+			new("project evaluation: a load warning does not quote a variable read in a condition", async () =>
+			{
+				var info = await Info(new { projectPath = compared.Csproj });
+				var json = info?.ToJsonString() ?? "";
+				
+				return Verdict(json.Contains("environment variable of the server, withheld", StringComparison.Ordinal)
+					&& !json.Contains(TestFixtures.ProbeValue, StringComparison.Ordinal), info);
+			}),
+			
 			// A kind can have thousands of items (Compile): the first hundred are listed, the total
 			// counts all, and the answer says how to narrow.
 			new("project evaluation: the items of a kind are capped, with the total", async () =>
@@ -450,6 +539,9 @@ static class ProjectEvaluationTests
 			central.Dispose();
 			computed.Dispose();
 			indexed.Dispose();
+			rejected.Dispose();
+			late.Dispose();
+			compared.Dispose();
 			adhoc.Dispose();
 			
 			return Task.CompletedTask;

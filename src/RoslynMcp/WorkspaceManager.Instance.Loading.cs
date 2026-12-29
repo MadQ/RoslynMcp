@@ -560,6 +560,7 @@ internal sealed partial class WorkspaceManager
 		/// </summary>
 		void RecordUnhealthyLoad(string message)
 		{
+			ownWarnings.TryAdd(message, 0);
 			loadWarnings.Enqueue(message);
 			lastUnhealthyLoad = $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z] {message}";
 		}

@@ -73,6 +73,16 @@ static class TestFixtures
 	public static string TempRoot { get; } = Path.Combine(Path.GetTempPath(), "RoslynMcp.TestHarness");
 	
 	/// <summary>
+	///     An environment variable every server of the run has (set on the harness process), and its
+	///     value: no path, on no machine by itself, and with a space, so that a version built from
+	///     it is one MSBuild rejects and quotes (#681).
+	/// </summary>
+	public const string ProbeVariable = "ROSLYNMCP_HARNESS_PROBE";
+	
+	/// <summary>The value of <see cref="ProbeVariable"/>.</summary>
+	public const string ProbeValue = "harness probe 681";
+	
+	/// <summary>
 	///     A .csproj path that never exists — a deterministic workspace-resolution failure for tests that
 	///     assert a tool returns a structured error rather than crashing. An empty projectPath no longer
 	///     serves: it now resolves to the server's default workspace (#295).

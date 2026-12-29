@@ -376,7 +376,8 @@ internal sealed class ProjectInfoTool : RoslynMcpTool
 		if(evaluated.Values is not { } values)
 			
 			return scope.Outcome($"{project.Name}; not evaluated", described with {
-				EvaluationUnavailable = evaluated.Failure,
+				// MSBuild's own words for why, which quote what it could not use (#681).
+				EvaluationUnavailable = evaluated.Failure is { } failure ? ProjectEvaluation.ReadInText([projectFile], boundary, CallersOwn).Redact(failure) : null,
 				Caution               = described.Version is not null
 					? "version is read from the .csproj XML as written: conditions, Directory.Build.props and the SDK are not taken into account."
 					: "version is absent because the project could not be evaluated and its project file writes none; it may be set in Directory.Build.props."

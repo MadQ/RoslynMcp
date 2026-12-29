@@ -74,8 +74,96 @@ internal sealed partial class WorkspaceManager
 		// contended design-time build). Repopulated on every full load/reload.
 		private readonly ConcurrentQueue<string> loadWarnings = new();
 		
-		/// <summary>Snapshot of load-health warnings, for surfacing in info tools.</summary>
-		public string[] LoadWarnings => [..loadWarnings];
+		/// <summary>Snapshot of load-health warnings, for surfacing in info tools: as <see cref="Told"/> gives them.</summary>
+		public string[] LoadWarnings => Told([..loadWarnings]);
+		
+		// The warnings as last handed out, for the workspace and the warnings they were made from:
+		// a reload brings new ones before it is known whether its workspace is kept.
+		sealed record HeldInText(Workspace For, string[] Raw, string[] Told);
+		
+		private volatile HeldInText? heldInText;
+		
+		/// <summary>
+		///     <paramref name="warnings"/> as an answer may say them (#681): MSBuild's message for a
+		///     project it failed on quotes the value it could not use, and that value can be an
+		///     environment variable of the server which the project file reads. The values of such
+		///     variables are taken out (<see cref="Tools.ProjectEvaluation.ReadInText"/>). Only what
+		///     is handed out: <see cref="loadWarnings"/> itself keeps MSBuild's text, which the health
+		///     check reads project paths from, and the log's own lines are the user's. The server's
+		///     own sentences (<see cref="RecordUnhealthyLoad"/>) are given as they are: they name
+		///     projects, and quote nothing.
+		///     <para>
+		///         The warnings are those of the last load, which may be a reload that was discarded,
+		///         while the workspace is still the one before it: so the files read are those of the
+		///         live solution's projects and of every project file a warning names, and what is kept
+		///         is kept for these warnings and this workspace, not for the workspace alone.
+		///     </para>
+		/// </summary>
+		string[] Told(string[] warnings)
+		{
+			if(warnings.Length == 0 || !isMSBuild)
+				
+				return warnings;
+			
+			Workspace live;
+			
+			@lock.EnterReadLock();
+			
+			try {
+				live = workspace;
+			}
+			finally {
+				@lock.ExitReadLock();
+			}
+			
+			if(heldInText is { } kept && ReferenceEquals(kept.For, live) && kept.Raw.AsSpan().SequenceEqual(warnings))
+				
+				return kept.Told;
+			
+			bool SetBySession(string name) => Settings.Properties.Any(set => set.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
+			
+			Tools.ProjectEvaluation.EnvironmentValues values;
+			
+			try {
+				var projectFiles = new HashSet<string>(live.CurrentSolution.Projects.Select(project => project.FilePath).OfType<string>(), SecurityBoundary.PathComparer);
+				var unread       = false;
+				
+				foreach(var warning in warnings)
+					if(!ownWarnings.ContainsKey(warning))
+						foreach(System.Text.RegularExpressions.Match named in projectFileInText.Matches(warning)) {
+							
+							// A project file the boundary refuses cannot be asked what it reads.
+							if(!Boundary.IsPathAllowed(named.Value))
+								unread = true;
+							
+							else if(File.Exists(named.Value))
+								projectFiles.Add(Path.GetFullPath(named.Value));
+						}
+				
+				values = Tools.ProjectEvaluation.ReadInText(projectFiles, Boundary, SetBySession, everyVariable: unread);
+			}
+			catch(Exception ex) when(ex is not OperationCanceledException) {
+				
+				// The files could not be asked: every variable that is no path counts as read.
+				logger.LogInfo("Workspace", $"WARN: the project files could not be read for the load warnings ({ex.GetType().Name}: {ex.Message}); every environment value is taken out of them");
+				
+				values = Tools.ProjectEvaluation.ReferencedEnvironment([], SetBySession, everyVariable: true, notPaths: true);
+			}
+			
+			string[] told = [..warnings.Select(warning => ownWarnings.ContainsKey(warning) ? warning : values.Redact(warning))];
+			
+			heldInText = new(live, warnings, told);
+			
+			return told;
+		}
+
+		// A rooted path to a project file in a message, up to its extension: MSBuild names the
+		// file it failed on in quotes that differ by language. What is found is asked of the file
+		// system, so a match that began too early in the sentence is no file and is passed over.
+		static readonly System.Text.RegularExpressions.Regex projectFileInText = new(@"(?:[A-Za-z]:[\\/]|\\\\|/)[^'""\r\n<>|*?]*?\.[A-Za-z]{2}proj\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+		// The server's own sentences among the warnings, by their text: few, and the same at every load.
+		readonly ConcurrentDictionary<string, byte> ownWarnings = new(StringComparer.Ordinal);
 
 		// Most recent unhealthy load, retained across the healing reload that clears loadWarnings.
 		// volatile: written by the reload thread, read by tool threads without the lock.
@@ -203,7 +291,7 @@ internal sealed partial class WorkspaceManager
 					[..loadWarnings],
 					lastUnhealthyLoad,
 					ReloadPending
-				) { Watching = watchSet?.Status, ProjectsWithMissingReferences = isMSBuild ? shortOfReferences : [] };
+				) { Tell = Told, Watching = watchSet?.Status, ProjectsWithMissingReferences = isMSBuild ? shortOfReferences : [] };
 			}
 		}
 		
