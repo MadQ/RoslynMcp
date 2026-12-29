@@ -21,7 +21,7 @@ namespace RoslynMcp.Tools;
 ///         never sees it.
 ///     </para>
 /// </summary>
-internal sealed class CompileCheck
+internal sealed partial class CompileCheck
 {
 	/// <summary>
 	///     One file as the change leaves it: every path it is known under, and its new text. A file
@@ -86,17 +86,23 @@ internal sealed class CompileCheck
 	///     found is not "it compiles". <see cref="Uncompared"/> says of the project the limit ended in,
 	///     once its errors were in hand and before they were compared with the ones it had, how
 	///     many it has; <see cref="FromLoad"/> is the number of added errors set aside as the load's.
+	///     <see cref="Usings"/> are the using directives the added errors come down to, where one does.
 	/// </summary>
-	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, string[] Left, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles);
+	internal sealed record Verdict(DiagnosticPlace[] Added, int Projects, string[] Left, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles, MissingUsing[] Usings);
+	
+	/// <summary>A name that was not found in a file, and the namespace of the one type it can be (#688).</summary>
+	internal readonly record struct MissingUsing(string Name, string Namespace, string File);
 	
 	readonly Solution    before;
 	readonly Solution    after;
+	readonly ProjectId[] changed;
 	readonly ProjectId[] affected;
 	
-	CompileCheck(Solution before, Solution after, ProjectId[] affected, int[] untracked)
+	CompileCheck(Solution before, Solution after, ProjectId[] changed, ProjectId[] affected, int[] untracked)
 	{
 		this.before    = before;
 		this.after     = after;
+		this.changed   = changed;
 		this.affected  = affected;
 		this.Untracked = untracked;
 	}
@@ -106,6 +112,9 @@ internal sealed class CompileCheck
 	
 	/// <summary>Whether any change is to a source document: without one there is nothing to compile.</summary>
 	public bool HasWork => affected.Length > 0;
+	
+	/// <summary>The projects whose own files the changes are in, as the changes leave them: not the ones built on them.</summary>
+	public IEnumerable<Project> ChangedProjects => changed.Select(after.GetProject).OfType<Project>();
 	
 	/// <summary>The project files of what <see cref="RunAsync"/> compiles, each once: the question to put to the workspace's health.</summary>
 	public IEnumerable<string> ProjectFiles => affected
@@ -169,7 +178,7 @@ internal sealed class CompileCheck
 		foreach(var id in changed)
 			affected.UnionWith(graph.GetProjectsThatTransitivelyDependOnThisProject(id));
 		
-		return new(solution, fork, [..affected], [..untracked]);
+		return new(solution, fork, [..changed], [..affected], [..untracked]);
 	}
 	
 	/// <summary>
@@ -252,6 +261,7 @@ internal sealed class CompileCheck
 			timed.CancelAfter(limit);
 		
 		var added    = new List<DiagnosticPlace>();
+		var usings   = new List<MissingUsing>();
 		var compiled = new HashSet<string>(SecurityBoundary.PathComparer);
 		var reached  = new HashSet<ProjectId>();
 		var fromLoad = new HashSet<(string Code, string File, int Start)>();
@@ -349,6 +359,17 @@ internal sealed class CompileCheck
 				
 				reached.Add(id);
 				
+				// Under the call's token and not the limit's: the project is judged, and the limit
+				// falling here must not count it as left.
+				if(fresh.Count > 0 && after.GetProject(id) is { } erring && await erring.GetCompilationAsync(cancellationToken) is { } broken) {
+					
+					var missing = new MissingUsings(broken);
+					
+					foreach(var error in fresh)
+						if(missing.For(error, cancellationToken) is { } lacks)
+							usings.Add(new(lacks.Name, lacks.Namespace, nameOf(Key(error).File) ?? Key(error).File));
+				}
+				
 				// A project with several target frameworks is one project to whoever reads the count.
 				if(after.GetProject(id) is { } done)
 					compiled.Add(done.FilePath ?? done.Name);
@@ -385,6 +406,6 @@ internal sealed class CompileCheck
 				.Select(file => nameOf(file.Key) ?? file.Key)
 		];
 		
-		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Values.Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count, standing.Count, standingFiles);
+		return new(DiagnosticPlace.Sorted(added.Distinct()), compiled.Count, [..left.Values.Order(StringComparer.OrdinalIgnoreCase)], uncompared, fromLoad.Count, standing.Count, standingFiles, [..usings.Distinct()]);
 	}
 }

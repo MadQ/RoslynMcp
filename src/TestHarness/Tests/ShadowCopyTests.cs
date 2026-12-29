@@ -839,7 +839,7 @@ internal static class ShadowCopyTests
 	
 	// The analyzers project is built with the server (a project reference); the newest output wins
 	// when more than one configuration has been built.
-	static string? FindProviderAssembly(string repoRoot)
+	internal static string? FindProviderAssembly(string repoRoot)
 	{
 		var bin = Path.Combine(repoRoot, "src", "RoslynMcp.Analyzers", "bin");
 		
