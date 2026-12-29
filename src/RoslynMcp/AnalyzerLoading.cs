@@ -26,13 +26,16 @@ internal static class AnalyzerLoading
 	///     Every analyzer of the project's analyzer references, each reference loaded once per
 	///     (path, mtime, language).
 	/// </summary>
-	public static ImmutableArray<DiagnosticAnalyzer> GetShadowedAnalyzers(Project project)
+	public static ImmutableArray<DiagnosticAnalyzer> GetShadowedAnalyzers(Project project) => GetShadowedAnalyzers(project, _ => true);
+	
+	/// <summary>The analyzers of the project's analyzer references that <paramref name="wanted"/> takes; the others are not loaded.</summary>
+	public static ImmutableArray<DiagnosticAnalyzer> GetShadowedAnalyzers(Project project, Func<AnalyzerReference, bool> wanted)
 	{
 		RegisterDependencies(project);
 		
 		var locations = ShadowCopyAnalyzerLoader.Instance.DependencyLocationCount;
 		
-		return [..project.AnalyzerReferences.SelectMany(reference => GetShadowedAnalyzers(reference, project.Language, locations))];
+		return [..project.AnalyzerReferences.Where(wanted).SelectMany(reference => GetShadowedAnalyzers(reference, project.Language, locations))];
 	}
 	
 	/// <summary>

@@ -509,7 +509,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 					AddedErrorCount    = check.Added.Length,
 					AddedErrors        = DiagnosticPlace.Group(listed) is { Length: > 0 } grouped ? grouped : null,
 					AddedErrorsGeneral = DiagnosticPlace.General(listed),
-					Hint               = "Correct the edits, or add the edits that complete the change (the callers of a changed signature) to the batch. Without checkCompiles the batch is written as it is; a retry keeps the check.",
+					Hint               = UsingsHint(check.Usings) + "Correct the edits, or add the edits that complete the change (the callers of a changed signature) to the batch. Without checkCompiles the batch is written as it is; a retry keeps the check.",
 					Caution            = cautions.Count > 0 ? string.Join(" ", cautions) : null,
 				}));
 			}
@@ -543,7 +543,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 						? $"; {check.Standing} error(s) that were there before the batch remain"
 							+ (check.StandingFiles.Length > 0 ? $" (in {string.Join(", ", check.StandingFiles)})" : "")
 							+ ": roslyn_get_diagnostics lists them"
-						: "");
+						: "")
+					+ (check.AnalyzerNote is { } analyzers ? $". {analyzers}" : "");
 		}
 		
 		var caution = cautions.Count > 0 ? string.Join(" ", cautions) : null;
@@ -696,6 +697,24 @@ internal sealed class MultiEditTool : RoslynMcpTool
 	}
 	
 	const int MaxAddedErrors = 50;
+	
+	// The using directives the added errors come down to (#688), with the names each is for: the
+	// correction is then one more edit of the retry, and no search for a namespace.
+	static string UsingsHint(CompileCheck.MissingUsing[] usings)
+	{
+		const int most = 5;
+		
+		if(usings.Length == 0)
+			
+			return "";
+		
+		string[] lines = [..usings
+			.GroupBy(missing => (missing.Namespace, missing.File))
+			.Select(group => $"'using {group.Key.Namespace};' in {group.Key.File} (for {string.Join(", ", group.Select(missing => missing.Name).Distinct())})")];
+		
+		return $"Missing using directive(s), each for a name only one type has: {string.Join(", ", lines.Take(most))}{(lines.Length > most ? $" and {lines.Length - most} more" : "")}. "
+			+ "Add them with the retry, each as one more edit, or in the content of a file the batch writes whole. ";
+	}
 	
 	const int MaxCompileSeconds = 600;
 	
@@ -1060,7 +1079,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		}
 	}
 	
-	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, string[] Left, long ElapsedMs, int LimitSeconds, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles);
+	sealed record CompileOutcome(DiagnosticPlace[] Added, int Projects, string[] Left, long ElapsedMs, int LimitSeconds, string? Uncompared, int FromLoad, int Standing, string[] StandingFiles, CompileCheck.MissingUsing[] Usings, string? AnalyzerNote);
 	
 	// The batch's C# files, compiled as the batch leaves them (CompileCheck), one solution at a
 	// time: a batch may cross workspaces (#605), and each file's project is a path of its own
@@ -1124,6 +1143,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			var fromLoad = 0;
 			var standing = 0;
 			var standingFiles = new List<string>();
+			var usings   = new List<CompileCheck.MissingUsing>();
+			var changed  = new List<Project>();
 			
 			string? uncompared = null;
 			
@@ -1193,6 +1214,8 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				standing   += verdict.Standing;
 				
 				standingFiles.AddRange(verdict.StandingFiles);
+				usings.AddRange(verdict.Usings);
+				changed.AddRange(plan.ChangedProjects);
 				uncompared ??= verdict.Uncompared;
 			}
 			
@@ -1212,8 +1235,12 @@ internal sealed class MultiEditTool : RoslynMcpTool
 			if(left.Count > 0 && added.Count > 0)
 				cautions.Add($"The compile check stopped at its limit of {(int) limit.TotalSeconds} s with {left.Count} project(s) not compiled; the errors listed are those found until then.");
 			
+			// Asked only for a batch that passed (#688), and of the projects it changes: the note goes
+			// with "no new compile errors", which was read as "the build passes".
+			var analyzerNote = added.Count == 0 && left.Count == 0 && fromLoad == 0 ? await AnalyzerErrors.NoteAsync(changed, cancellationToken) : null;
+			
 			// A project two workspaces of the batch hold is named once.
-			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad, standing, [..standingFiles.Distinct(SecurityBoundary.PathComparer).Take(3)]);
+			return new([..added], projects, [..left.Distinct(StringComparer.OrdinalIgnoreCase)], clock.ElapsedMilliseconds, (int) limit.TotalSeconds, uncompared, fromLoad, standing, [..standingFiles.Distinct(SecurityBoundary.PathComparer).Take(3)], [..usings.Distinct()], analyzerNote);
 		}
 		finally {
 			

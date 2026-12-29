@@ -110,6 +110,24 @@ internal sealed record ReferenceOrigin(string Assembly, string AssemblyVersion, 
 		}
 	}
 
+	/// <summary>
+	///     Whether an analyzer at <paramref name="path"/> comes with the .NET SDK or the framework, and
+	///     so with every project: below the SDK's own <c>Sdks</c> directory, or in one of the
+	///     framework's packages.
+	/// </summary>
+	public static bool ComesWithSdk(string path)
+	{
+		var parts = path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+		
+		for(var index = 0; index < parts.Length - 2; index++)
+			if(IsVersion(parts[index + 1]) && IsFrameworkPackage(parts[index])
+				|| parts[index].Equals("Sdks", StringComparison.OrdinalIgnoreCase) && parts[index + 1].StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase))
+				
+				return true;
+		
+		return false;
+	}
+	
 	static bool IsVersion(string part) => part.Length > 0 && char.IsAsciiDigit(part[0]);
 	
 	static bool IsFrameworkPackage(string id)
