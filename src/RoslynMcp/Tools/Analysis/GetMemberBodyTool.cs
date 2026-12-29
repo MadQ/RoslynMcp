@@ -460,6 +460,10 @@ internal sealed class GetMemberBodyTool : RoslynMcpTool
 	/// <summary>The source of one symbol, for a call that names one and for each name of a list alike.</summary>
 	async Task<Body> BodyOfAsync(string symbolName, string? containingType, string? projectPath, LocalScan scan, CancellationToken ct)
 	{
+		// Before the scan for local functions too, which reads the name's parts as what is
+		// around the function: 'Alpha.Helper' in Alpha asked for two Alphas around it (#687).
+		(symbolName, containingType) = WithoutRepeatedType(symbolName, containingType);
+		
 		// Local functions are looked for in what the call named: one project only when it named one.
 		var wholeSolution = projectPath is null || !projectPath.AsSpan().Trim().EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
 		
