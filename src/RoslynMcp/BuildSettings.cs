@@ -95,7 +95,8 @@ internal sealed partial record BuildSettings(
 	
 	/// <summary>
 	///     The properties MSBuild sets for the projects of a solution it builds, for
-	///     <see cref="SolutionFile"/>: none without one, none of a name the session sets itself, and
+	///     <see cref="SolutionFile"/>: none without one, none of a name the session sets itself
+	///     (but for the directory of an <c>.sln</c>, which the load has from Roslyn), and
 	///     none whose value could not go on a command line as it is (<see cref="InvalidValue"/>),
 	///     which leaves a solution in such a directory as it was before.
 	/// </summary>
@@ -117,8 +118,20 @@ internal sealed partial record BuildSettings(
 			new("SolutionExt", Path.GetExtension(SolutionFile)),
 		];
 		
+		// All five or none: a project that asks whether it is built in a solution by one of them
+		// ('$(SolutionName)' != '') and then reads another must not find the first without the second.
+		if(all.Any(property => InvalidValue(property.Value) is not null))
+			
+			yield break;
+		
+		// A name the session sets is the session's. But for the directory of an .sln: Roslyn
+		// opens that file itself and sets the directory over whatever the workspace was created
+		// with, so the load has the solution's, and a command with the session's would evaluate
+		// the project as the load did not.
+		var roslynSetsDirectory = SolutionFile.EndsWith(".sln", StringComparison.OrdinalIgnoreCase);
+		
 		foreach(var property in all)
-			if(InvalidValue(property.Value) is null && !Properties.Any(set => set.Key.Equals(property.Key, StringComparison.OrdinalIgnoreCase)))
+			if((roslynSetsDirectory && property.Key == "SolutionDir") || !Properties.Any(set => set.Key.Equals(property.Key, StringComparison.OrdinalIgnoreCase)))
 				yield return property;
 	}
 	
@@ -276,14 +289,17 @@ internal sealed partial record BuildSettings(
 		if(configuration is not null)
 			yield return $"-p:Configuration={configuration}";
 		
+		KeyValuePair<string, string>[] told = target.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || target.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)
+			? []
+			: [..SolutionProperties()];
+		
+		// Not a name the solution's properties have: that is the directory of an .sln, which the
+		// load has from the solution whatever the session sets.
 		foreach(var (name, value) in Properties)
-			yield return $"-p:{name}={value}";
+			if(!told.Any(property => property.Key.Equals(name, StringComparison.OrdinalIgnoreCase)))
+				yield return $"-p:{name}={value}";
 		
-		if(target.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || target.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
-			
-			yield break;
-		
-		foreach(var (name, value) in SolutionProperties())
+		foreach(var (name, value) in told)
 			yield return $"-p:{name}={value}";
 	}
 	

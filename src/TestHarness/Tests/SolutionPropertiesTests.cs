@@ -57,6 +57,14 @@ static class SolutionPropertiesTests
 		fx.Write("Pinned/Tool/Tool.csproj", Project);
 		fx.Write("Pinned/Tool/Probe.cs", Probe);
 		
+		fx.Write("PinnedLegacy/.madq_roslynmcp.json", $"{{ \"properties\": {{ \"SolutionDir\": \"{elsewhere}\" }} }}\n");
+		fx.Write("PinnedLegacy/Four.sln",
+			"\nMicrosoft Visual Studio Solution File, Format Version 12.00\n" +
+			"Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Old\", \"Old\\Old.csproj\", \"{0B7C1D2E-3F40-4A5B-8C6D-7E8F9A0B1C2D}\"\nEndProject\n");
+		fx.Write("PinnedLegacy/Shared.props", Defining("FROM_SOLUTION"));
+		fx.Write("PinnedLegacy/Old/Old.csproj", Project);
+		fx.Write("PinnedLegacy/Old/Probe.cs", Probe);
+		
 		var one = Path.GetFullPath(fx.PathOf("Sol Dir/One.slnx"));
 		var app = fx.PathOf("Sol Dir/App/App.csproj");
 		
@@ -104,6 +112,14 @@ static class SolutionPropertiesTests
 				return Verdict(build?["succeeded"]?.GetValue<bool>() == true && build?["build_skipped"]?.GetValue<bool>() != true, build);
 			}),
 			
+			// The same command line through another command, which evaluates the project too.
+			new("solution properties: a clean of one project of a solution succeeds", async () => {
+				
+				var clean = await Call("roslyn_clean_solution", new { projectPath = app });
+				
+				return Verdict(clean?["success"]?.GetValue<bool>() == true, clean);
+			}),
+			
 			// All five, as MSBuild gives them: the directory with its separator, the file with
 			// and without its directory and extension.
 			new("solution properties: an evaluation of one project answers the five properties of its solution", async () => {
@@ -135,6 +151,20 @@ static class SolutionPropertiesTests
 				return Verdict(Lists(types, "WithSetDir") && !Lists(types, "WithSolutionDir"), types);
 			}),
 		};
+		
+		// The limit of the rule above: Roslyn opens an .sln itself and sets the directory over a
+		// property the workspace was created with, so the load has the solution's. What is pinned
+		// is that a command on the project then has it too: with the session's on its command line
+		// the project was evaluated as the load did not evaluate it.
+		tests.Add(new("solution properties: in an .sln the solution's directory stays, for the load and for a command alike", async () => {
+			
+			var four  = Path.GetFullPath(fx.PathOf("PinnedLegacy/Four.sln"));
+			var types = await Call("roslyn_list_types", new { projectPath = four });
+			var info  = await Call("roslyn_get_project_info", new { projectPath = fx.PathOf("PinnedLegacy/Old/Old.csproj"), properties = new[] { "SolutionDir" } });
+			
+			return Verdict(Lists(types, "WithSolutionDir") && !Lists(types, "WithSetDir")
+				&& string.Equals(Value(info, "SolutionDir"), Path.GetDirectoryName(four) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase), types, info);
+		}));
 		
 		return new TestGroup($"Solution Properties ({tests.Count} tests)", tests, Teardown: () => {
 			
