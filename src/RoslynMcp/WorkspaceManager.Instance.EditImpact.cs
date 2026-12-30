@@ -43,7 +43,7 @@ internal sealed partial class WorkspaceManager
 		///         back to the <see cref="WorkspaceInstance"/> that owns it.
 		///     </para>
 		/// </summary>
-		sealed class EditClassifier(string rootPath, IgnoreRules ignoreRules)
+		sealed class EditClassifier(string rootPath, IgnoreRules ignoreRules, string? solutionFile = null)
 		{
 			/// <summary>
 			///     Whether <paramref name="fullPath"/> lies under a directory not worth walking
@@ -166,6 +166,10 @@ internal sealed partial class WorkspaceManager
 			// Directory.Build.targets and Directory.Packages.props are covered by extension.
 			static readonly FrozenSet<string> EvaluationInputExtensions = new[] {
 				".csproj", ".props", ".targets", ".sln", ".slnx", ".slnf",
+				
+				// A shared project's item list, imported like a props file: the edit that adds a
+				// file to it is the reload for that file (#694).
+				".projitems",
 				".editorconfig", ".globalconfig", ".ruleset", ".resx",
 			}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 			
@@ -264,21 +268,22 @@ internal sealed partial class WorkspaceManager
 						// options. One that exists is a document, and found by the loop below.
 						|| IsAnalyzerConfig(fullPath) && outside.SourceDirectories.Any(source => SecurityBoundary.IsUnderDirectory(source, directory));
 				}
-				else if(InProjectNotLoaded(solution, fullPath)) {
+				else if((extension.Equals(".cs", StringComparison.OrdinalIgnoreCase) || extension.EndsWith("proj", StringComparison.OrdinalIgnoreCase)) && InProjectNotLoaded(solution, fullPath)) {
 					
 					// Inside the root, a file of a project the solution does not hold (#694): an
 					// editor extension beside the product, which is a workspace of its own (#693).
 					// Every save there was an unknown source or project file here, and a full reload
-					// of the solution at its next call. Two kinds of file are that project's alone:
-					// a source file, which counts only beside one a loaded project already compiles
-					// from that folder, and its project file. Everything else stays an input: a
+					// of the solution at its next call. Two kinds of file are that project's alone,
+					// and only they are asked about: a source file, which counts only at or below a
+					// folder a loaded project already compiles a file from (a project that takes in
+					// another's tree by a pattern), and its project file. Everything else stays an input: a
 					// props or targets file is imported by a path only MSBuild knows, and a config
 					// file applies to what lies below it, where a loaded project can be (a
 					// repository with a project file at its root beside the solution file).
 					var directory = Path.GetDirectoryName(fullPath) ?? "";
 					
 					compiles  = extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)
-						&& solution.Projects.Any(project => project.Documents.Any(document => PathEquals(Path.GetDirectoryName(document.FilePath), directory)));
+						&& solution.Projects.Any(project => project.Documents.Any(document => Path.GetDirectoryName(document.FilePath) is { Length: > 0 } source && SecurityBoundary.IsUnderDirectory(directory, source)));
 					evaluates = !extension.EndsWith("proj", StringComparison.OrdinalIgnoreCase);
 				}
 				
@@ -330,9 +335,6 @@ internal sealed partial class WorkspaceManager
 			
 			Loaded? lastLoaded;
 			
-			// Whether the solution holds a project file or a document of any kind under a
-			// directory. Asked only for a change inside a linked worktree, so the pass over the
-			// documents is not on the path of an ordinary edit.
 			/// <summary>
 			///     Whether a file inside the root belongs to a project this solution has not loaded
 			///     (#694): a directory from the file's up to the root holds a project file, and no
@@ -343,7 +345,10 @@ internal sealed partial class WorkspaceManager
 			///     Asked of the file system each time, since a project is made while a session runs;
 			///     it is reached only for a file that is no document, where the answer saves a reload.
 			///     False for a workspace without project files (an AdhocWorkspace), whose sources are
-			///     whatever lies below its root.
+			///     whatever lies below its root. A project the solution file lists is the
+			///     solution's whether it is loaded or not: one whose file was not there at the load
+			///     (a branch that lacks it) is skipped by it, and the file's arrival is the reload
+			///     that brings it in. The solution file is read only once a project file was found.
 			/// </summary>
 			bool InProjectNotLoaded(Solution solution, string fullPath)
 			{
@@ -373,7 +378,10 @@ internal sealed partial class WorkspaceManager
 						
 						if(Directory.EnumerateFiles(directory, "*.*proj").Any())
 							
-							return true;
+							// The solution file the workspace was loaded from, which the Solution
+							// does not name: its projects are opened one by one.
+							return solutionFile is null
+								|| !MSBuildBootstrap.ReadSolutionProjects(solutionFile).Any(listed => Path.GetDirectoryName(listed) is { Length: > 0 } of && SecurityBoundary.IsUnderDirectory(fullPath, of));
 					}
 					catch(Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 						
@@ -388,6 +396,9 @@ internal sealed partial class WorkspaceManager
 				return false;
 			}
 			
+			// Whether the solution holds a project file or a document of any kind under a
+			// directory. Asked only for a change inside a linked worktree, so the pass over the
+			// documents is not on the path of an ordinary edit.
 			bool LoadsFrom(Solution solution, string directory)
 			{
 				if(lastLoaded is { } last && ReferenceEquals(last.Solution, solution) && last.Directory == directory)
