@@ -96,7 +96,8 @@ internal static class DotnetRunner
 		string workingDirectory,
 		TimeSpan limit,
 		Action<string>? record = null,
-		CancellationToken ct = default)
+		CancellationToken ct = default,
+		IReadOnlyDictionary<string, string?>? environment = null)
 	{
 		record?.Invoke($"dotnet {string.Join(" ", args)}");
 		record?.Invoke($"cwd={workingDirectory}");
@@ -111,7 +112,7 @@ internal static class DotnetRunner
 		
 		try {
 			
-			var (combined, elapsed, exitCode) = await RunCoreAsync(args, workingDirectory, record, both.Token, previewOutput: true, partial: text => written = text, drain: LeftOpen);
+			var (combined, elapsed, exitCode) = await RunCoreAsync(args, workingDirectory, record, both.Token, previewOutput: true, partial: text => written = text, drain: LeftOpen, environment: environment);
 			
 			return (combined, elapsed, exitCode, false);
 		}
@@ -189,7 +190,8 @@ internal static class DotnetRunner
 		CancellationToken ct,
 		bool previewOutput,
 		Action<string>? partial = null,
-		TimeSpan? drain = null)
+		TimeSpan? drain = null,
+		IReadOnlyDictionary<string, string?>? environment = null)
 	{
 		var psi = new ProcessStartInfo("dotnet") {
 			
@@ -214,6 +216,15 @@ internal static class DotnetRunner
 		// a shared build server node may have stale state from the parent's dotnet run context.
 		psi.Environment["MSBUILDUSESERVER"] = "0"
 		;
+		
+		// The caller's own come last, so that they win; null takes an inherited one away.
+		foreach(var (name, value) in environment ?? new Dictionary<string, string?>()) {
+			
+			if(value is null)
+				psi.Environment.Remove(name);
+			else
+				psi.Environment[name] = value;
+		}
 		
 		// ArgumentList avoids shell quoting/injection issues with paths containing spaces or
 		// special characters — do not use the Arguments string property instead.

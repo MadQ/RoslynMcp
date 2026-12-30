@@ -25,6 +25,26 @@ static class EditingTests
 		var tempRangeFile    = fx.Write("ranges.txt",  "replace\nkeep\nreplace\n");
 		var tempVerbatimFile = fx.PathOf("verbatim.cs");
 		
+		// For patterns that are not found (#698); nothing writes it.
+		fx.Write("why.txt", "class Why\n{\n\tvoid M()\n\t{\n\t\tforeach(var a in b)\n\t\t\tyield return a;\n\t}\n}\n");
+		
+		// One pattern that is not in that file, alone and as an edit of a batch: both must answer
+		// the hint expected, or none where it is null, and neither may write.
+		Func<Task<(bool pass, string msg)>> NotFound(string pattern, string? hint)
+			=> async () => {
+				
+				var alone = await ctx.CallToolJsonAsync("roslyn_replace_in_file", new { filePath = "why.txt", pattern, replacement = "x", projectPath = fx.Csproj });
+				var batch = await ctx.CallToolJsonAsync("roslyn_multi_edit", new { edits = new object[] { new { op = "roslyn_replace_in_file", filePath = "why.txt", pattern, replacement = "x" } }, projectPath = fx.Csproj });
+				
+				var said   = alone?["hint"]?.GetValue<string>();
+				var inside = batch?["edits"]?[0]?["error"]?["hint"]?.GetValue<string>();
+				
+				return alone?["applied"]?.GetValue<bool>() == false && alone["message"]?.GetValue<string>() == "No matches found."
+					&& batch?["applied"]?.GetValue<bool>() == false
+					&& (hint is null ? said is null : said?.Contains(hint, StringComparison.Ordinal) == true) && inside == said
+					? (true, "PASS")
+					: (false, $"FAIL  ({alone?.ToJsonString()}; batch: {batch?.ToJsonString()})");
+			};
 		// Literal-escape fixture (#292): line 1 holds a backslash-n escape sequence as source text,
 		// and lines end in CRLF so a pattern with a real newline exercises the CRLF-agnostic path.
 		fx.Write("escapes.txt", "say(\"a\\nb\");\r\nnext\r\n");
@@ -1026,6 +1046,21 @@ static class EditingTests
 					"roslyn_replace_in_file",
 					new { filePath = "replace.cs", pattern = "x", replacement = "y", dryRun = true, projectPath = TestFixtures.MissingProjectPath },
 					data => data?["error"]?.GetValue<string>() is { Length: > 0 })),
+			
+			// #698: "No matches found." alone was answered to a two-line pattern with one tab too few.
+			// Its first line is a suffix of the file's and matches; the second is where they part.
+			new("roslyn_replace_in_file: a pattern with other whitespace is told the line and both indentations",
+				NotFound("\tforeach(var a in b)\n\t\tyield return a;", "on line 5 with other whitespace: before 'yield' on line 6 the file has 1 line break, 3 tabs, the pattern 1 line break, 2 tabs")),
+			
+			new("roslyn_replace_in_file: a pattern in another case is told the line",
+				NotFound("YIELD return a;", "on line 6 in another case; caseSensitive: false")),
+			
+			new("roslyn_replace_in_file: a pattern with one wrong line is told the nearest place and that line",
+				NotFound("\tvoid M()\n\t{\n\t\tforeach(var x in b)", "line 3, where 2 of the pattern's 3 lines match: its line 3, 'foreach(var x in b)', is 'foreach(var a in b)' in the file, on line 5")),
+			
+			// The braces are in the file, which says nothing about where the text was meant.
+			new("roslyn_replace_in_file: a pattern the file has nothing of gets no hint",
+				NotFound("void Nothing698()\n{", null)),
 			
 			new("roslyn_insert_lines: structured error (not crash) on resolution failure",
 				() => ctx.RunTestAsync(

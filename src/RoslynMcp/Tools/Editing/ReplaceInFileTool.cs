@@ -9,7 +9,7 @@ using ModelContextProtocol.Server;
 namespace RoslynMcp.Tools;
 
 [McpServerToolType]
-internal sealed class ReplaceInFileTool : RoslynMcpTool
+internal sealed partial class ReplaceInFileTool : RoslynMcpTool
 {
 	readonly BackupStore backups;
 	
@@ -141,7 +141,7 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 			tree       = CSharpSyntaxTree.ParseText(sourceText, ParseOptionsOf(projectPath, fullPath, physical), fullPath);
 		}
 		
-		var plan = Plan(filePath, originalContent, tree, sourceText, regex, matchMode, replacement, normalizeLineEndings, inMember, replaceAll, dryRun, modeCaution);
+		var plan = Plan(filePath, originalContent, tree, sourceText, pattern, regex, matchMode, replacement, normalizeLineEndings, inMember, replaceAll, dryRun, modeCaution);
 		
 		foreach(var note in plan.Notes)
 			scope.Record(note);
@@ -222,11 +222,11 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 	///     that text, with nothing read or written. The tool calls it for its one edit, and
 	///     <c>roslyn_multi_edit</c> for each such edit of a batch, against the file as it was.
 	///     <paramref name="tree"/> and <paramref name="sourceText"/> are those of a C# file and null
-	///     for any other.
+	///     for any other; <paramref name="given"/> is the pattern <paramref name="regex"/> was made from.
 	/// </summary>
 	internal static TextReplacePlan Plan(
 		string filePath, string content, SyntaxTree? tree, SourceText? sourceText,
-		Regex regex, MatchMode matchMode, string replacement, bool normalizeLineEndings,
+		string given, Regex regex, MatchMode matchMode, string replacement, bool normalizeLineEndings,
 		string? inMember, bool replaceAll, bool dryRun, string? modeCaution)
 	{
 		static TextReplacePlan Stopped(EditStopKind kind, string detail, ToolResult answer) => new() { Stop = new(kind, detail, answer) };
@@ -307,7 +307,11 @@ internal sealed class ReplaceInFileTool : RoslynMcpTool
 				? $"No matches in {inMember}; the pattern matches {inFile} time(s) elsewhere in the file."
 				: "No matches found.";
 			
-			return Stopped(EditStopKind.Failed, "No matches found.", new ReplaceInFileResult(false, 0, [], nothing) { Caution = modeCaution });
+			var why = matchMode is MatchMode.Literal && inFile == 0
+				? NotFound.Why(content, given, (regex.Options & RegexOptions.IgnoreCase) == 0)
+				: null;
+			
+			return Stopped(EditStopKind.Failed, "No matches found.", new ReplaceInFileResult(false, 0, [], nothing) { Caution = modeCaution, Hint = why });
 		}
 		
 		// A literal snippet is one place to the agent that wrote it. Where it is several, replacing

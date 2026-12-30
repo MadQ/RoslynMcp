@@ -81,9 +81,18 @@ internal sealed class RunTestsTool : RoslynMcpTool
 		)] string? filter = null,
 		[Description("When true, no build runs before the tests: the binaries of the last build are tested as they are. Default: false.")] bool noBuild = false,
 		[Description("The seconds the test run may take, 10 to 3600; the build before it is not counted. Past it the run is ended, tests in progress with it, and the answer has timed_out with the end of the output. Default: 300.")] int maxSeconds = 300,
-		[Description("A folder for the build's output, as roslyn_build_project takes it (e.g. '.artifacts/tests'): for when a running application holds the usual bin folder. The tests then run from there. With noBuild, the folder an earlier call built into.")] string? artifactsPath = null)
+		[Description("A folder for the build's output, as roslyn_build_project takes it (e.g. '.artifacts/tests'): for when a running application holds the usual bin folder. The tests then run from there. With noBuild, the folder an earlier call built into.")] string? artifactsPath = null,
+		[Description("Environment variables for the test run, e.g. { \"UPDATE_SNAPSHOTS\": \"1\" }: values are strings, and null removes a variable the tests would inherit. Not set for the build before the run. No place for a secret: a call that is refused is logged with its arguments.")] Dictionary<string, string?>? environment = null)
 	{
-		using var scope = BeginTool("roslyn_run_tests", filter, new { filter, noBuild, maxSeconds, artifactsPath });
+		using var scope = BeginTool("roslyn_run_tests", filter, new { filter, noBuild, maxSeconds, artifactsPath, environment = environment?.Keys });
+		
+		// What the system refuses in a variable's name or value would end the call unhandled.
+		if(environment?.FirstOrDefault(variable => variable.Key.Length == 0 || variable.Key.AsSpan().ContainsAny('=', '\0') || variable.Value?.Contains('\0') == true) is { Key: { } refused })
+			
+			return scope.Error(new ErrorResult($"environment: '{refused}' cannot be set. A variable's name is not empty and holds no '=', and neither name nor value holds a NUL character."));
+		
+		if(environment is { Count: > 0 })
+			scope.Record($"environment: {string.Join(", ", environment.Keys)}");
 		
 		if(!TryResolveProjectArg(projectPath, out projectPath, out var projectError))
 			
@@ -220,7 +229,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 				
 				(output, elapsed, exitCode, timedOut) = await DotnetRunner.RunOutsideGateAsync(
 					TestArgs(target, isSolution, onPlatform, report, filterOption, filter, into, artifacts, settings),
-					buildDirectory, TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 10, 3600)), scope.Record, cancellationToken);
+					buildDirectory, TimeSpan.FromSeconds(Math.Clamp(maxSeconds, 10, 3600)), scope.Record, cancellationToken, environment);
 				
 				// A test application that does not know an option runs no test and says which
 				// (exit code 5), at once. The options were chosen by what the workspace knows
