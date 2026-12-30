@@ -264,6 +264,23 @@ internal sealed partial class WorkspaceManager
 						// options. One that exists is a document, and found by the loop below.
 						|| IsAnalyzerConfig(fullPath) && outside.SourceDirectories.Any(source => SecurityBoundary.IsUnderDirectory(source, directory));
 				}
+				else if(InProjectNotLoaded(solution, fullPath)) {
+					
+					// Inside the root, a file of a project the solution does not hold (#694): an
+					// editor extension beside the product, which is a workspace of its own (#693).
+					// Every save there was an unknown source or project file here, and a full reload
+					// of the solution at its next call. Two kinds of file are that project's alone:
+					// a source file, which counts only beside one a loaded project already compiles
+					// from that folder, and its project file. Everything else stays an input: a
+					// props or targets file is imported by a path only MSBuild knows, and a config
+					// file applies to what lies below it, where a loaded project can be (a
+					// repository with a project file at its root beside the solution file).
+					var directory = Path.GetDirectoryName(fullPath) ?? "";
+					
+					compiles  = extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)
+						&& solution.Projects.Any(project => project.Documents.Any(document => PathEquals(Path.GetDirectoryName(document.FilePath), directory)));
+					evaluates = !extension.EndsWith("proj", StringComparison.OrdinalIgnoreCase);
+				}
 				
 				if(compiles && extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) {
 					
@@ -316,6 +333,61 @@ internal sealed partial class WorkspaceManager
 			// Whether the solution holds a project file or a document of any kind under a
 			// directory. Asked only for a change inside a linked worktree, so the pass over the
 			// documents is not on the path of an ordinary edit.
+			/// <summary>
+			///     Whether a file inside the root belongs to a project this solution has not loaded
+			///     (#694): a directory from the file's up to the root holds a project file, and no
+			///     loaded project's directory is at or above the file. The second half is what keeps
+			///     a project nested below a loaded one out of this: the loaded project's default
+			///     items take every source file below its directory, whatever project file is nearer.
+			///     A file with no project file above it is nobody's, and stays an input as it was.
+			///     Asked of the file system each time, since a project is made while a session runs;
+			///     it is reached only for a file that is no document, where the answer saves a reload.
+			///     False for a workspace without project files (an AdhocWorkspace), whose sources are
+			///     whatever lies below its root.
+			/// </summary>
+			bool InProjectNotLoaded(Solution solution, string fullPath)
+			{
+				var any = false;
+				
+				foreach(var project in solution.Projects) {
+					
+					if(Path.GetDirectoryName(project.FilePath) is not { Length: > 0 } loaded)
+						continue;
+					
+					if(SecurityBoundary.IsUnderDirectory(fullPath, loaded))
+						
+						return false;
+					
+					any = true;
+				}
+				
+				if(!any)
+					
+					return false;
+				
+				var root = Path.TrimEndingDirectorySeparator(rootPath);
+				
+				for(var directory = Path.GetDirectoryName(fullPath); directory is { Length: > 0 }; directory = Path.GetDirectoryName(directory)) {
+					
+					try {
+						
+						if(Directory.EnumerateFiles(directory, "*.*proj").Any())
+							
+							return true;
+					}
+					catch(Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+						
+						// A directory that is gone or closed says nothing: the file is an input, as before.
+						return false;
+					}
+					
+					if(SecurityBoundary.PathComparer.Equals(Path.TrimEndingDirectorySeparator(directory), root))
+						break;
+				}
+				
+				return false;
+			}
+			
 			bool LoadsFrom(Solution solution, string directory)
 			{
 				if(lastLoaded is { } last && ReferenceEquals(last.Solution, solution) && last.Directory == directory)
