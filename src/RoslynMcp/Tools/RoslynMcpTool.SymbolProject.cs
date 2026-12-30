@@ -440,6 +440,15 @@ internal abstract partial class RoslynMcpTool
 	{
 		try {
 			
+			// A project that is a workspace of its own below a solution that does not hold it
+			// (#693): the answer is that project's and its references', and reads as the solution's.
+			if(workspace.Resolve(projectPath) is (var alone, not ResolutionKind.Solution and not ResolutionKind.SolutionSet and not ResolutionKind.Adhoc)
+				&& alone.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
+				&& workspace.SolutionAboveWithout(alone) is { } above)
+				activeScope.Value?.AddCaution(changes
+					? $"{Path.GetFileName(alone)} is loaded apart from {Path.GetFileName(above)}, the solution above it: this change is made in the projects it is loaded with, and not in the rest of that solution."
+					: $"{Path.GetFileName(alone)} is loaded apart from {Path.GetFileName(above)}, the solution above it: the search covers the projects it is loaded with, and not the rest of that solution.");
+			
 			// A search that goes on in the other solutions (#555) says per solution what it did.
 			if(workspace.SolutionSetRoot is not { } root || CallLanding.Current is not { Solution: { } solution, AllSolutions: false } landing)
 				

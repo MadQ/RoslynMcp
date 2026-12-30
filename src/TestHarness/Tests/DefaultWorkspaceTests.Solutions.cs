@@ -32,14 +32,24 @@ static partial class DefaultWorkspaceTests
 					$"expected Greet from Lib/Greeter.cs, and solution_needs_project naming App and Lib; got {data?.ToJsonString() ?? "null"} / {check?.ToJsonString() ?? "null"}");
 			}),
 			
-			// #376: Stray.csproj lies under the solution's directory, so it loads the solution — which
-			// does not contain it. It used to answer for the solution's first project.
-			new("DefaultWorkspace: a .csproj the loaded solution does not contain is an error", async () => {
+			// #376, #693: Stray.csproj lies under the solution's directory, and the solution does not
+			// hold it. First the solution's first project answered for it, then nothing did: every
+			// tool over a compilation refused the path that restore, build and the edit tools took.
+			// It is a workspace of its own, as it would be with no solution above it. Three things
+			// show that: its own type is found, in its own file; Greet, which is Lib's, is still
+			// not found through it (the bug of #376 must not come back by another door); and an
+			// answer that is only as wide as its workspace says that the solution is not in it.
+			new("DefaultWorkspace: a .csproj the solution above it does not hold is a workspace of its own", async () => {
 				
-				var (ok, data) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = fx.PathOf("Stray/Stray.csproj") });
+				var stray           = fx.PathOf("Stray/Stray.csproj");
+				var (ok, own)       = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Solo", projectPath = stray });
+				var (libOk, libs)   = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Greet", projectPath = stray });
+				var (refsOk, refs)  = await Call(rootedCtx, "roslyn_find_references", new { symbolName = "Solo", projectPath = stray });
 				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace",
-					$"expected project_not_in_workspace, got {data?.ToJsonString() ?? "null"}");
+				return Verdict(ok && own?["error"] is null && (own?["file"]?.GetValue<string>() ?? "").Contains("StrayOwn.cs")
+					&& libOk && libs?["error"] is not null && libs?["file"] is null
+					&& refsOk && (refs?["_caution"]?.GetValue<string>() ?? "").Contains("Stray.csproj is loaded apart from DefaultWs.slnx"),
+					$"expected Solo from StrayOwn.cs, no Greet, and a caution naming the solution; got {own?.ToJsonString() ?? "null"} / {libs?.ToJsonString() ?? "null"} / {refs?.ToJsonString() ?? "null"}");
 			}),
 			
 			// #376: diagnostics for a solution cover every project — the warning is in Lib, not in the
@@ -101,15 +111,21 @@ static partial class DefaultWorkspaceTests
 					$"expected ambiguous_file, got {data?.ToJsonString() ?? "null"}");
 			}),
 			
-			// #376 review W5: Beside.csproj lies under a solution of one project that does not list it.
-			// The solution's one project used to answer for it; the solution itself still names it.
-			new("DefaultWorkspace: a solution of one project still rejects a .csproj it does not list", async () => {
+			// #376 review W5, #693: Beside.csproj lies under a solution of one project that does not
+			// list it. The solution's one project used to answer for it: Value is Only's, and must
+			// not be found through Beside, which answers for its own Near; the solution itself still
+			// names its one project.
+			new("DefaultWorkspace: a solution of one project does not answer for a .csproj it does not list", async () => {
 				
-				var (ok, data)   = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Value", projectPath = single.PathOf("Beside/Beside.csproj") });
-				var (slnOk, sln) = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Value", projectPath = single.PathOf("Single.slnx") });
+				var beside         = single.PathOf("Beside/Beside.csproj");
+				var (ok, data)     = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Value", projectPath = beside });
+				var (ownOk, own)   = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Near", projectPath = beside });
+				var (slnOk, sln)   = await Call(rootedCtx, "roslyn_get_member_body", new { symbolName = "Value", projectPath = single.PathOf("Single.slnx") });
 				
-				return Verdict(ok && data?["error"]?.GetValue<string>() == "project_not_in_workspace" && slnOk && sln?["error"] is null,
-					$"expected project_not_in_workspace for Beside.csproj and a body through Single.slnx; got {data?.ToJsonString() ?? "null"} / {sln?.ToJsonString() ?? "null"}");
+				return Verdict(ok && data?["error"] is not null && data?["file"] is null
+					&& ownOk && (own?["file"]?.GetValue<string>() ?? "").Contains("BesideType.cs")
+					&& slnOk && sln?["error"] is null,
+					$"expected no Value through Beside.csproj, Near from BesideType.cs and a body through Single.slnx; got {data?.ToJsonString() ?? "null"} / {own?.ToJsonString() ?? "null"} / {sln?.ToJsonString() ?? "null"}");
 			}),
 			
 			// Review of #378: a project outside the solution's directory is still checked, and a project

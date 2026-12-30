@@ -129,6 +129,15 @@ internal static partial class MSBuildBootstrap
 	///     solution folders are skipped. Returns empty on any read or parse failure.
 	/// </summary>
 	public static string[] ReadSolutionProjects(string solutionPath)
+		=> TryReadSolutionProjects(solutionPath, out var projects) ? projects : []
+	;
+
+	/// <summary>
+	///     <see cref="ReadSolutionProjects"/> for a caller that must tell a solution that lists no
+	///     project from one whose file could not be read (#693): false for a file that is not
+	///     there, is held by a writer, or does not parse.
+	/// </summary>
+	public static bool TryReadSolutionProjects(string solutionPath, out string[] projects)
 	{
 		try {
 			
@@ -151,10 +160,15 @@ internal static partial class MSBuildBootstrap
 					result.Add(full);
 			}
 			
-			return [..result];
+			projects = [..result];
+			
+			return true;
 		}
 		catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException) {
-			return [];
+			
+			projects = [];
+			
+			return false;
 		}
 	}
 	
