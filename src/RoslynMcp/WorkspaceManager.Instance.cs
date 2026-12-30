@@ -398,10 +398,14 @@ internal sealed partial class WorkspaceManager
 			loadPath    = path;
 			loadMode    = mode;
 			this.logger = logger;
-			Settings    = mode is LoadMode.Adhoc ? BuildSettings.None : BuildSettings.For(path, logger);
+			Settings    = mode is LoadMode.Adhoc ? BuildSettings.None : BuildSettings.For(path, logger) with { SolutionFile = mode is LoadMode.Solution ? path : null };
 			
 			if(!Settings.IsNone)
 				logger.LogInfo("Load", $"Evaluated under {Settings.Describe()}: {path}");
+			
+			// Said, since a project that reads the property then loads as it did before #697.
+			if(mode is LoadMode.Solution && BuildSettings.InvalidValue(path) is { } unsaid)
+				logger.LogInfo("Load", $"WARN: the projects are not told their solution (SolutionDir and its kin): {unsaid}: {path}");
 			
 			switch(mode) {
 				

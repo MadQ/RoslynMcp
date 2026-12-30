@@ -125,7 +125,7 @@ internal static partial class ProjectEvaluation
 		
 		// The workspace's own configuration and properties (#603), with the configuration this
 		// call names in place of the workspace's where it names one.
-		args.AddRange(settings.Arguments(configuration ?? settings.Configuration));
+		args.AddRange(settings.Arguments(configuration ?? settings.Configuration, projectFile));
 		
 		if(targetFramework is not null)
 			args.Add($"-p:TargetFramework={targetFramework}");
