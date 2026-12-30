@@ -81,6 +81,48 @@ internal sealed partial record BuildSettings(
 	public bool IsNone => Configuration is null && Properties.IsEmpty;
 	
 	/// <summary>
+	///     The solution file of a workspace that is a solution, else null (#697). No setting: it
+	///     follows from what was loaded, and is here because it must reach the same two places the
+	///     settings reach, the load and every <c>dotnet</c> command run for a project of it.
+	///     MSBuild tells each project of a solution it builds which solution that is
+	///     (<c>SolutionDir</c> and four more), and a project that imports
+	///     <c>$(SolutionDir)Versions.targets</c> evaluates only with that. An <c>.slnx</c> is loaded
+	///     project by project and a command on one project names no solution, so neither said it:
+	///     the project loaded with MSBuild's failure and default options, and its build alone failed
+	///     with MSB4019.
+	/// </summary>
+	public string? SolutionFile { get; init; }
+	
+	/// <summary>
+	///     The properties MSBuild sets for the projects of a solution it builds, for
+	///     <see cref="SolutionFile"/>: none without one, none of a name the session sets itself, and
+	///     none whose value could not go on a command line as it is (<see cref="InvalidValue"/>),
+	///     which leaves a solution in such a directory as it was before.
+	/// </summary>
+	public IEnumerable<KeyValuePair<string, string>> SolutionProperties()
+	{
+		if(SolutionFile is null || Path.GetDirectoryName(SolutionFile) is not { Length: > 0 } directory)
+			
+			yield break;
+		
+		// With the separator at its end, as MSBuild gives it: it is written directly before a file name.
+		if(!Path.EndsInDirectorySeparator(directory))
+			directory += Path.DirectorySeparatorChar;
+		
+		KeyValuePair<string, string>[] all = [
+			new("SolutionDir", directory),
+			new("SolutionPath", SolutionFile),
+			new("SolutionName", Path.GetFileNameWithoutExtension(SolutionFile)),
+			new("SolutionFileName", Path.GetFileName(SolutionFile)),
+			new("SolutionExt", Path.GetExtension(SolutionFile)),
+		];
+		
+		foreach(var property in all)
+			if(InvalidValue(property.Value) is null && !Properties.Any(set => set.Key.Equals(property.Key, StringComparison.OrdinalIgnoreCase)))
+				yield return property;
+	}
+	
+	/// <summary>
 	///     The settings for a workspace loaded from <paramref name="pathInProject"/>: the command
 	///     line, then the environment (both in <see cref="ServerArgs"/>), then the project file.
 	///     Each of the two settings is decided on its own, and the properties of the winning
@@ -136,6 +178,12 @@ internal sealed partial record BuildSettings(
 			
 			return "a target framework set for every project breaks the ones that target several";
 		
+		return InvalidValue(value);
+	}
+	
+	/// <summary>Why <paramref name="value"/> cannot be a property's value, or null when it can.</summary>
+	public static string? InvalidValue(string? value)
+	{
 		if(value is null)
 			
 			return "a property needs a value";
@@ -207,6 +255,10 @@ internal sealed partial record BuildSettings(
 		foreach(var (name, value) in Properties)
 			properties[name] = value;
 		
+		// Also for an .sln, where Roslyn sets the directory alone.
+		foreach(var (name, value) in SolutionProperties())
+			properties[name] = value;
+		
 		return properties;
 	}
 	
@@ -215,14 +267,23 @@ internal sealed partial record BuildSettings(
 	///     <c>-p:Configuration=X</c> is what <c>-c X</c> says, and every command takes it, where
 	///     <c>dotnet restore</c> and <c>dotnet msbuild</c> have no <c>-c</c>.
 	///     <paramref name="configuration"/> is the one to pass, for a caller that was given
-	///     another than the session's.
+	///     another than the session's. <paramref name="target"/> is the file the command is run
+	///     on: a project of a solution is told its solution (#697), and a solution is not, since
+	///     MSBuild says that itself to the projects of a solution it is given.
 	/// </summary>
-	public IEnumerable<string> Arguments(string? configuration)
+	public IEnumerable<string> Arguments(string? configuration, string target)
 	{
 		if(configuration is not null)
 			yield return $"-p:Configuration={configuration}";
 		
 		foreach(var (name, value) in Properties)
+			yield return $"-p:{name}={value}";
+		
+		if(target.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || target.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+			
+			yield break;
+		
+		foreach(var (name, value) in SolutionProperties())
 			yield return $"-p:{name}={value}";
 	}
 	

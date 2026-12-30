@@ -447,7 +447,7 @@ internal sealed class RunTestsTool : RoslynMcpTool
 		
 		// Run as the workspace is loaded and built (#603): the configuration says where the
 		// binaries are.
-		args.AddRange(settings.Arguments(settings.Configuration));
+		args.AddRange(settings.Arguments(settings.Configuration, target));
 		
 		return [..args];
 	}

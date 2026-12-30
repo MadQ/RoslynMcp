@@ -647,7 +647,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		
 		// Built as the workspace is loaded (#603), unless the call names a configuration of its
 		// own (#670); the session's properties stay either way.
-		args.AddRange(settings.Arguments(configuration ?? settings.Configuration));
+		args.AddRange(settings.Arguments(configuration ?? settings.Configuration, csprojPath));
 		
 		return [.. args];
 	}
