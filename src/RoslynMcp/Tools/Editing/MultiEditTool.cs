@@ -1292,7 +1292,7 @@ internal sealed class MultiEditTool : RoslynMcpTool
 		
 		// Never as a dry run: the cores word their answers for it, and a batch's dry run must
 		// refuse what its write refuses.
-		return ReplaceInFileTool.Plan(file.Relative, file.Content, file.Tree, file.Text, regex, matchMode, edit.Replacement, true, string.IsNullOrWhiteSpace(edit.InMember) ? null : edit.InMember, edit.ReplaceAll ?? false, false, null);
+		return ReplaceInFileTool.Plan(file.Relative, file.Content, file.Tree, file.Text, edit.Pattern, regex, matchMode, edit.Replacement, true, string.IsNullOrWhiteSpace(edit.InMember) ? null : edit.InMember, edit.ReplaceAll ?? false, false, null);
 	}
 	
 	static EditPlan PlanInsert(MultiEditEntry edit, BatchFile file)

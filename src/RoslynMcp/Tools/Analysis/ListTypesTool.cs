@@ -16,7 +16,7 @@ internal sealed class ListTypesTool : RoslynMcpTool
 		"referenced assemblies), which keeps the output manageable. " +
 		"Provide namespaceFilter to scope results to a specific namespace and its sub-namespaces; " +
 		"provide kindFilter to restrict by type kind. " +
-		"Returns an alphabetically ordered list of fully-qualified type names with total count and paging metadata. " +
+		"Returns types, an alphabetically ordered list of strings, each the fully-qualified name of a type (no objects), with total count and paging metadata. " +
 		"For a solution (projectPath omitted with a solution as default workspace, or a .sln/.slnx given) every project's types are listed, " +
 		"each ending in its project: 'Lib.Greeter [Lib]'. " +
 		"For a type's members, use roslyn_get_type_members. To find implementations of an interface, use roslyn_find_implementations.")]

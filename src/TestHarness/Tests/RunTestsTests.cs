@@ -39,6 +39,11 @@ static class RunTestsTests
 		{
 			[Fact] public void Hangs() => System.Threading.Thread.Sleep(120_000);
 		}
+		public class Env
+		{
+			[Fact] public void IsSet() => Assert.Equal("on 698", System.Environment.GetEnvironmentVariable("FIXTURE_698"));
+			[Fact] public void IsGone() => Assert.Null(System.Environment.GetEnvironmentVariable("ROSLYNMCP_TEST_CODE_FIXES"));
+		}
 		
 		""";
 	
@@ -157,6 +162,29 @@ static class RunTestsTests
 				
 				return Verdict(answer?["succeeded"]?.GetValue<bool>() == false && answer?["failed_tests"] is null
 					&& Text(answer, "hint").Contains("FullyQualifiedName~"), answer);
+			}),
+			
+			// One variable the run is given, and one the harness gave the server, which the tests
+			// inherit unless null takes it away. The second run, without the argument, fails both:
+			// that is what shows that the argument made the first one pass.
+			new("run tests: environment sets a variable for the run and removes an inherited one", async () => {
+				
+				if(await RestoreAsync(vs) is { } unavailable)
+					
+					return Skip.SetupUnavailable(unavailable);
+				
+				var environment = new Dictionary<string, string?> { ["FIXTURE_698"] = "on 698", ["ROSLYNMCP_TEST_CODE_FIXES"] = null };
+				var given       = await ctx.CallToolJsonAsync("roslyn_run_tests", new { projectPath = vs.Csproj, filter = "FullyQualifiedName~Env", environment });
+				var without     = await ctx.CallToolJsonAsync("roslyn_run_tests", new { projectPath = vs.Csproj, filter = "FullyQualifiedName~Env", noBuild = true });
+				
+				return Verdict(given?["succeeded"]?.GetValue<bool>() == true && Count(given, "passed") == 2 && Count(without, "failed") == 2, given, without?.ToJsonString());
+			}),
+			
+			new("run tests: a variable name the system refuses is an error that names it", async () => {
+				
+				var answer = await ctx.CallToolJsonAsync("roslyn_run_tests", new { projectPath = vs.Csproj, environment = new Dictionary<string, string?> { ["A=B"] = "1" } });
+				
+				return Verdict(Text(answer, "error").Contains("'A=B' cannot be set"), answer);
 			}),
 			
 			// The test sleeps two minutes and the call allows ten seconds, the least it takes. The

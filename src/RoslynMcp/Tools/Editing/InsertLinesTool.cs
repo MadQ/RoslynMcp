@@ -151,7 +151,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 	///     line breaks, which agents write to make an anchor unique (an attribute and the signature
 	///     below it). A line break at its end ends its last line, as one at the end of the text does.
 	/// </summary>
-	static string[] AnchorLines(string anchor)
+	internal static string[] AnchorLines(string anchor)
 	{
 		var parts = anchor.Split(LineSeparators, StringSplitOptions.None);
 		
@@ -197,7 +197,7 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 	///     line too. A line of the anchor that is empty is a blank line of the file, and nothing
 	///     else: compared as a prefix or suffix, it was every line.
 	/// </summary>
-	static bool PartMatches(string[] anchor, int index, string line)
+	internal static bool PartMatches(string[] anchor, int index, string line)
 	{
 		var part = anchor[index].AsSpan();
 		var text = line.AsSpan();
@@ -213,6 +213,38 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 		return index == anchor.Length - 1
 			? text.TrimStart().StartsWith(part.TrimStart(), StringComparison.Ordinal)
 			: text.Trim().SequenceEqual(part.Trim());
+	}
+	
+	/// <summary>
+	///     The 0-based line from which most lines of a text of several are in the file, how many are,
+	///     and the first of them that is not; -1 for the line where none is. For a text that is
+	///     nowhere whole: an anchor here, the pattern of <c>roslyn_replace_in_file</c> (#698).
+	/// </summary>
+	internal static (int Nearest, int Most, int Off) NearestPlace(string[] lines, string[] anchor)
+	{
+		var (nearest, most) = (-1, 0);
+		
+		// Also where the anchor runs past the end of the file: its first lines may be the file's last.
+		for(var start = 0; start < lines.Length; start++) {
+			
+			var matching = 0;
+			
+			for(var part = 0; part < anchor.Length && start + part < lines.Length; part++)
+				if(PartMatches(anchor, part, lines[start + part]))
+					matching++;
+			
+			if(matching > most)
+				(nearest, most) = (start, matching);
+		}
+		
+		if(nearest < 0)
+			
+			return (-1, 0, 0);
+		
+		// None is off where the lines all match and the whole does not, which only whitespace does.
+		var off = Enumerable.Range(0, anchor.Length).FirstOrDefault(part => nearest + part >= lines.Length || !PartMatches(anchor, part, lines[nearest + part]), -1);
+		
+		return (off < 0 ? -1 : nearest, most, off);
 	}
 	
 	/// <summary>
@@ -236,28 +268,13 @@ internal sealed class InsertLinesTool : RoslynMcpTool
 				: "The anchor is matched literally, case and whitespace exact: it is not in the file.";
 		}
 		
-		var (nearest, most) = (-1, 0);
-		
-		// Also where the anchor runs past the end of the file: its first lines may be the file's last.
-		for(var start = 0; start < lines.Length; start++) {
-			
-			var matching = 0;
-			
-			for(var part = 0; part < anchor.Length && start + part < lines.Length; part++)
-				if(PartMatches(anchor, part, lines[start + part]))
-					matching++;
-			
-			if(matching > most)
-				(nearest, most) = (start, matching);
-		}
+		var (nearest, most, off) = NearestPlace(lines, anchor);
 		
 		var rule = $"An anchor of {anchor.Length} lines is matched by {anchor.Length} consecutive lines, case exact: its first line ends a line, its last begins one, the lines between are whole lines, and an empty line is a blank one. ";
 		
 		if(nearest < 0)
 			
 			return rule + "None of its lines is in the file that way.";
-		
-		var off = Enumerable.Range(0, anchor.Length).First(part => nearest + part >= lines.Length || !PartMatches(anchor, part, lines[nearest + part]));
 		
 		return rule + $"The nearest place is line {nearest + 1}, where {most} of its {anchor.Length} lines match: its line {off + 1} " +
 			(nearest + off >= lines.Length
