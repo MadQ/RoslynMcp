@@ -32,6 +32,11 @@ static class ProjectBesideSolutionTests
 		var fx = TestFixtures.NewAdhocDir("BesideSolution");
 		
 		fx.Write("Out.slnx", "<Solution>\n  <Project Path=\"Main/Main.csproj\" />\n</Solution>\n");
+		// #694: a project file at the root that the solution does not hold, beside the solution
+		// file, as a repository with a build script project has it. Everything below the root is
+		// below a project that is not loaded, and the edits of Out.slnx further down must still
+		// reload the solution: only a source file and a project file are that project's alone.
+		fx.Write("Build.proj", "<Project />\n");
 		fx.Write("Main/Main.csproj", Referencing("../Dep/Dep.csproj"));
 		fx.Write("Main/MainType.cs", "namespace Main;\n\npublic class MainType\n{\n\tpublic int Go() => Dep.DepType.Give();\n}\n");
 		fx.Write("Dep/Dep.csproj", Project);
@@ -51,6 +56,35 @@ static class ProjectBesideSolutionTests
 		static (bool, string) Verdict(bool pass, params JsonNode?[] answers) => pass
 			? (true, "PASS")
 			: (false, $"FAIL  ({string.Join(" / ", answers.Select(answer => answer?.ToJsonString() ?? "null"))})");
+		
+		static bool Pending(JsonNode? drift) => drift?["reload_pending"]?.GetValue<bool>() == true;
+		
+		// The solution's workspace with nothing waiting: a call for the solution runs a reload
+		// that is flagged, and the answer after it says whether one is.
+		async Task<JsonNode?> Settled()
+		{
+			await Call("roslyn_find_references", new { symbolName = "Go", containingType = "MainType", projectPath = main });
+			
+			return await Call("roslyn_check_drift", new { projectPath = solution });
+		}
+		
+		// Asks until a reload of the solution is pending, or the time is up: the watcher reports a
+		// change 300 ms after the last write at the earliest.
+		async Task<JsonNode?> PendingWithin(TimeSpan limit, string? of = null)
+		{
+			var until = DateTime.UtcNow + limit;
+			
+			while(true) {
+				
+				var drift = await Call("roslyn_check_drift", new { projectPath = of ?? solution });
+				
+				if(Pending(drift) || DateTime.UtcNow >= until)
+					
+					return drift;
+				
+				await Task.Delay(250);
+			}
+		}
 		
 		const string Alone = "is loaded apart from Out.slnx";
 		
@@ -155,6 +189,79 @@ static class ProjectBesideSolutionTests
 				return Verdict(edit?["applied"]?.GetValue<bool>() == true
 					&& body?["error"] is null && Text(body, "file").Replace('\\', '/') == "ExtType.cs"
 					&& Text(refs, "_caution").Contains("Ext.csproj " + Alone), edit, body, refs);
+			}),
+			
+			// #694: Ext's files lie below the solution's root, and the solution compiles none of
+			// them. A save there reached the solution's watcher as an unknown source file, and so as
+			// a full reload of the solution at its next call, for every edit in Ext. Written from
+			// outside the server: a changed file, a new one and the project file. That the server
+			// saw them is shown by Ext's own workspace, for which the new file is a reload; only
+			// then, and a second later, is the solution asked. The test after this one shows the
+			// same question find a reload where one is due.
+			new("beside a solution: a save in a project the solution does not hold flags no reload of the solution", async () => {
+				
+				var before = await Settled();
+				
+				File.WriteAllText(fx.PathOf("Ext/ExtType.cs"), "namespace Ext;\n\npublic class ExtType\n{\n\tpublic int Far() => 2;\n}\n");
+				File.WriteAllText(fx.PathOf("Ext/ExtNew.cs"), "namespace Ext;\n\npublic class ExtNew { }\n");
+				File.WriteAllText(ext, File.ReadAllText(ext) + "\n");
+				
+				var seen = await PendingWithin(TimeSpan.FromSeconds(15), ext);
+				
+				await Task.Delay(1000);
+				
+				var after = await Call("roslyn_check_drift", new { projectPath = solution });
+				
+				return Verdict(!Pending(before) && Pending(seen) && !Pending(after), before, seen, after);
+			}),
+			
+			// The control: a new source file in a project of the solution is a new document, and
+			// still a reload.
+			new("beside a solution: a new source file in a project of the solution still flags a reload", async () => {
+				
+				var before = await Settled();
+				
+				File.WriteAllText(fx.PathOf("Main/MainNew.cs"), "namespace Main;\n\npublic class MainNew { }\n");
+				
+				var after = await PendingWithin(TimeSpan.FromSeconds(15));
+				
+				return Verdict(!Pending(before) && Pending(after), before, after);
+			}),
+			
+			// A project the solution does not hold, in a folder below one it does: Main's default
+			// items take every source file below Main's directory, the nested project's included.
+			// A new file there is Main's new document, whatever project file is nearest above it.
+			new("beside a solution: a new source file in a project nested below a project of the solution still flags a reload", async () => {
+				
+				Directory.CreateDirectory(fx.PathOf("Main/Inner/Sub"));
+				File.WriteAllText(fx.PathOf("Main/Inner/Inner.csproj"), Project);
+				
+				// The project file under Main is an input of its own; the reload it flags is run first,
+				// or the answer below would be about the project file.
+				var inner  = await PendingWithin(TimeSpan.FromSeconds(15));
+				var before = await Settled();
+				
+				File.WriteAllText(fx.PathOf("Main/Inner/Sub/Deep.cs"), "namespace Main.Inner;\n\npublic class Deep { }\n");
+				
+				var after = await PendingWithin(TimeSpan.FromSeconds(15));
+				
+				return Verdict(Pending(inner) && !Pending(before) && Pending(after), inner, before, after);
+			}),
+			
+			// A project the solution file lists whose file is not there yet: a branch that lacks it,
+			// a solution edited before the project is made. The load skips it, so it is no loaded
+			// project, and its file's arrival must be the reload that brings it in.
+			new("beside a solution: the file of a project the solution lists and could not load still flags a reload", async () => {
+				
+				var edit   = await Call("roslyn_replace_in_file", new { projectPath = solution, filePath = "Out.slnx", pattern = "</Solution>", replacement = "  <Project Path=\"Late/Late.csproj\" />\n</Solution>" });
+				var before = await Settled();
+				
+				Directory.CreateDirectory(fx.PathOf("Late"));
+				File.WriteAllText(fx.PathOf("Late/Late.csproj"), Project);
+				
+				var after = await PendingWithin(TimeSpan.FromSeconds(15));
+				
+				return Verdict(edit?["applied"]?.GetValue<bool>() == true && !Pending(before) && Pending(after), edit, before, after);
 			}),
 		};
 		

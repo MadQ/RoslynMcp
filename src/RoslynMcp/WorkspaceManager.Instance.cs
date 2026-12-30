@@ -409,7 +409,7 @@ internal sealed partial class WorkspaceManager
 					
 					rootPath = Path.GetDirectoryName(path)!;
 					ignoreRules = IgnoreRules.ForRoot(rootPath, logger);
-					edits       = new(rootPath, ignoreRules);
+					edits       = new(rootPath, ignoreRules, mode is LoadMode.Solution ? path : null);
 					links       = new(rootPath);
 					AutoDetectAndBootstrap(path, logger);
 					
@@ -457,7 +457,7 @@ internal sealed partial class WorkspaceManager
 					
 					rootPath = Path.GetDirectoryName(path)!;
 					ignoreRules = IgnoreRules.ForRoot(rootPath, logger);
-					edits       = new(rootPath, ignoreRules);
+					edits       = new(rootPath, ignoreRules, mode is LoadMode.Solution ? path : null);
 					links       = new(rootPath);
 					AutoDetectAndBootstrap(path, logger);
 					
