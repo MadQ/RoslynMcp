@@ -46,10 +46,11 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		[Description(MatchModeDescription + "Default: 'regex'.")] string? mode = null,
 		[Description("Number of results to skip (for paging). Default: 0.")] int skip = 0,
 		[Description("Maximum number of results to return. Default: 50, max: 200.")] int take = 50,
-		[Description(PageTokenDescription)] string? page_token = null
+		[Description(PageTokenDescription)] string? page_token = null,
+		[Description("false leaves out the hits that are in a using directive of a C# source file of the workspace (a search for a namespace's name otherwise lists every file that imports it), and the answer's hint counts them. Default: true.")] bool includeUsings = true
 	)
 	{
-		using var scope = BeginTool("roslyn_search_files", pattern, new { projectPath, filePattern, caseSensitive, mode, skip, take });
+		using var scope = BeginTool("roslyn_search_files", pattern, new { projectPath, filePattern, caseSensitive, mode, skip, take, includeUsings });
 		
 		var named = !string.IsNullOrWhiteSpace(projectPath);
 		
@@ -184,6 +185,14 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		var     skipped     = new SkippedFiles();
 		var     diskFiles   = 0;
 		string? stopCaution = null;
+		
+		// The name a search for calls asks about (#702), and the types that declare a method of it
+		// in the files that have a hit: read off the trees the search parses anyway. A method
+		// that overrides or implements explicitly is its base's and not counted, or every type
+		// with a ToString were one. A declaration in a file without a hit is not seen, which a
+		// pattern that begins with a dot can leave out.
+		var called         = CalledName(pattern, matchMode);
+		var declaringTypes = new HashSet<string>(StringComparer.Ordinal);
 
 		var (allMatches, collectError) = await TryCollectAsync(regex);
 		
@@ -235,8 +244,50 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		if(fallbackHint is null && allMatches.Count > 0 && MatchesEveryLine(pattern, matchMode))
 			fallbackHint = $"The pattern matches every line, so this is the content of the files. For their names alone, call roslyn_list_files with this call's projectPath (pattern: '{(filePattern.StartsWith("**/", StringComparison.Ordinal) ? "" : "**/")}{filePattern}').";
 		
+		// Using directives (#702): a search for a namespace's last name listed every file that
+		// imports it, half of the answer. They stay by default, since which files import a
+		// namespace is as often the question, and the answer says how to leave them out when they
+		// are a good part of it.
+		string? usingsHint = null;
+		var     inUsings   = allMatches.Count(match => match.InUsing);
+		
+		if(!includeUsings && inUsings > 0) {
+			
+			allMatches.RemoveAll(match => match.InUsing);
+			
+			usingsHint = $"{inUsings} hit(s) in using directives were left out, as includeUsings: false asks.";
+			
+			scope.Record($"{inUsings} using directive(s) left out");
+		}
+		else if(inUsings >= UsingsWorthSaying && inUsings * 4 >= allMatches.Count) {
+			
+			usingsHint = $"{inUsings} of the {allMatches.Count} hits are using directives: includeUsings: false leaves them out.";
+			
+			scope.Record($"{inUsings} using directive(s) among the hits");
+		}
+		
+		// A name and an opening parenthesis is a search for calls (#702), and the text has every
+		// method of the name: 113 hits for 'Describe\(' were mostly other types' methods. The
+		// types are the ones the search itself came by (declaringTypes), so the hint is about
+		// what was searched and costs no compilation.
+		string? callersHint = null;
+		
+		if(called is not null && allMatches.Count >= CallsWorthNarrowing) {
+			
+			var declared = declaringTypes.Order(StringComparer.Ordinal).ToArray();
+			
+			if(declared.Length > 1) {
+				
+				callersHint = $"'{called}' is a method of {declared.Length} types among the files with a hit ({string.Join(", ", declared.Take(5))}{(declared.Length > 5 ? ", …" : "")}), and this search lists the lines of all of them. "
+					+ $"For the calls of one, roslyn_find_callers with symbolName: '{called}' and containingType: '{declared[0]}' (or another of them).";
+				
+				scope.Record($"callers hint: {declared.Length} types declare {called}");
+			}
+		}
+		
+		var hints      = string.Join(" ", new[] { narrowedHint, fallbackHint, usingsHint, callersHint }.OfType<string>());
 		var allResults = allMatches.ToArray();
-		var shape      = PageShape(ComposeCautions(fallbackCaution, AdhocCaution(projectPath), stopCaution), fallbackHint is null ? narrowedHint : narrowedHint is null ? fallbackHint : $"{narrowedHint} {fallbackHint}", skipped.Report());
+		var shape      = PageShape(ComposeCautions(fallbackCaution, AdhocCaution(projectPath), stopCaution), hints.Length == 0 ? null : hints, skipped.Report());
 		var result     = PaginateAndStore(allResults, ref skip, take, shape);
 		
 		var answer     = shape(result);
@@ -275,6 +326,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			skipped     = new SkippedFiles();
 			diskFiles   = 0;
 			stopCaution = null;
+			
+			declaringTypes.Clear();
 			
 			foreach(var project in (solution?.Projects ?? []).Where(one => onlyProject is null || IsProject(one, onlyProject)))
 				foreach(var document in project.Documents) {
@@ -452,7 +505,17 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 					if(FirstMatch(rx, source.AsSpan(line.Start, line.Span.Length)) is not { } hit)
 						continue;
 					
-					root ??= await parse(cancellationToken);
+					if(root is null) {
+						
+						root = await parse(cancellationToken);
+						
+						if(called is not null && root is not null)
+							foreach(var method in root.DescendantNodes(node => node is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseMethodDeclarationSyntax and not Microsoft.CodeAnalysis.CSharp.Syntax.BasePropertyDeclarationSyntax).OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>())
+								if(method.Identifier.ValueText.Equals(called, caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
+									&& method.ExplicitInterfaceSpecifier is null && !method.Modifiers.Any(Microsoft.CodeAnalysis.CSharp.SyntaxKind.OverrideKeyword)
+									&& method.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.BaseTypeDeclarationSyntax type)
+									declaringTypes.Add(type.Identifier.ValueText);
+					}
 					
 					var leftmost = new TextSpan(line.Start + hit.Index, hit.Length);
 					
@@ -467,6 +530,9 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						Text        = Excerpt(source.AsSpan(line.Start, line.Span.Length), at.Start - line.Start),
 						Declaration = declaration,
 						Declares    = declares,
+						// Within the directive's own span: a comment above or behind a using directive
+						// belongs to its token, and is no part of it.
+						InUsing     = root?.FindToken(at.Start).Parent?.FirstAncestorOrSelf<Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax>() is { } directive && directive.Span.Contains(at.Start),
 					});
 				}
 			}
@@ -555,6 +621,52 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		public string Note() => Any
 			? $", skipped {Binary} binary, {Unreadable} unreadable, {LongLine} with a line too long, {OutsideWorkspace} linked out of the workspace, {PatternTimeout} on a pattern timeout"
 			: "";
+	}
+	
+	// How many hits in using directives are worth a sentence, when they are a quarter of the hits.
+	const int UsingsWorthSaying = 5;
+	
+	// How many hits a search for calls has before the callers of one method are worth naming.
+	const int CallsWorthNarrowing = 20;
+	
+	/// <summary>
+	///     The name a pattern asks the calls of, when the pattern is that and nothing else: a name
+	///     and an opening parenthesis (<c>Describe\(</c>, <c>\bDescribe\(</c>, <c>\.Describe\(</c>, or
+	///     <c>Describe(</c> as a literal). Null for anything more, which says more than a caller
+	///     search would answer.
+	/// </summary>
+	internal static string? CalledName(string pattern, MatchMode mode)
+	{
+		var text = pattern.AsSpan();
+		
+		if(mode == MatchMode.Glob)
+			
+			return null;
+		
+		if(mode == MatchMode.Regex) {
+			
+			if(!text.EndsWith(@"\("))
+				
+				return null;
+			
+			text = text[..^2];
+			
+			if(text.StartsWith(@"\b") || text.StartsWith(@"\."))
+				text = text[2..];
+		}
+		else {
+			
+			if(!text.EndsWith("("))
+				
+				return null;
+			
+			text = text[..^1];
+			
+			if(text.StartsWith("."))
+				text = text[1..];
+		}
+		
+		return Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(text.ToString()) ? text.ToString() : null;
 	}
 	
 	/// <summary>
@@ -746,5 +858,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		public EnclosingDeclaration? Declaration { get; init; }
 		public bool Declares { get; init; }
 		public bool Disk { get; init; }
+		
+		/// <summary>The hit is in a using directive of a C# file.</summary>
+		public bool InUsing { get; init; }
 	}
 }
