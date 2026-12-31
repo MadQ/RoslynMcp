@@ -47,7 +47,7 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		[Description("Number of results to skip (for paging). Default: 0.")] int skip = 0,
 		[Description("Maximum number of results to return. Default: 50, max: 200.")] int take = 50,
 		[Description(PageTokenDescription)] string? page_token = null,
-		[Description("false leaves out the hits that are in a using directive of a C# file (a search for a namespace's name otherwise lists every file that imports it), and the answer's hint counts them. Default: true.")] bool includeUsings = true
+		[Description("false leaves out the hits that are in a using directive of a C# source file of the workspace (a search for a namespace's name otherwise lists every file that imports it), and the answer's hint counts them. Default: true.")] bool includeUsings = true
 	)
 	{
 		using var scope = BeginTool("roslyn_search_files", pattern, new { projectPath, filePattern, caseSensitive, mode, skip, take, includeUsings });
@@ -185,6 +185,14 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		var     skipped     = new SkippedFiles();
 		var     diskFiles   = 0;
 		string? stopCaution = null;
+		
+		// The name a search for calls asks about (#702), and the types that declare a method of it
+		// in the files that have a hit: read off the trees the search parses anyway. A method
+		// that overrides or implements explicitly is its base's and not counted, or every type
+		// with a ToString were one. A declaration in a file without a hit is not seen, which a
+		// pattern that begins with a dot can leave out.
+		var called         = CalledName(pattern, matchMode);
+		var declaringTypes = new HashSet<string>(StringComparer.Ordinal);
 
 		var (allMatches, collectError) = await TryCollectAsync(regex);
 		
@@ -259,25 +267,18 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 		}
 		
 		// A name and an opening parenthesis is a search for calls (#702), and the text has every
-		// method of the name: 113 hits for 'Describe\(' were mostly other types' methods. Asked
-		// only of a search with enough hits to be worth narrowing, since it reads the solution's
-		// declarations.
+		// method of the name: 113 hits for 'Describe\(' were mostly other types' methods. The
+		// types are the ones the search itself came by (declaringTypes), so the hint is about
+		// what was searched and costs no compilation.
 		string? callersHint = null;
 		
-		if(solution is not null && allMatches.Count >= CallsWorthNarrowing && CalledName(pattern, matchMode) is { } called) {
+		if(called is not null && allMatches.Count >= CallsWorthNarrowing) {
 			
-			var declared = (await Microsoft.CodeAnalysis.FindSymbols.SymbolFinder.FindSourceDeclarationsAsync(solution, called, ignoreCase: false, SymbolFilter.Member, cancellationToken))
-				.OfType<IMethodSymbol>()
-				.Where(method => method.ContainingType is not null)
-				.Select(method => method.ContainingType.Name)
-				.Distinct(StringComparer.Ordinal)
-				.Order(StringComparer.Ordinal)
-				.ToArray()
-			;
+			var declared = declaringTypes.Order(StringComparer.Ordinal).ToArray();
 			
 			if(declared.Length > 1) {
 				
-				callersHint = $"'{called}' is a method of {declared.Length} types ({string.Join(", ", declared.Take(5))}{(declared.Length > 5 ? ", …" : "")}), and this search lists the lines of all of them. "
+				callersHint = $"'{called}' is a method of {declared.Length} types among the files with a hit ({string.Join(", ", declared.Take(5))}{(declared.Length > 5 ? ", …" : "")}), and this search lists the lines of all of them. "
 					+ $"For the calls of one, roslyn_find_callers with symbolName: '{called}' and containingType: '{declared[0]}' (or another of them).";
 				
 				scope.Record($"callers hint: {declared.Length} types declare {called}");
@@ -325,6 +326,8 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 			skipped     = new SkippedFiles();
 			diskFiles   = 0;
 			stopCaution = null;
+			
+			declaringTypes.Clear();
 			
 			foreach(var project in (solution?.Projects ?? []).Where(one => onlyProject is null || IsProject(one, onlyProject)))
 				foreach(var document in project.Documents) {
@@ -502,7 +505,17 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 					if(FirstMatch(rx, source.AsSpan(line.Start, line.Span.Length)) is not { } hit)
 						continue;
 					
-					root ??= await parse(cancellationToken);
+					if(root is null) {
+						
+						root = await parse(cancellationToken);
+						
+						if(called is not null && root is not null)
+							foreach(var method in root.DescendantNodes(node => node is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseMethodDeclarationSyntax and not Microsoft.CodeAnalysis.CSharp.Syntax.BasePropertyDeclarationSyntax).OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>())
+								if(method.Identifier.ValueText.Equals(called, caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
+									&& method.ExplicitInterfaceSpecifier is null && !method.Modifiers.Any(Microsoft.CodeAnalysis.CSharp.SyntaxKind.OverrideKeyword)
+									&& method.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.BaseTypeDeclarationSyntax type)
+									declaringTypes.Add(type.Identifier.ValueText);
+					}
 					
 					var leftmost = new TextSpan(line.Start + hit.Index, hit.Length);
 					
@@ -517,7 +530,9 @@ internal sealed class SearchFilesTool : RoslynMcpTool
 						Text        = Excerpt(source.AsSpan(line.Start, line.Span.Length), at.Start - line.Start),
 						Declaration = declaration,
 						Declares    = declares,
-						InUsing     = root?.FindToken(at.Start).Parent?.FirstAncestorOrSelf<Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax>() is not null,
+						// Within the directive's own span: a comment above or behind a using directive
+						// belongs to its token, and is no part of it.
+						InUsing     = root?.FindToken(at.Start).Parent?.FirstAncestorOrSelf<Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax>() is { } directive && directive.Span.Contains(at.Start),
 					});
 				}
 			}

@@ -31,7 +31,11 @@ static class SearchNarrowingTests
 		for(int i = 1; i <= 6; i++)
 			fx.Write($"Imports{i}.cs", $"using System.Diagnostics;\n\nclass Imports{i} {{ }}\n");
 		
-		fx.Write("Uses.cs", "class Uses\n{\n\tvoid Run()\n\t{\n\t\tSystem.Diagnostics.Debug.Assert(true);\n\t\tSystem.Diagnostics.Debug.Assert(true);\n\t}\n}\n");
+		// The other forms of the directive, under a comment that names the namespace: the comment
+		// belongs to the first directive's token in the tree, and is no part of it.
+		fx.Write("Forms.cs", "// What System.Diagnostics has, in three forms.\nglobal using System.Diagnostics;\nusing static System.Diagnostics.Debug;\nusing Check = System.Diagnostics.Debug;\n");
+		
+		fx.Write("Uses.cs", "class Uses\n{\n\tvoid Run()\n\t{\n\t\tSystem.Diagnostics.Debug.Assert(true);\n\t\tSystem.Diagnostics.Debug.Assert(true);\n\t\tusing var self = System.Diagnostics.Process.GetCurrentProcess();\n\t}\n}\n");
 		
 		// Two using directives among eleven hits for '.Text': too few to be worth a sentence.
 		var text = new StringBuilder("using System.Text;\nusing System.Text.Json;\n\nclass Texts\n{\n\tvoid Run()\n\t{\n");
@@ -41,15 +45,15 @@ static class SearchNarrowingTests
 		
 		fx.Write("Texts.cs", text.Append("\t}\n}\n").ToString());
 		
-		var calls = new StringBuilder("class First { public string Describe() => \"\"; }\nclass Second { public string Describe() => \"\"; }\nclass Third { public string Solo() => \"\"; }\n\nclass Calls\n{\n\tvoid Run(First first, Second second, Third third)\n\t{\n");
+		var calls = new StringBuilder("class First { public virtual string Describe() => \"\"; }\nclass Fourth : First { public override string Describe() => \"\"; }\nclass Second { public string Describe() => \"\"; }\nclass Third { public string Solo() => \"\"; }\n\nclass Calls\n{\n\tvoid Run(First first, Second second, Third third)\n\t{\n");
 		
 		for(int i = 0; i < 12; i++)
 			calls.Append("\t\tfirst.Describe();\n\t\tsecond.Describe();\n\t\tthird.Solo();\n\t\tthird.Solo();\n");
 		
 		fx.Write("Calls.cs", calls.Append("\t}\n}\n").ToString());
 		
-		Task<JsonNode?> Search(string pattern, bool includeUsings = true, string? mode = null)
-			=> ctx.CallToolJsonAsync("roslyn_search_files", new { projectPath = fx.Csproj, pattern, includeUsings, mode, caseSensitive = true, take = 200 });
+		Task<JsonNode?> Search(string pattern, bool includeUsings = true, string? mode = null, bool caseSensitive = true)
+			=> ctx.CallToolJsonAsync("roslyn_search_files", new { projectPath = fx.Csproj, pattern, includeUsings, mode, caseSensitive, take = 200 });
 		
 		static (bool, string) Verdict(bool pass, params JsonNode?[] answers) => pass
 			? (true, "PASS")
@@ -61,22 +65,25 @@ static class SearchNarrowingTests
 		
 		var tests = new List<TestCase> {
 			
-			// Six of eight hits are imports: the answer keeps them, as it always did, and says how
+			// Nine of thirteen hits are imports, in every form of the directive: the answer keeps them, as it always did, and says how
 			// to leave them out.
 			new("search narrowing: using directives stay by default, and an answer full of them says how to leave them out", async () => {
 				
 				var answer = await Search(@"\.Diagnostics\b");
 				
-				return Verdict(Total(answer) == 8 && Hint(answer).Contains("6 of the 8 hits are using directives") && Hint(answer).Contains("includeUsings: false"), answer);
+				return Verdict(Total(answer) == 13 && Hint(answer).Contains("9 of the 13 hits are using directives") && Hint(answer).Contains("includeUsings: false"), answer);
 			}),
 			
-			// The same search without them: the two uses in code are what is left, and the count
-			// of what was left out is said, so that nobody takes two for the whole.
+			// The same search without them. What is left is the code, a using declaration in a
+			// method's body, which is a statement, and the comment above the directives: counted
+			// with its directive, a search of a repository whose files begin with a licence
+			// comment lost every hit there. The count of what was left out is said.
 			new("search narrowing: includeUsings: false leaves the using directives out and counts them", async () => {
 				
 				var answer = await Search(@"\.Diagnostics\b", includeUsings: false);
 				
-				return Verdict(Total(answer) == 2 && !answer!.ToJsonString().Contains("using System") && Hint(answer).Contains("6 hit(s) in using directives were left out"), answer);
+				return Verdict(Total(answer) == 4 && answer!.ToJsonString().Contains("What System.Diagnostics has") && answer.ToJsonString().Contains("using var self")
+					&& !answer.ToJsonString().Contains("using System") && !answer.ToJsonString().Contains("using static") && Hint(answer).Contains("9 hit(s) in using directives were left out"), answer);
 			}),
 			
 			// Two imports among eleven hits: nothing is said. A hint on every search that touches
@@ -88,16 +95,18 @@ static class SearchNarrowingTests
 				return Verdict(Total(answer) == 11 && !Hint(answer).Contains("using directives"), answer);
 			}),
 			
-			// Twenty-six lines hold 'Describe(': two declarations and the calls of two types' methods.
-			// The hint names both types and the tool that tells their calls apart, for the regex
-			// an agent writes and for the same text as a literal.
+			// Twenty-seven lines hold 'Describe(': three declarations and the calls. The hint names
+			// the two types that declare the method and the tool that tells their calls apart, for
+			// the regex an agent writes, in the case the search matched it by, and for the same
+			// text as a literal. The type that overrides one of them has no method of its own.
 			new("search narrowing: a search for the calls of a name several types declare names roslyn_find_callers", async () => {
 				
 				var regex   = await Search(@"Describe\(");
 				var literal = await Search("Describe(", mode: "literal");
+				var lower   = await Search(@"describe\(", caseSensitive: false);
 				
-				return Verdict(Total(regex) == 26 && Hint(regex).Contains("roslyn_find_callers") && Hint(regex).Contains("First, Second")
-					&& Hint(literal).Contains("roslyn_find_callers"), regex, literal);
+				return Verdict(Total(regex) == 27 && Hint(regex).Contains("roslyn_find_callers") && Hint(regex).Contains("2 types") && Hint(regex).Contains("(First, Second)")
+					&& Hint(literal).Contains("roslyn_find_callers") && Hint(lower).Contains("(First, Second)"), regex, literal, lower);
 			}),
 			
 			// Where it stays away: a name one type declares, whose calls the search already lists
