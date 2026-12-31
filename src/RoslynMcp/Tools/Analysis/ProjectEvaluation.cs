@@ -594,6 +594,136 @@ internal static partial class ProjectEvaluation
 	
 	static string Brief(string text) => text.Trim() is { Length: > 600 } longer ? longer[..600] + "…" : text.Trim();
 	
+	/// <summary>An <c>Import</c> element whose file is not there: the file that has it, its line, its <c>Project</c> as written, and the path that was looked for.</summary>
+	public readonly record struct MissingImportPlace(string File, int Line, string Import, string Path);
+	
+	/// <summary>
+	///     The imports of <paramref name="projectFile"/> that name a file which is not there and that a
+	///     build is certain to fail on (MSB4019), read off the text (#707). The load says nothing of
+	///     them: Roslyn's design-time build evaluates a project with missing imports passed over, so
+	///     the project is loaded without whatever the file sets (symbols, a language version, package
+	///     versions, analyzers) and counted as healthy, while every real build of it fails.
+	///     <para>
+	///         Only what the text settles is claimed. An import counts when neither it nor an
+	///         element around it has a <c>Condition</c>, it is in no <c>Choose</c>, names no SDK, and
+	///         its path is literal once <c>MSBuildThisFileDirectory</c>,
+	///         <c>MSBuildProjectDirectory</c> and the load's global properties
+	///         (<paramref name="globals"/>: a project file cannot set those, but for a file that takes
+	///         one back with <c>TreatAsLocalProperty</c>, where none is filled in) are written out: no
+	///         other property, no wildcard, no item or escape. It is reached from the project file,
+	///         and from the <c>Directory.Build.*</c> files above it where
+	///         <paramref name="directoryFiles"/> allows, the project names its SDK on its root
+	///         element and the project file names no switch for them, through imports that count themselves: what a condition may keep out is not
+	///         read. A network path is not asked about, since that can stall a load.
+	///     </para>
+	///     <para>
+	///         The files are the ones MSBuild read for the load a moment before, wherever they
+	///         lie, and nothing of them is answered but the import that is missing.
+	///     </para>
+	/// </summary>
+	public static List<MissingImportPlace> MissingImports(string projectFile, IReadOnlyDictionary<string, string> globals, bool directoryFiles)
+	{
+		var missing = new List<MissingImportPlace>();
+		var seen    = new HashSet<string>(SecurityBoundary.PathComparer);
+		var queue   = new Queue<string>();
+		
+		queue.Enqueue(projectFile);
+		
+		while(queue.Count > 0 && seen.Count < MaxFiles) {
+			
+			var path = queue.Dequeue();
+			
+			if(!seen.Add(path) || IsRemote(path))
+				continue;
+			
+			XDocument document;
+			
+			try {
+				document = FileReader.LoadXml(path, LoadOptions.SetLineInfo);
+			}
+			catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or XmlException) {
+				continue;
+			}
+			
+			// The files MSBuild takes by their name, for a project of an SDK, whose props and
+			// targets import them (a project without one imports what it names, and that may not
+			// be the common props), unless the project says something about that: whether its
+			// switch turns them off is a value, and values are not read here.
+			if(seen.Count == 1 && directoryFiles && document.Root?.Attribute("Sdk") is not null && !document.Descendants().Any(element => importSwitches.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase)))
+				foreach(var above in DirectoryFilesAbove([projectFile]))
+					queue.Enqueue(above);
+			
+			var keepsGlobals = document.Root?.Attribute("TreatAsLocalProperty") is null;
+			var directory    = Path.GetDirectoryName(path)!;
+			
+			foreach(var import in document.Descendants().Where(element => element.Name.LocalName == "Import")) {
+				
+				if(import.Attribute("Sdk") is not null || ((string?) import.Attribute("Project"))?.Trim() is not { Length: > 0 } written)
+					continue;
+				
+				if(import.AncestorsAndSelf().Any(element => element.Attribute("Condition") is not null || element.Name.LocalName is "Choose" or "Target"))
+					continue;
+				
+				var project = written
+					.Replace("$(MSBuildThisFileDirectory)", directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+					.Replace("$(MSBuildProjectDirectory)", Path.GetDirectoryName(projectFile), StringComparison.OrdinalIgnoreCase)
+				;
+				
+				if(keepsGlobals)
+					foreach(var (name, value) in globals)
+						project = project.Replace($"$({name})", value, StringComparison.OrdinalIgnoreCase);
+				
+				if(project.Contains("$(", StringComparison.Ordinal) || project.Contains("@(", StringComparison.Ordinal) || project.AsSpan().IndexOfAny(['*', '?', '%', ';']) >= 0)
+					continue;
+				
+				string target;
+				
+				try {
+					target = Path.GetFullPath(project.Replace('\\', Path.DirectorySeparatorChar), directory);
+				}
+				catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+					continue;
+				}
+				
+				if(IsRemote(target))
+					continue;
+				
+				if(File.Exists(target))
+					queue.Enqueue(target);
+				else
+					missing.Add(new(path, ((IXmlLineInfo) import).LineNumber, written, target));
+			}
+		}
+		
+		return missing;
+	}
+	
+	// The properties that say whether, and from where, the files above a project are imported.
+	static readonly string[] importSwitches = [
+		"ImportDirectoryBuildProps", "ImportDirectoryBuildTargets", "ImportDirectoryPackagesProps",
+		"DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "DirectoryPackagesPropsPath",
+	];
+	
+	// A share, or on Windows a drive letter that stands for one: asking whether a file is there
+	// can take seconds off the network.
+	static bool IsRemote(string path)
+	{
+		if(path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+			
+			return true;
+		
+		if(!OperatingSystem.IsWindows() || Path.GetPathRoot(path) is not { Length: > 0 } root)
+			
+			return false;
+		
+		try {
+			return new DriveInfo(root).DriveType == DriveType.Network;
+		}
+		catch(Exception ex) when(ex is ArgumentException or IOException or UnauthorizedAccessException) {
+			return false;
+		}
+	}
+	
 	static readonly string[] directoryFileNames = ["Directory.Build.props", "Directory.Packages.props", "Directory.Build.targets"];
 	
 	/// <summary>

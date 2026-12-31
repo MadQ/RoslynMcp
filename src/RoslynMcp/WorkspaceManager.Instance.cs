@@ -184,6 +184,10 @@ internal sealed partial class WorkspaceManager
 		// Projects of the live workspace that the load that produced it found short of package references
 		// (#456). Taken at load and swapped in with the workspace, like the two above.
 		private volatile PartialReferences[] projectsShortOfReferences = [];
+		
+		// Projects of the live workspace that import a file which is not there (#707). Taken at load and
+		// swapped in with the workspace, like the three above.
+		private volatile MissingImport[] projectsWithMissingImports = [];
 
 		// ── Reload scheduling ────────────────────────────────────────────────
 		//
@@ -266,6 +270,7 @@ internal sealed partial class WorkspaceManager
 				ProjectKey[] notRestored;
 				
 				PartialReferences[] shortOfReferences;
+				MissingImport[]     missingImports;
 				
 				@lock.EnterReadLock();
 				
@@ -275,6 +280,7 @@ internal sealed partial class WorkspaceManager
 					notRestored = projectsNotRestored;
 					
 					shortOfReferences = projectsShortOfReferences;
+					missingImports    = projectsWithMissingImports;
 				}
 				finally {
 					@lock.ExitReadLock();
@@ -291,7 +297,7 @@ internal sealed partial class WorkspaceManager
 					[..loadWarnings],
 					lastUnhealthyLoad,
 					ReloadPending
-				) { Tell = Told, Watching = watchSet?.Status, ProjectsWithMissingReferences = isMSBuild ? shortOfReferences : [] };
+				) { Tell = Told, Watching = watchSet?.Status, ProjectsWithMissingReferences = isMSBuild ? shortOfReferences : [], ProjectsWithMissingImports = isMSBuild ? missingImports : [] };
 			}
 		}
 		
@@ -440,6 +446,7 @@ internal sealed partial class WorkspaceManager
 					projectsWithLoadFailures = slnFindings.Failed;
 					projectsNotRestored      = slnFindings.NotRestored;
 					projectsShortOfReferences = slnFindings.Partial;
+					projectsWithMissingImports = slnFindings.Imports;
 					isMSBuild = true;
 					
 					foreach(var kvp in BuildProjectMapFor(workspace))
@@ -485,6 +492,7 @@ internal sealed partial class WorkspaceManager
 					projectsWithLoadFailures = projFindings.Failed;
 					projectsNotRestored      = projFindings.NotRestored;
 					projectsShortOfReferences = projFindings.Partial;
+					projectsWithMissingImports = projFindings.Imports;
 					workspace        = msbuildWs;
 					defaultProjectId = projectId;
 					isMSBuild        = true;
@@ -546,6 +554,7 @@ internal sealed partial class WorkspaceManager
 			// Last, when nothing can fail any more: a notice is dropped with its workspace, and an
 			// instance whose constructor threw is never retired, so its notice would stay for good.
 			AnnounceNotRestored(projectsNotRestored);
+			AnnounceMissingImports(projectsWithMissingImports);
 		}
 		
 		/// <summary>

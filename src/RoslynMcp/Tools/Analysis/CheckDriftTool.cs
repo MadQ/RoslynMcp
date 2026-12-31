@@ -33,6 +33,9 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 		"A project that has references but not every compile-time assembly its restored packages list is in " +
 		"projects_with_missing_references, with the count and the first file names: a load that came up short, " +
 		"where a type of a missing assembly reads as 'not found'. " +
+		"A project that imports a file which is not there is in projects_with_missing_imports, with the file and line of the Import element, " +
+		"its path as written and the file looked for: the load passes over such an import, so the project is held without whatever the file " +
+		"sets while a build of it fails (MSB4019), and creating the file or correcting the import is the remedy, not a reload. " +
 		"That state makes symbol results wrong-but-plausible and makes roslyn_get_diagnostics report phantom " +
 		"CS0246/CS0234 errors or CS8632 warnings for code that builds fine — source can be perfectly in sync " +
 		"while this is broken. " +
@@ -161,6 +164,10 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 			LastUnhealthyLoad:         health?.LastUnhealthyLoad,
 			ReloadPending:             reloadPending)
 		{
+			ProjectsWithMissingImports = health is { ProjectsWithMissingImports: { Length: > 0 } imports }
+				? [..imports.Select(import => new MissingImportInfo(import.Project.Name, TryMakeRelative(import.File, rootPath) ?? import.File, import.Line, import.Import, TryMakeRelative(import.Path, rootPath) ?? import.Path))]
+				: null,
+			
 			// reload_pending is reported first when set: it is the only signal that can account
 			// for a file the workspace has never seen, which drifted_files structurally cannot.
 			Hint = reloadPending
@@ -169,6 +176,11 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 					+ "clears on its own within seconds; if it persists, something is holding a file the MSBuild "
 					+ "design-time build needs. Call roslyn_reload to load the workspace afresh."
 				: (driftedFiles.Length > 0, unhealthy) switch {
+
+				// An import of a file that is not there (#707): the file or the import is the remedy.
+				(var anyDrift, true) when health!.OnlyMissingImports =>
+					$"The workspace {health.Problem}."
+					+ (anyDrift ? " Files also changed on disk without the workspace noticing: roslyn_reload picks those up." : ""),
 
 				// Never restored: a restore, not a reload, is the remedy (#399).
 				(var anyDrift, true) when health!.OnlyNeedsRestore =>
