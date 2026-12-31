@@ -113,6 +113,7 @@ static class HarnessGroups
 		Group("Parallel Load",                             g => ParallelLoadTests.Build(g.Ctx)),
 		Group("Edit Project",                              g => EditProjectTests.Build(g.Ctx)),
 		Group("Run Tests",                                 g => RunTestsTests.Build(g.Ctx)),
+		Group("Pack Project",                              g => PackProjectTests.Build(g.Ctx)),
 		Group("Dotnet Runner",                             g => DotnetRunnerTests.Build(g.Ctx, g.LogDir, g.LogGlob)),
 		Group("Reload",                                    g => ReloadTests.Build(g.Ctx)),
 		Group("Dev Host",                                  g => DevHostTests.Build(g.Ctx)),

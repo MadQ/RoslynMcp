@@ -515,16 +515,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		// off, under the wrong declaration. Only the two the SDK sets by the configuration's name
 		// change; the rest (the framework's, the project's own) stay. A fork nobody else sees.
 		if(loaded is not null && otherConfiguration)
-			foreach(var project in loaded.Projects)
-				if(project.ParseOptions is CSharpParseOptions options) {
-					
-					var symbols = options.PreprocessorSymbolNames.Where(symbol => symbol is not ("DEBUG" or "RELEASE"));
-					
-					if(configuration!.ToUpperInvariant() is "DEBUG" or "RELEASE")
-						symbols = symbols.Append(configuration.ToUpperInvariant());
-					
-					loaded = loaded.WithProjectParseOptions(project.Id, options.WithPreprocessorSymbols(symbols));
-				}
+			loaded = WithSymbolsOf(loaded, configuration!);
 		
 		var diagnostics = await LocateAsync(ParseMSBuildDiagnostics(output, rootPath, buildDirectory), boundary, loaded, rootPath, cancellationToken);
 		
@@ -596,6 +587,26 @@ internal sealed class BuildTool : RoslynMcpTool
 					+ "roslyn_reload to load the workspace afresh."
 				: null
 		}, diagnostics));
+	}
+	
+	/// <summary>
+	///     <paramref name="solution"/> with the symbols the SDK sets by the configuration's name
+	///     (<c>DEBUG</c>, <c>RELEASE</c>) as <paramref name="configuration"/> has them, in every project.
+	/// </summary>
+	internal static Solution WithSymbolsOf(Solution solution, string configuration)
+	{
+		foreach(var project in solution.Projects)
+			if(project.ParseOptions is CSharpParseOptions options) {
+				
+				var symbols = options.PreprocessorSymbolNames.Where(symbol => symbol is not ("DEBUG" or "RELEASE"));
+				
+				if(configuration.ToUpperInvariant() is "DEBUG" or "RELEASE")
+					symbols = symbols.Append(configuration.ToUpperInvariant());
+				
+				solution = solution.WithProjectParseOptions(project.Id, options.WithPreprocessorSymbols(symbols));
+			}
+		
+		return solution;
 	}
 	
 	// A place as the filters of LoadErrors read it: its file by full path, as the workspace and git name it.
@@ -697,9 +708,7 @@ internal sealed class BuildTool : RoslynMcpTool
 			if(OutputOn(line) is not var (project, path) || !seen.Add(path))
 				continue;
 			
-			// Put back under the link the root is reached by, as a diagnostic's file is (#516).
-			if(!SecurityBoundary.IsUnderDirectory(path, rootPath) && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(path, real))
-				path = Path.Combine(link, Path.GetRelativePath(real, path));
+			path = UnderRoot(path, rootPath, spellings);
 			
 			outputs.Add(new(project, TryMakeRelative(path, rootPath) ?? path));
 		}
@@ -707,6 +716,16 @@ internal sealed class BuildTool : RoslynMcpTool
 		return [..outputs];
 	}
 
+	/// <summary>
+	///     A path MSBuild gave, put back under the link the root is reached by, as a diagnostic's file
+	///     is (#516). <paramref name="spellings"/> is <see cref="LinkAbove"/> of the root, asked once.
+	/// </summary>
+	internal static string UnderRoot(string path, string rootPath, Lazy<(string Link, string Real)?> spellings)
+		=> !SecurityBoundary.IsUnderDirectory(path, rootPath) && spellings.Value is var (link, real) && SecurityBoundary.IsUnderDirectory(path, real)
+			? Path.Combine(link, Path.GetRelativePath(real, path))
+			: path
+	;
+	
 	/// <summary>
 	///     The project and the path a line of build output names as written, or null: the one rule
 	///     for what an output line is. Only a rooted path counts, and a warning whose message holds

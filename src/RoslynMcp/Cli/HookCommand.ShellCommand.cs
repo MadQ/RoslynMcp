@@ -38,7 +38,7 @@ static partial class HookCommand
 		
 		// Ordered by how much a hint for it is worth, which picks the one hint of a pipeline: a
 		// listing piped into a search is a search, a read piped into an edit is an edit.
-		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean, Test, Package, PackageList, Property }
+		enum Family { None, List, Read, Search, Edit, Build, Restore, Clean, Test, Pack, Package, PackageList, Property }
 		
 		// What the value of an option is to the hint. Unplain: the option changes what the command
 		// shows in a way no call says (tail's last lines), so the hint goes without one.
@@ -96,6 +96,8 @@ static partial class HookCommand
 		const string CleanHint   = "Instead of dotnet clean, prefer roslyn_clean_solution (projectPath optional).";
 		const string TestHint    = "Instead of dotnet test, prefer roslyn_run_tests (projectPath optional; filter for some of the tests): it builds first and answers each failed test "
 			+ "with its message and the place in source its stack leads to, so no output needs to be written to a file and searched.";
+		const string PackHint    = "Instead of dotnet pack, prefer roslyn_pack_project (projectPath optional; version, configuration for -c, outputPath for -o): it answers each package's path, id and version, "
+			+ "also of one that was up to date, which dotnet pack does not name, and says so when no package was made.";
 		
 		// The dotnet commands the project tools stand for (#668). A package added without a version is
 		// dotnet's to resolve, which the hint says.
@@ -521,6 +523,7 @@ static partial class HookCommand
 							Family.Build       => BuildHint,
 							Family.Restore     => RestoreHint,
 							Family.Test        => TestHint,
+							Family.Pack        => PackHint,
 							Family.Package     => PackageHint,
 							Family.PackageList => PackageListHint,
 							Family.Property    => PropertyHint,
@@ -1206,6 +1209,7 @@ static partial class HookCommand
 					"restore" => Family.Restore,
 					"clean"   => Family.Clean,
 					"test"    => Family.Test,
+					"pack"    => Family.Pack,
 					"add" or "remove" when Has("package")                 => Family.Package,
 					"package" when second is "add" or "remove"            => Family.Package,
 					"list" or "package" when (verb == "list" ? Has("package") : second == "list")

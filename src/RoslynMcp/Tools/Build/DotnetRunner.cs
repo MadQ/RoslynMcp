@@ -31,7 +31,8 @@ internal static class DotnetRunner
 		string workingDirectory,
 		Action<string>? record = null,
 		CancellationToken ct = default,
-		bool previewOutput = true)
+		bool previewOutput = true,
+		IReadOnlyDictionary<string, string?>? environment = null)
 	{
 		// Recorded before any wait, so a run cancelled while queued still says what it was.
 		record?.Invoke($"dotnet {string.Join(" ", args)}");
@@ -76,7 +77,7 @@ internal static class DotnetRunner
 				ct.ThrowIfCancellationRequested();
 			}
 			
-			return await RunCoreAsync(args, workingDirectory, record, ct, previewOutput);
+			return await RunCoreAsync(args, workingDirectory, record, ct, previewOutput, environment: environment);
 		}
 		finally {
 			MSBuildGate.Release();

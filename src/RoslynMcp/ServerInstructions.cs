@@ -22,7 +22,7 @@ internal static class ServerInstructions
 		+ "- Edit: roslyn_replace_in_file for a few lines, roslyn_replace_in_code for a whole member, roslyn_multi_edit for several edits in one call; "
 		+ "an edit that adds a syntax error is refused. Before retyping code, roslyn_preview_refactoring with the refactoring's name as action (move a type to its own file, extract a method; roslyn_list_refactorings says what applies at a place), "
 		+ "and roslyn_preview_rename for a rename.\n"
-		+ "- Check: roslyn_get_diagnostics says whether the code compiles; roslyn_build_project only when a real build is needed; roslyn_run_tests runs the tests and answers the failed ones with their place in source.\n"
+		+ "- Check: roslyn_get_diagnostics says whether the code compiles; roslyn_build_project only when a real build is needed; roslyn_run_tests runs the tests and answers the failed ones with their place in source; roslyn_pack_project makes the NuGet packages and answers where they are.\n"
 		+ "- Project files: roslyn_get_project_info for a property's evaluated value and where it is set, a project's evaluated items, or where an item is declared; roslyn_edit_project to set a property or an item (a package's version) by name.\n"
 		+ "projectPath is optional on most tools: it defaults to the solution of the session's root.";
 }

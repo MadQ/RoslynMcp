@@ -190,6 +190,8 @@ cannot mistype a line.
   then clear one with `roslyn_preview_code_fix` by its id.
 - `roslyn_restore_packages` — Run `dotnet restore`. Use when NuGet packages need
   updating.
+- `roslyn_pack_project` — Run `dotnet pack` and get each package's path, id and
+  version, also of one that was up to date, and the projects that make none.
 - `roslyn_clean_solution` — Run `dotnet clean`. Use when build artifacts need
   clearing.
 
