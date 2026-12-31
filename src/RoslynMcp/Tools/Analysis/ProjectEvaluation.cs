@@ -613,7 +613,7 @@ internal static partial class ProjectEvaluation
 	///         other property, no wildcard, no item or escape. It is reached from the project file,
 	///         and from the <c>Directory.Build.*</c> files above it where
 	///         <paramref name="directoryFiles"/> allows, the project names its SDK on its root
-	///         element and the project file names no switch for them, through imports that count themselves: what a condition may keep out is not
+	///         element and no file read before them, nor the environment, names a switch for them, through imports that count themselves: what a condition may keep out is not
 	///         read. A network path is not asked about, since that can stall a load.
 	///     </para>
 	///     <para>
@@ -629,7 +629,29 @@ internal static partial class ProjectEvaluation
 		
 		queue.Enqueue(projectFile);
 		
-		while(queue.Count > 0 && seen.Count < MaxFiles) {
+		// The files MSBuild takes by their name, and what may keep it from them. A switch for them
+		// is a property, set by the project, by a file read before the one it switches off, or by the
+		// environment; whether it turns a file off is a value, and values are not read here. So
+		// the props file is read only when the project file names no switch, and the two read
+		// after it (targets, package versions) only when no file read until then names one.
+		string[] above        = [];
+		var      switched     = !directoryFiles || importSwitches.Any(name => Environment.GetEnvironmentVariable(name) is { Length: > 0 });
+		var      keepsGlobals = true;
+		
+		while(seen.Count < MaxFiles) {
+			
+			if(queue.Count == 0) {
+				
+				if(switched || above.Length == 0)
+					break;
+				
+				foreach(var later in above)
+					queue.Enqueue(later);
+				
+				above = [];
+				
+				continue;
+			}
 			
 			var path = queue.Dequeue();
 			
@@ -645,23 +667,33 @@ internal static partial class ProjectEvaluation
 				continue;
 			}
 			
-			// The files MSBuild takes by their name, for a project of an SDK, whose props and
-			// targets import them (a project without one imports what it names, and that may not
-			// be the common props), unless the project says something about that: whether its
-			// switch turns them off is a value, and values are not read here.
-			if(seen.Count == 1 && directoryFiles && document.Root?.Attribute("Sdk") is not null && !document.Descendants().Any(element => importSwitches.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase)))
-				foreach(var above in DirectoryFilesAbove([projectFile]))
-					queue.Enqueue(above);
+			switched |= document.Descendants().Any(element => importSwitches.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase));
 			
-			var keepsGlobals = document.Root?.Attribute("TreatAsLocalProperty") is null;
-			var directory    = Path.GetDirectoryName(path)!;
+			// Only for a project of an SDK, whose props and targets import those files: a project
+			// without one imports what it names, and that may not be the common props.
+			if(ReferenceEquals(path, projectFile) && !switched && document.Root?.Attribute("Sdk") is not null) {
+				
+				var files = DirectoryFilesAbove([projectFile]).ToArray();
+				
+				foreach(var props in files.Where(file => Path.GetFileName(file).Equals("Directory.Build.props", StringComparison.OrdinalIgnoreCase)))
+					queue.Enqueue(props);
+				
+				above = [..files.Where(file => !Path.GetFileName(file).Equals("Directory.Build.props", StringComparison.OrdinalIgnoreCase))];
+			}
 			
-			foreach(var import in document.Descendants().Where(element => element.Name.LocalName == "Import")) {
+			// A file that takes global properties back does so for what it imports as well, and the
+			// order of this walk is not MSBuild's: from the first such file on, none is filled in.
+			keepsGlobals &= document.Root?.Attribute("TreatAsLocalProperty") is null;
+			
+			var directory = Path.GetDirectoryName(path)!;
+			
+			// Where MSBuild takes an import: directly in the project, or in an ImportGroup there.
+			foreach(var import in (document.Root?.Elements() ?? []).SelectMany(element => element.Name.LocalName == "ImportGroup" ? element.Elements().Prepend(element) : [element]).Where(element => element.Name.LocalName == "Import")) {
 				
 				if(import.Attribute("Sdk") is not null || ((string?) import.Attribute("Project"))?.Trim() is not { Length: > 0 } written)
 					continue;
 				
-				if(import.AncestorsAndSelf().Any(element => element.Attribute("Condition") is not null || element.Name.LocalName is "Choose" or "Target"))
+				if(import.AncestorsAndSelf().Any(element => element.Attribute("Condition") is not null))
 					continue;
 				
 				var project = written

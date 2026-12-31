@@ -203,7 +203,7 @@ internal sealed record WorkspaceHealth(
 				parts.Add($"loaded with an MSBuild failure on the project file of: {ProjectKey.Names(ProjectsWithLoadFailures)}, so its compilation options (Nullable, LangVersion, …) may be defaults rather than the project's own");
 			
 			if(ProjectsWithMissingImports.Length > 0)
-				parts.Add($"holds projects that import a file that is not there: {MissingImport.Describe(ProjectsWithMissingImports)} (a build fails on it with MSB4019, and the project is loaded without whatever the file sets; create the file or correct the import, no reload helps)");
+				parts.Add($"holds projects that import a file that is not there: {MissingImport.Describe(ProjectsWithMissingImports)} (a build fails on it with MSB4019, and the project is loaded without whatever the file sets; create the file or correct the import: no reload helps while the file is missing, and the workspace loads anew by itself once it is there)");
 			
 			return string.Join(", and ", parts);
 		}

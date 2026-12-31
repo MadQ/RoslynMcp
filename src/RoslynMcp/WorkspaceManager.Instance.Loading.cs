@@ -325,7 +325,7 @@ internal sealed partial class WorkspaceManager
 						foreach(var project in projects)
 							found.Add(new(ProjectKey.Of(project), place.File, place.Line, place.Import, place.Path));
 				}
-				catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
+				catch(Exception ex) when(ex is not OperationCanceledException) {
 					
 					// Never a failed load for a check of it.
 					logger.LogInfo("Load", $"Imports of {Path.GetFileName(projects.Key)} not read: {ex.GetType().Name}: {ex.Message}");
@@ -581,7 +581,7 @@ internal sealed partial class WorkspaceManager
 				RecordUnhealthyLoad(
 					$"Projects that import a file that is not there: {MissingImport.Describe(findings.Imports)} — a build fails on it (MSB4019), "
 					+ "and the workspace holds the project without whatever the file sets (symbols, options, package versions), so diagnostics "
-					+ "can be phantom. Create the file or correct the import: no reload helps"
+					+ "can be phantom. Create the file or correct the import: no reload helps while the file is missing"
 				);
 		}
 		
@@ -594,7 +594,7 @@ internal sealed partial class WorkspaceManager
 		{
 			if(imports.Length > 0)
 				WatchNews.Post(Changes, $"{WatchNews.MissingImports}: {MissingImport.Describe(imports)} (in '{loadPath}'). A build fails on it (MSB4019), and the workspace "
-					+ "holds the project without whatever the file sets. Create the file or correct the import: no reload helps.");
+					+ "holds the project without whatever the file sets. Create the file or correct the import: no reload helps while the file is missing.");
 		}
 
 		/// <summary>

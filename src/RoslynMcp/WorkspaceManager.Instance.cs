@@ -286,6 +286,12 @@ internal sealed partial class WorkspaceManager
 					@lock.ExitReadLock();
 				}
 				
+				// A missing import whose file has arrived (#707): the finding is the load's, so only a
+				// reload takes it back, and nothing else may flag one: the file can have any extension
+				// and lie outside what is watched. Asked here, where the finding is about to be told.
+				if(isMSBuild && !ReloadPending && missingImports.Any(import => File.Exists(import.Path)))
+					RequestReload("an imported file that was missing is there");
+				
 				return new(
 					// MSBuild only. Reference health is a property of the design-time build; an
 					// AdhocWorkspace project is constructed with no metadata references at all

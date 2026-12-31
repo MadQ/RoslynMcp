@@ -380,7 +380,7 @@ internal sealed partial class WorkspaceManager
 				
 				// Said anew when the imports are not the ones they were: a notice nobody took yet would
 				// name an import that has since been mended.
-				if(!projectsWithMissingImports.SequenceEqual(newFindings.Imports)) {
+				if(!projectsWithMissingImports.ToHashSet().SetEquals(newFindings.Imports)) {
 					
 					WatchNews.Withdraw(Changes, WatchNews.MissingImports);
 					AnnounceMissingImports(newFindings.Imports);

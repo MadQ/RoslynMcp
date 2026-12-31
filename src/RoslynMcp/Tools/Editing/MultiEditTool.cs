@@ -1164,8 +1164,15 @@ internal sealed class MultiEditTool : RoslynMcpTool
 				// and new code that uses one would be refused for an error that is the load's.
 				if(TryGetHealth(members[0].ProjectPath)?.Covering(solution, plan.ProjectFiles) is { IsHealthy: false } health) {
 					
+					// A missing import (#707) leaves the project its references: the check compares
+					// before and after as for any project, and says what it was made against.
+					if(health.OnlyMissingImports)
+						cautions.Add($"The compile check ran against a workspace that {health.Problem}.");
+					else {
+					
 					cautions.Add($"The compile check was not run: the workspace {health.Problem}, so its errors would not be the code's. roslyn_check_drift says more.");
 					continue;
+					}
 				}
 				
 				// The errors before are the workspace's and the errors after the disk's with the

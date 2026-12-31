@@ -180,6 +180,7 @@ internal sealed class CheckDriftTool : RoslynMcpTool
 				// An import of a file that is not there (#707): the file or the import is the remedy.
 				(var anyDrift, true) when health!.OnlyMissingImports =>
 					$"The workspace {health.Problem}."
+					+ (reloadPending ? " A reload is pending and runs at the next call that needs the solution." : "")
 					+ (anyDrift ? " Files also changed on disk without the workspace noticing: roslyn_reload picks those up." : ""),
 
 				// Never restored: a restore, not a reload, is the remedy (#399).

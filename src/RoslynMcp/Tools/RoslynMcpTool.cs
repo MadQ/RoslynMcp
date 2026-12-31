@@ -3496,7 +3496,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 	///     </para>
 	/// </summary>
 	protected string? IncompleteLoadCaution(string projectPath, bool changes = false) =>
-		TryGetHealth(projectPath) is not { IsHealthy: false } health
+		// Not for a missing import alone (#707): such a project has its references, so its uses
+		// of a symbol are found.
+		TryGetHealth(projectPath) is not { IsHealthy: false, OnlyMissingImports: false } health
 			? null
 			: changes
 				? $"This change is computed from a workspace that {health.Problem}. Uses of the symbol in those projects are not in the diff and stay unchanged; fix the load first (roslyn_check_drift shows it), then preview again."
@@ -3559,6 +3561,9 @@ internal abstract partial class RoslynMcpTool(WorkspaceResolver workspace, FileL
 		return health.OnlyNeedsRestore
 			? $"The workspace {health.Problem}. A name from a package or a framework assembly is not found for that "
 				+ "reason, whether or not it is spelled right: restore, then ask again."
+			: health.OnlyMissingImports
+			? $"The workspace {health.Problem}. A name that the missing file would bring in (a package it references, a symbol it defines) "
+				+ "may be missing for that reason, and not because it is wrong."
 			: $"The workspace {health.Problem}. A name from a referenced assembly or project may be missing for that "
 				+ "reason, and not because it is wrong. roslyn_check_drift shows the state of the load; "
 				+ "roslyn_reload loads the workspace afresh when it does not recover by itself, and a failure of the "
