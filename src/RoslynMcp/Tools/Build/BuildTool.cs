@@ -201,7 +201,7 @@ internal sealed class BuildTool : RoslynMcpTool
 		// it (#645): a build after a restore was skipped as "never restored" again, and at every
 		// further call too, since nothing on this path asks for a compilation. Where the health is
 		// bad and a reload is waiting, the reload runs first and is what the build is judged by.
-		if(!forceBuild && health is { IsHealthy: false, ReloadPending: true } && TryResolveSolution(projectPath, out _, out _))
+		if(!forceBuild && health is { IsHealthy: false, OnlyMissingImports: false, ReloadPending: true } && TryResolveSolution(projectPath, out _, out _))
 			health = TryGetHealth(projectPath);
 		
 		// A project target is only as unhealthy as what it is built from (WorkspaceHealth.Covering); a
@@ -589,6 +589,8 @@ internal sealed class BuildTool : RoslynMcpTool
 				? $"This build ran without a restore, and the workspace was restored under another configuration than '{configuration}'. "
 					+ "If the errors are for packages or references that this configuration alone has, add artifactsPath: that build restores under "
 					+ "this configuration into the folder named, and leaves the workspace's own restore as it is."
+				: unhealthyWorkspace && health!.OnlyMissingImports
+				? $"The Roslyn fast-path was skipped: the workspace {health.Problem}. This result comes from a real dotnet build."
 				: unhealthyWorkspace
 				? $"The Roslyn fast-path was skipped: the workspace {health!.Problem}, so its diagnostics may be phantom. "
 					+ "This result comes from a real dotnet build. If it fails the same way, the project file itself "

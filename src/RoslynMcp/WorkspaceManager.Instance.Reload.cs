@@ -377,6 +377,16 @@ internal sealed partial class WorkspaceManager
 				
 				projectsNotRestored      = newFindings.NotRestored;
 				projectsShortOfReferences = newFindings.Partial;
+				
+				// Said anew when the imports are not the ones they were: a notice nobody took yet would
+				// name an import that has since been mended.
+				if(!projectsWithMissingImports.ToHashSet().SetEquals(newFindings.Imports)) {
+					
+					WatchNews.Withdraw(Changes, WatchNews.MissingImports);
+					AnnounceMissingImports(newFindings.Imports);
+				}
+				
+				projectsWithMissingImports = newFindings.Imports;
 
 				// The sync clock moves before the flag is cleared (#647): a catch-up scan that found
 				// the flag cleared and the clock still at its old time took the project file this
@@ -426,7 +436,7 @@ internal sealed partial class WorkspaceManager
 				// Pending, as it is: the deferred retry only runs while a reload is.
 				Interlocked.Increment(ref reloadVersion);
 
-				logger.LogInfo("Reload", $"Still unhealthy ({UnhealthyReason(workspace, new LoadFindings(projectsWithLoadFailures, projectsNotRestored, projectsShortOfReferences))}); healing retry in {MaxDeferMs} ms, {healingRetriesLeft} left after it");
+				logger.LogInfo("Reload", $"Still unhealthy ({UnhealthyReason(workspace, new LoadFindings(projectsWithLoadFailures, projectsNotRestored, projectsShortOfReferences, projectsWithMissingImports))}); healing retry in {MaxDeferMs} ms, {healingRetriesLeft} left after it");
 
 				ScheduleDeferredRetry(MaxDeferMs);
 			}

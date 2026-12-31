@@ -91,6 +91,7 @@ internal static class WatchNews
 	// How each kind of notice begins, which is what it is withdrawn by.
 	internal const string NotRestored = "Never restored";
 	internal const string Unwatched   = "File watching is off";
+	internal const string MissingImports = "An import names a file that is not there";
 	
 	// False when the workspace has its fill: the caller then has not said it, and says it again later.
 	internal static bool Post(WorkspaceChangeCounter about, string news)

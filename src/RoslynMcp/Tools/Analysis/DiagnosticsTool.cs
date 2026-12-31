@@ -311,6 +311,10 @@ internal sealed class DiagnosticsTool(WorkspaceResolver workspace, CodeActionHos
 			hint = health.OnlyNeedsRestore
 				? $"These diagnostics are not the code's: the workspace {health.Problem}. Until the projects are restored, "
 					+ "no reload gives them their packages' references."
+				// An import of a file that is not there (#707) is the disk's own state: the same at every load.
+				: health.OnlyMissingImports
+				? $"These diagnostics may be phantom: the workspace {health.Problem}. What that file sets (symbols, options, package "
+					+ "versions) is not in this compilation, and a real build fails on the import before it compiles anything."
 				: $"These diagnostics may be phantom. The workspace {health.Problem}. Usually that is a contended "
 					+ "MSBuild design-time build — something else writing the same obj\\ files — and roslyn_reload "
 					+ "loads it afresh. If load_warnings show a failure of the project file itself, fix that instead: no "

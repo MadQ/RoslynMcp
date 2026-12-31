@@ -296,8 +296,44 @@ internal sealed partial class WorkspaceManager
 		///     flags, the disk already has the assets file the load did not, and every decision about one reload
 		///     must see the same answer (#399 review). <c>Partial</c>: the projects that resolved only part of
 		///     their package references (#456, <see cref="ReferenceCheck"/>), taken at load for the same reason.
+		///     <c>Imports</c>: the imports of a file that is not there (#707), which are no part of what the
+		///     retries and the weighing of a reload go by (<see cref="UnhealthyProjects"/>): they are the disk's
+		///     own state, the same at every load.
 		/// </summary>
-		readonly record struct LoadFindings(ProjectKey[] Failed, ProjectKey[] NotRestored, PartialReferences[] Partial);
+		readonly record struct LoadFindings(ProjectKey[] Failed, ProjectKey[] NotRestored, PartialReferences[] Partial, MissingImport[] Imports);
+		
+		/// <summary>
+		///     The imports of the projects of <paramref name="solution"/> that name a file which is not there
+		///     (<see cref="Tools.ProjectEvaluation.MissingImports"/>), each project file read once and its
+		///     finding entered for every target framework of it. <paramref name="files"/> counts the project
+		///     files. A file that cannot be read has no finding: the load says what is wrong with it.
+		/// </summary>
+		MissingImport[] MissingImportsOf(Solution solution, out int files)
+		{
+			var globals = Settings.GlobalProperties();
+			var found   = new List<MissingImport>();
+			
+			files = 0;
+			
+			foreach(var projects in solution.Projects.Where(project => project.FilePath is not null).GroupBy(project => project.FilePath!, SecurityBoundary.PathComparer)) {
+				
+				files++;
+				
+				try {
+					
+					foreach(var place in Tools.ProjectEvaluation.MissingImports(projects.Key, globals, directoryFiles: !Settings.ChangesImports))
+						foreach(var project in projects)
+							found.Add(new(ProjectKey.Of(project), place.File, place.Line, place.Import, place.Path));
+				}
+				catch(Exception ex) when(ex is not OperationCanceledException) {
+					
+					// Never a failed load for a check of it.
+					logger.LogInfo("Load", $"Imports of {Path.GetFileName(projects.Key)} not read: {ex.GetType().Name}: {ex.Message}");
+				}
+			}
+			
+			return [..found];
+		}
 		
 		/// <summary>The <see cref="LoadFindings"/> of the load that just produced <paramref name="ws"/> — see <see cref="LoadFailedProjects"/>.</summary>
 		LoadFindings FindingsOf(Workspace ws)
@@ -322,7 +358,12 @@ internal sealed partial class WorkspaceManager
 				logger.LogInfo("Load", $"Package references of {compared} project(s) compared with {assetsFiles} assets file(s) in {sw.ElapsedMilliseconds} ms: {(partial.Length == 0 ? "none missing" : PartialReferences.Describe(partial))}{leftOut}");
 			}
 			
-			return new(LoadFailedProjects(ws), notRestored, partial);
+			var importsSw = System.Diagnostics.Stopwatch.StartNew();
+			var imports   = MissingImportsOf(ws.CurrentSolution, out var projectFiles);
+			
+			logger.LogInfo("Load", $"Imports of {projectFiles} project file(s) read in {importsSw.ElapsedMilliseconds} ms: {(imports.Length == 0 ? "none missing" : MissingImport.Describe(imports))}");
+			
+			return new(LoadFailedProjects(ws), notRestored, partial, imports);
 		}
 		
 		/// <summary>
@@ -535,6 +576,25 @@ internal sealed partial class WorkspaceManager
 					$"MSBuild failed on the project file of: {ProjectKey.Names(findings.Failed)} — their compilation options "
 					+ "(Nullable, LangVersion, …) may be defaults rather than the projects' own, so diagnostics can be phantom"
 				);
+			
+			if(findings.Imports.Length > 0)
+				RecordUnhealthyLoad(
+					$"Projects that import a file that is not there: {MissingImport.Describe(findings.Imports)} — a build fails on it (MSB4019), "
+					+ "and the workspace holds the project without whatever the file sets (symbols, options, package versions), so diagnostics "
+					+ "can be phantom. Create the file or correct the import: no reload helps while the file is missing"
+				);
+		}
+		
+		/// <summary>
+		///     Tells the next tool answer about this workspace that <paramref name="imports"/> name files which
+		///     are not there (#707), as <see cref="AnnounceNotRestored"/> does for its finding: the load itself
+		///     says nothing, and the first sign was otherwise an error nobody could place.
+		/// </summary>
+		void AnnounceMissingImports(MissingImport[] imports)
+		{
+			if(imports.Length > 0)
+				WatchNews.Post(Changes, $"{WatchNews.MissingImports}: {MissingImport.Describe(imports)} (in '{loadPath}'). A build fails on it (MSB4019), and the workspace "
+					+ "holds the project without whatever the file sets. Create the file or correct the import: no reload helps while the file is missing.");
 		}
 
 		/// <summary>

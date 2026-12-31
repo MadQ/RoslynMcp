@@ -99,7 +99,22 @@ internal sealed record WorkspaceHealth(
 	///     framework's references and none of its packages' (#549), so it is not covered by the first.
 	/// </summary>
 	public bool IsHealthy =>
-		ProjectsWithoutReferences.Length == 0 && ProjectsNotRestored.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0;
+		ProjectsWithoutReferences.Length == 0 && ProjectsNotRestored.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0
+		&& ProjectsWithMissingImports.Length == 0;
+	
+	/// <summary>
+	///     The projects that import a file which is not there (#707), as the load that produced the
+	///     workspace found them: loaded without what that file sets, and unhealthy for it.
+	/// </summary>
+	public MissingImport[] ProjectsWithMissingImports { get; init; } = [];
+	
+	/// <summary>
+	///     Unhealthy for a missing import alone: no reload and no restore mends it, the file or the
+	///     import does.
+	/// </summary>
+	public bool OnlyMissingImports =>
+		ProjectsWithMissingImports.Length > 0
+		&& ProjectsWithoutReferences.Length == 0 && ProjectsNotRestored.Length == 0 && ProjectsWithLoadFailures.Length == 0 && ProjectsWithMissingReferences.Length == 0;
 	
 	/// <summary>Whether a project loaded with no references at all, or was never restored: every name of a package is unknown there.</summary>
 	public bool HasNoReferences(ProjectKey project) => ProjectsWithoutReferences.Contains(project) || ProjectsNotRestored.Contains(project);
@@ -157,6 +172,7 @@ internal sealed record WorkspaceHealth(
 			ProjectsNotRestored       = [..ProjectsNotRestored.Where(covered.Contains)],
 			
 			ProjectsWithMissingReferences = [..ProjectsWithMissingReferences.Where(partial => covered.Contains(partial.Project))],
+			ProjectsWithMissingImports    = [..ProjectsWithMissingImports.Where(import => covered.Contains(import.Project))],
 		};
 	}
 	
@@ -185,6 +201,9 @@ internal sealed record WorkspaceHealth(
 			
 			if(ProjectsWithLoadFailures.Length > 0)
 				parts.Add($"loaded with an MSBuild failure on the project file of: {ProjectKey.Names(ProjectsWithLoadFailures)}, so its compilation options (Nullable, LangVersion, …) may be defaults rather than the project's own");
+			
+			if(ProjectsWithMissingImports.Length > 0)
+				parts.Add($"holds projects that import a file that is not there: {MissingImport.Describe(ProjectsWithMissingImports)} (a build fails on it with MSB4019, and the project is loaded without whatever the file sets; create the file or correct the import: no reload helps while the file is missing, and the workspace loads anew by itself once it is there)");
 			
 			return string.Join(", and ", parts);
 		}
@@ -244,6 +263,48 @@ internal sealed record PartialReferences(ProjectKey Project, int Expected, strin
 	
 	/// <summary>The descriptions of several, joined for a message or a hint.</summary>
 	public static string Describe(IEnumerable<PartialReferences> projects) => string.Join("; ", projects.Select(project => project.Description));
+}
+
+/// <summary>
+///     A project that imports a file which is not there (#707), by an import a build is certain to fail
+///     on: see <see cref="Tools.ProjectEvaluation.MissingImports"/>. The load passes over such an import
+///     and says nothing, so the project is held without whatever the file sets. Unlike the other
+///     findings it is read off the disk and comes out the same at every load: it arms no retry, and a
+///     reload that has it is not weighed as worse than the workspace it replaces, since the edit that
+///     caused it is as real as any other.
+/// </summary>
+/// <param name="Project">The project; one entry per target framework.</param>
+/// <param name="File">The file that has the import: the project file, or a file it imports.</param>
+/// <param name="Line">The line of the <c>Import</c> element there.</param>
+/// <param name="Import">Its <c>Project</c> attribute as written.</param>
+/// <param name="Path">The file that was looked for.</param>
+internal sealed record MissingImport(ProjectKey Project, string File, int Line, string Import, string Path)
+{
+	/// <summary>How many imports a message names before it counts the rest.</summary>
+	public const int Named = 5;
+	
+	/// <summary>The imports for a message, each once whatever its project's target frameworks: <c>App (App.csproj line 3: ..\Missing.props)</c>.</summary>
+	public static string Describe(IEnumerable<MissingImport> imports)
+	{
+		var once = imports
+			.DistinctBy(import => (import.Project.File, import.File, import.Line), ByFiles.Instance)
+			.Select(import => $"{System.IO.Path.GetFileNameWithoutExtension(import.Project.File)} ({System.IO.Path.GetFileName(import.File)} line {import.Line}: {import.Import})")
+			.ToArray()
+		;
+		
+		return string.Join("; ", once.Take(Named)) + (once.Length > Named ? $", and {once.Length - Named} more" : "");
+	}
+	
+	sealed class ByFiles : IEqualityComparer<(string Project, string File, int Line)>
+	{
+		public static readonly ByFiles Instance = new();
+		
+		public bool Equals((string Project, string File, int Line) x, (string Project, string File, int Line) y)
+			=> x.Line == y.Line && SecurityBoundary.PathComparer.Equals(x.Project, y.Project) && SecurityBoundary.PathComparer.Equals(x.File, y.File);
+		
+		public int GetHashCode((string Project, string File, int Line) place)
+			=> HashCode.Combine(place.Line, SecurityBoundary.PathComparer.GetHashCode(place.Project), SecurityBoundary.PathComparer.GetHashCode(place.File));
+	}
 }
 
 /// <summary>

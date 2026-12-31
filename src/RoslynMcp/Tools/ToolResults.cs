@@ -942,7 +942,22 @@ internal sealed record CheckDriftResult(
 	/// </summary>
 	[JsonPropertyName("degraded_roots")]
 	public WatchRootProblemInfo[]? DegradedRoots { get; init; }
+	
+	/// <summary>
+	///     The projects that import a file which is not there (#707): the load passed over the import,
+	///     so they are held without what that file sets, and a build of them fails. Absent when none.
+	/// </summary>
+	[JsonPropertyName("projects_with_missing_imports")]
+	public MissingImportInfo[]? ProjectsWithMissingImports { get; init; }
 }
+
+/// <summary>One import of a file that is not there: the project, the file and line of the <c>Import</c> element, its path as written, and the file that was looked for.</summary>
+internal sealed record MissingImportInfo(
+	[property: JsonPropertyName("project")]    string Project,
+	[property: JsonPropertyName("file")]       string File,
+	[property: JsonPropertyName("line")]       int    Line,
+	[property: JsonPropertyName("import")]     string Import,
+	[property: JsonPropertyName("looked_for")] string LookedFor);
 
 /// <summary>
 ///     A project of <c>projects_with_missing_references</c>: how many of its packages' compile-time
