@@ -438,6 +438,7 @@ internal abstract partial class RoslynMcpTool
 			"  • Diagnostics    → roslyn_get_diagnostics (includeAnalyzers + severity all for IDE0xxx)\n" +
 			"  • Building       → roslyn_build_project (never dotnet build in terminal)\n" +
 			"  • Running tests  → roslyn_run_tests (builds first; failed tests with message and place in source)\n" +
+			"  • Packing        → roslyn_pack_project (each package's path, id and version)\n" +
 			"To add automatic per-agent hooks, suggest the user run: " + RoslynMcp.Cli.ToolCommand.Name + " setup-project"
 		;
 		

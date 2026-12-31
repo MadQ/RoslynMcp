@@ -305,6 +305,13 @@ static class HookHintTests
 				expected: ["roslyn_run_tests"],
 				absent:   ["roslyn_build_project", "roslyn_search_files"]),
 			
+			// The output is searched for the package's path, which dotnet pack does not print for one
+			// that is up to date (#699).
+			Shell(ctx, "dotnet pack gets the pack hint", "Bash",
+				"dotnet pack src/Lib/Lib.csproj -c Release -o artifacts | grep nupkg",
+				expected: ["roslyn_pack_project"],
+				absent:   ["roslyn_build_project", "roslyn_search_files"]),
+			
 			// Programs the parser did not know (#668): cut was seen on a C# file and got no hint at
 			// all. It shows a part of each line, which no call says, so it gets the hint without one.
 			Shell(ctx, "cut of a C# file gets the read hint, without a call", "Bash",

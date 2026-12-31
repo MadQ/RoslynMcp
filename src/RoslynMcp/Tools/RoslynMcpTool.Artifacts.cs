@@ -9,6 +9,89 @@ namespace RoslynMcp.Tools;
 internal abstract partial class RoslynMcpTool
 {
 	/// <summary>
+	///     The folder a call names for what dotnet writes, as the boundary resolved it, so that what was
+	///     approved is where it is written: for <c>artifactsPath</c>, and for the folder of the packages
+	///     of <c>roslyn_pack_project</c> (#699). <paramref name="parameter"/> and <paramref name="example"/>
+	///     are for the messages. Refused: a path outside the boundary, a file, and a path MSBuild reads
+	///     as more than a path.
+	/// </summary>
+	protected bool TryResolveOutputFolder(string parameter, string example, string given, string projectPath, string rootPath, string buildDirectory,
+		[NotNullWhen(true)] out string? folder, [NotNullWhen(true)] out SecurityBoundary? writable, [NotNullWhen(false)] out ToolResult? error)
+	{
+		folder = null;
+		
+		if(!TryResolveFileContext(projectPath, out _, out writable, out error))
+			
+			return false;
+		
+		string full;
+		
+		try {
+			
+			// A relative path is read from the root paths are reported from, as every tool
+			// reads one (#626), where that names a place in this workspace; else from the
+			// workspace's own root.
+			var reported = Path.GetFullPath(given, rootPath);
+			
+			full = SecurityBoundary.IsUnderDirectory(reported, buildDirectory) ? reported : Path.GetFullPath(given, buildDirectory);
+			
+			// Read from the workspace's root, a path that begins with a directory of the
+			// reported root would make that directory's name a second time, inside this
+			// workspace: it was meant from the reported root, where it is another workspace's.
+			// Only where the two roots differ, and not for a name the workspace has too: a
+			// directory of that name in both is this workspace's.
+			if(!SecurityBoundary.PathComparer.Equals(rootPath, buildDirectory) && !ReferenceEquals(full, reported) && !Path.IsPathRooted(given)
+			   && given.Split('/', '\\').FirstOrDefault(part => part is not ("" or ".")) is { } first && first != ".."
+			   && Directory.Exists(Path.Combine(rootPath, first)) && !Directory.Exists(Path.Combine(buildDirectory, first))) {
+				
+				error = new ErrorResult($"{parameter} '{given}' names a place below '{first}', which is not in the workspace being built.") {
+					Hint = "Name a folder inside the workspace of the project or solution that is built, by its path from the root or as an absolute path."
+				};
+				
+				return false;
+			}
+		}
+		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
+			
+			error = new ErrorResult($"{parameter} '{given}' is no path: {ex.Message}");
+			
+			return false;
+		}
+		
+		if(writable.ResolveAllowed(full) is not { } approved) {
+			
+			error = OutsideWorkspaceError(given, full, writable) with {
+				Hint = $"{parameter} must be a folder inside the workspace: the build writes there. Name one below the workspace root, e.g. '{example}'."
+			};
+			
+			return false;
+		}
+		
+		if(File.Exists(approved)) {
+			
+			error = new ErrorResult($"{parameter} '{given}' is a file. Name a folder.");
+			
+			return false;
+		}
+		
+		// The path reaches MSBuild as the value of a property, where a ';' or a ',' begins a
+		// second one and '%xx' is unescaped: text the boundary approved as a folder's name
+		// would send the output somewhere else. The rule BuildSettings has for a value.
+		if(approved.AsSpan().IndexOfAny(";,\"%") >= 0 || approved.Contains("$(") || approved.Contains("@(") || approved.Any(char.IsControl)) {
+			
+			error = new ErrorResult($"The path of {parameter} '{given}', '{approved}', holds a character MSBuild reads as more than a path (one of ; , \" % $( @( or a control character).") {
+				Hint = $"Name a folder whose path has none of them. Where the character is in the workspace's own path, no folder inside it can be named, and {parameter} cannot be used for this workspace."
+			};
+			
+			return false;
+		}
+		
+		folder = approved;
+		
+		return true;
+	}
+	
+	/// <summary>
 	///     The folder <paramref name="artifactsPath"/> names, as the boundary resolved it: the path
 	///     handed to <c>dotnet --artifacts-path</c>, so that what was approved is where the build
 	///     writes. Refused: a path outside the boundary, a file, a path MSBuild reads as more than
@@ -20,71 +103,9 @@ internal abstract partial class RoslynMcpTool
 	{
 		artifacts = null;
 		
-		if(!TryResolveFileContext(projectPath, out _, out var writable, out error))
+		if(!TryResolveOutputFolder("artifactsPath", ".artifacts/alt", artifactsPath, projectPath, rootPath, buildDirectory, out var approved, out var writable, out error))
 			
 			return false;
-		
-		string full;
-		
-		try {
-			
-			// A relative path is read from the root paths are reported from, as every tool
-			// reads one (#626), where that names a place in this workspace; else from the
-			// workspace's own root.
-			var reported = Path.GetFullPath(artifactsPath, rootPath);
-			
-			full = SecurityBoundary.IsUnderDirectory(reported, buildDirectory) ? reported : Path.GetFullPath(artifactsPath, buildDirectory);
-			
-			// Read from the workspace's root, a path that begins with a directory of the
-			// reported root would make that directory's name a second time, inside this
-			// workspace: it was meant from the reported root, where it is another workspace's.
-			// Only where the two roots differ, and not for a name the workspace has too: a
-			// directory of that name in both is this workspace's.
-			if(!SecurityBoundary.PathComparer.Equals(rootPath, buildDirectory) && !ReferenceEquals(full, reported) && !Path.IsPathRooted(artifactsPath)
-			   && artifactsPath.Split('/', '\\').FirstOrDefault(part => part is not ("" or ".")) is { } first && first != ".."
-			   && Directory.Exists(Path.Combine(rootPath, first)) && !Directory.Exists(Path.Combine(buildDirectory, first))) {
-				
-				error = new ErrorResult($"artifactsPath '{artifactsPath}' names a place below '{first}', which is not in the workspace being built.") {
-					Hint = "Name a folder inside the workspace of the project or solution that is built, by its path from the root or as an absolute path."
-				};
-				
-				return false;
-			}
-		}
-		catch(Exception ex) when(ex is ArgumentException or NotSupportedException or PathTooLongException) {
-			
-			error = new ErrorResult($"artifactsPath '{artifactsPath}' is no path: {ex.Message}");
-			
-			return false;
-		}
-		
-		if(writable.ResolveAllowed(full) is not { } approved) {
-			
-			error = OutsideWorkspaceError(artifactsPath, full, writable) with {
-				Hint = "artifactsPath must be a folder inside the workspace: the build writes there. Name one below the workspace root, e.g. '.artifacts/alt'."
-			};
-			
-			return false;
-		}
-		
-		if(File.Exists(approved)) {
-			
-			error = new ErrorResult($"artifactsPath '{artifactsPath}' is a file. Name a folder.");
-			
-			return false;
-		}
-		
-		// The path reaches MSBuild as the value of a property, where a ';' or a ',' begins a
-		// second one and '%xx' is unescaped: text the boundary approved as a folder's name
-		// would send the output somewhere else. The rule BuildSettings has for a value.
-		if(approved.AsSpan().IndexOfAny(";,\"%") >= 0 || approved.Contains("$(") || approved.Contains("@(") || approved.Any(char.IsControl)) {
-			
-			error = new ErrorResult($"The path of artifactsPath '{artifactsPath}', '{approved}', holds a character MSBuild reads as more than a path (one of ; , \" % $( @( or a control character).") {
-				Hint = "Name a folder whose path has none of them. Where the character is in the workspace's own path, no folder inside it can be named, and artifactsPath cannot be used for this workspace."
-			};
-			
-			return false;
-		}
 		
 		// The projects the folder is judged against: the loaded ones, and the one that is
 		// built where the workspace does not hold it. A workspace that is being reloaded at
@@ -138,7 +159,7 @@ internal abstract partial class RoslynMcpTool
 	///     it, the files the build generates there (assembly attributes, global usings) are
 	///     compiled by the project's next ordinary build and load, as duplicates.
 	/// </summary>
-	static string? MisplacedArtifacts(string folder, string workspaceRoot, IEnumerable<string> projectFiles, Func<string, string?> resolved)
+	private protected static string? MisplacedArtifacts(string folder, string workspaceRoot, IEnumerable<string> projectFiles, Func<string, string?> resolved)
 	{
 		static bool Dotted(string part) => part.Length > 1 && part[0] == '.' && part != "..";
 		

@@ -177,6 +177,7 @@ static class SolutionSetTests
 					("roslyn_build_project",       new { }),
 					("roslyn_restore_packages",    new { }),
 					("roslyn_clean_solution",      new { }),
+					("roslyn_pack_project",        new { }),
 					("roslyn_list_types",          new { }),
 					("roslyn_find_unused",         new { }),
 					("roslyn_get_project_info",    new { }),
